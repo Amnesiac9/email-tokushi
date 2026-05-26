@@ -12,14 +12,13 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri              = { version = "2", features = [] }
-tauri-plugin-shell = "2"
+tauri-plugin-opener          = "2"
+tauri-plugin-deep-link       = "2"
+tauri-plugin-single-instance = "2"
+futures             = "0.3"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-
-# OAuth callback server
-axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "query"] }
-tower = { version = "0.4", features = ["util"] }
 
 # IMAP (async)
 async-imap        = { version = "0.9", default-features = false, features = ["runtime-tokio"] }

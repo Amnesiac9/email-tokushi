@@ -1,16 +1,19 @@
 use anyhow::Result;
+use futures::StreamExt;
 use crate::types::{Folder, MessageMeta, MessageBody};
 use super::client::ImapSession;
 
 // ── Folders ───────────────────────────────────────────────────────────────────
 
 pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
-    let names = session.list(Some(""), Some("*")).await?;
+    let stream = session.list(Some(""), Some("*")).await?;
+    let names: Vec<_> = stream.collect::<Vec<_>>().await;
 
     let folders = names
-        .iter()
+        .into_iter()
+        .filter_map(|r| r.ok())
         .map(|name| {
-            let special_use = detect_special_use(name.name(), &name.attributes());
+            let special_use = detect_special_use(name.name(), name.attributes());
             Folder {
                 name: name.name().to_string(),
                 delimiter: name.delimiter().map(|c| c.to_string()),
@@ -22,36 +25,33 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
     Ok(folders)
 }
 
-fn detect_special_use(
-    name: &str,
-    attrs: &[async_imap::types::NameAttribute],
-) -> Option<String> {
+fn detect_special_use(name: &str, attrs: &[async_imap::types::NameAttribute]) -> Option<String> {
     use async_imap::types::NameAttribute;
 
     for attr in attrs {
-        let kind = match attr {
-            NameAttribute::Inbox      => Some("Inbox"),
-            NameAttribute::Sent       => Some("Sent"),
-            NameAttribute::Drafts     => Some("Drafts"),
-            NameAttribute::Trash      => Some("Trash"),
-            NameAttribute::Junk       => Some("Junk"),
-            NameAttribute::Archive    => Some("Archive"),
-            NameAttribute::Flagged    => Some("Starred"),
-            _                         => None,
-        };
-        if let Some(k) = kind {
-            return Some(k.to_string());
+        if let NameAttribute::Extension(ext) = attr {
+            match ext.to_lowercase().as_str() {
+                "\\sent"    => return Some("Sent".into()),
+                "\\drafts"  => return Some("Drafts".into()),
+                "\\trash"   => return Some("Trash".into()),
+                "\\junk"    => return Some("Junk".into()),
+                "\\spam"    => return Some("Junk".into()),
+                "\\archive" => return Some("Archive".into()),
+                "\\flagged" => return Some("Starred".into()),
+                "\\important" => return Some("Important".into()),
+                _ => {}
+            }
         }
     }
 
-    // Fall back to name-based detection
+    // Name-based fallback (Exchange / Outlook folder names)
     let lower = name.to_lowercase();
-    if lower == "inbox"                      { return Some("Inbox".into()); }
-    if lower.contains("sent")               { return Some("Sent".into()); }
-    if lower.contains("draft")              { return Some("Drafts".into()); }
-    if lower.contains("trash") || lower.contains("deleted") { return Some("Trash".into()); }
-    if lower.contains("junk") || lower.contains("spam")     { return Some("Junk".into()); }
-    if lower.contains("archive")            { return Some("Archive".into()); }
+    if lower == "inbox"                                          { return Some("Inbox".into()); }
+    if lower.contains("sent items") || lower == "sent"          { return Some("Sent".into()); }
+    if lower.contains("draft")                                  { return Some("Drafts".into()); }
+    if lower.contains("trash") || lower.contains("deleted")     { return Some("Trash".into()); }
+    if lower.contains("junk") || lower.contains("spam")         { return Some("Junk".into()); }
+    if lower.contains("archive")                                { return Some("Archive".into()); }
 
     None
 }
@@ -71,8 +71,7 @@ pub async fn fetch_message_list(
         return Ok(vec![]);
     }
 
-    // Fetch newest messages first using sequence numbers (not UIDs for simplicity)
-    // Sequence numbers are 1-based; most recent = total, oldest = 1
+    // Fetch newest messages first using sequence numbers (1-based, newest = total)
     let end = total.saturating_sub(offset);
     if end == 0 {
         return Ok(vec![]);
@@ -80,17 +79,19 @@ pub async fn fetch_message_list(
     let start = end.saturating_sub(limit - 1).max(1);
 
     let fetch_set = format!("{}:{}", start, end);
-    let fetches = session
+    let stream = session
         .fetch(&fetch_set, "(FLAGS ENVELOPE BODY.PEEK[TEXT]<0.200>)")
         .await?;
 
+    let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
+
     let mut messages: Vec<MessageMeta> = fetches
-        .iter()
-        .filter_map(|f| parse_message_meta(f))
+        .into_iter()
+        .filter_map(|r| r.ok())
+        .filter_map(|f| parse_message_meta(&f))
         .collect();
 
-    // Reverse so newest is first
-    messages.reverse();
+    messages.reverse(); // newest first
     Ok(messages)
 }
 
@@ -123,11 +124,7 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
                 .as_ref()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
                 .unwrap_or_default();
-            let email = if host.is_empty() {
-                mailbox
-            } else {
-                format!("{}@{}", mailbox, host)
-            };
+            let email = if host.is_empty() { mailbox } else { format!("{}@{}", mailbox, host) };
             (name, email)
         })
         .unwrap_or_default();
@@ -144,13 +141,10 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
 
     let preview = fetch
         .text()
-        .map(|b| {
-            let s = String::from_utf8_lossy(b);
-            s.chars().take(160).collect::<String>()
-        })
+        .map(|b| String::from_utf8_lossy(b).chars().take(160).collect::<String>())
         .unwrap_or_default();
 
-    let uid = fetch.uid.unwrap_or_else(|| fetch.message);
+    let uid = fetch.uid.unwrap_or(fetch.message);
 
     Some(MessageMeta {
         uid,
@@ -159,7 +153,7 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
         from_address,
         date,
         is_read,
-        has_attachments: false, // TODO: check BODYSTRUCTURE for attachments
+        has_attachments: false,
         preview,
     })
 }
@@ -173,23 +167,25 @@ pub async fn fetch_message_body(
 ) -> Result<MessageBody> {
     session.select(folder).await?;
 
-    let fetches = session
+    let stream = session
         .uid_fetch(uid.to_string(), "BODY[]")
         .await?;
 
+    let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
+
     let raw = fetches
-        .iter()
+        .into_iter()
+        .filter_map(|r| r.ok())
         .next()
-        .and_then(|f| f.body())
-        .map(|b| b.to_vec())
+        .and_then(|f| f.body().map(|b| b.to_vec()))
         .unwrap_or_default();
 
     parse_body_from_raw(&raw)
 }
 
 fn parse_body_from_raw(raw: &[u8]) -> Result<MessageBody> {
-    // Split headers from body at the first blank line
     let raw_str = String::from_utf8_lossy(raw);
+
     let (headers, body) = if let Some(pos) = raw_str.find("\r\n\r\n") {
         (&raw_str[..pos], &raw_str[pos + 4..])
     } else if let Some(pos) = raw_str.find("\n\n") {
@@ -207,11 +203,9 @@ fn parse_body_from_raw(raw: &[u8]) -> Result<MessageBody> {
     if content_type.contains("text/html") {
         Ok(MessageBody { html: Some(body.to_string()), text: None })
     } else if content_type.contains("multipart/") {
-        // Extract first text/html part from multipart
         let (html, text) = extract_multipart(headers, body);
         Ok(MessageBody { html, text })
     } else {
-        // Plain text or unknown — wrap in minimal HTML for consistent rendering
         Ok(MessageBody { html: None, text: Some(body.to_string()) })
     }
 }
@@ -237,9 +231,7 @@ fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<Strin
 
     for part in body.split(&delimiter) {
         let part = part.trim_start_matches('-').trim();
-        if part.is_empty() || part == "--" {
-            continue;
-        }
+        if part.is_empty() || part == "--" { continue; }
 
         let (part_headers, part_body) = if let Some(pos) = part.find("\r\n\r\n") {
             (&part[..pos], &part[pos + 4..])
@@ -262,8 +254,8 @@ fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<Strin
             .unwrap_or_default();
 
         let decoded = if encoding.contains("base64") {
-            let clean: String = part_body.chars().filter(|c| !c.is_whitespace()).collect();
             use base64::Engine;
+            let clean: String = part_body.chars().filter(|c| !c.is_whitespace()).collect();
             base64::engine::general_purpose::STANDARD
                 .decode(clean.as_bytes())
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -287,11 +279,8 @@ fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<Strin
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn decode_mime_text(bytes: &[u8]) -> String {
-    // Minimal RFC 2047 decode — handles =?utf-8?B?...?= and =?utf-8?Q?...?=
     let s = String::from_utf8_lossy(bytes).into_owned();
-    if !s.contains("=?") {
-        return s;
-    }
+    if !s.contains("=?") { return s; }
 
     let mut result = String::new();
     let mut remaining = s.as_str();
@@ -301,7 +290,6 @@ fn decode_mime_text(bytes: &[u8]) -> String {
         remaining = &remaining[start + 2..];
 
         let Some(charset_end) = remaining.find('?') else { break };
-        let _charset = &remaining[..charset_end];
         remaining = &remaining[charset_end + 1..];
 
         let encoding = remaining.chars().next().unwrap_or(' ');
@@ -323,6 +311,9 @@ fn decode_mime_text(bytes: &[u8]) -> String {
             _   => encoded.to_string(),
         };
         result.push_str(&decoded);
+
+        // skip optional whitespace between encoded words
+        remaining = remaining.trim_start_matches(|c: char| c == ' ' || c == '\t');
     }
 
     result.push_str(remaining);
@@ -337,8 +328,7 @@ fn decode_quoted_printable(input: &str) -> String {
             let h1 = chars.next().unwrap_or(' ');
             let h2 = chars.next().unwrap_or(' ');
             if h1 == '\r' || h1 == '\n' {
-                // Soft line break — skip
-                if h1 == '\r' { chars.next(); } // skip \n
+                if h1 == '\r' { chars.next(); }
             } else {
                 let hex = format!("{}{}", h1, h2);
                 if let Ok(byte) = u8::from_str_radix(&hex, 16) {
@@ -354,10 +344,8 @@ fn decode_quoted_printable(input: &str) -> String {
 
 fn parse_date(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
-    // Try to parse RFC 2822 date
     if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s.trim()) {
         return dt.to_rfc3339();
     }
-    // Return as-is if parsing fails
     s.into_owned()
 }

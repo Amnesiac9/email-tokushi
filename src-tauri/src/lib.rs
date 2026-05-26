@@ -11,10 +11,27 @@ use tokio::sync::Mutex;
 
 use commands::{auth_commands, imap_commands};
 use state::AppState;
+use tauri_plugin_deep_link::DeepLinkExt;
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            eprintln!("[single-instance] callback fired, argv = {:?}", argv);
+            // On Linux, the OS launches a new process for deep links — single-instance
+            // forwards argv here so we can extract the tokushi:// URL ourselves.
+            for arg in &argv {
+                if arg.starts_with("tokushi://") {
+                    eprintln!("[single-instance] found deep link: {}", arg);
+                    handle_deep_link(app, arg);
+                    break;
+                }
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -30,6 +47,19 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 imap_sessions: Arc::new(Mutex::new(HashMap::new())),
+                pending_oauth: Arc::new(Mutex::new(None)),
+            });
+
+            // Register custom URI scheme in dev mode (production uses OS registration)
+            #[cfg(debug_assertions)]
+            app.deep_link().register("tokushi").ok();
+
+            let app_handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let urls = event.urls();
+                for url in urls {
+                    handle_deep_link(&app_handle, url.as_str());
+                }
             });
 
             Ok(())
@@ -44,4 +74,56 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");
+}
+
+fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
+    eprintln!("[deep-link] handle_deep_link called with: {}", url);
+    let parsed = match url::Url::parse(url) {
+        Ok(u) => u,
+        Err(e) => { eprintln!("[deep-link] URL parse error: {}", e); return; }
+    };
+
+    if parsed.scheme() != "tokushi" {
+        eprintln!("[deep-link] wrong scheme: {}", parsed.scheme());
+        return;
+    }
+
+    let mut code = None;
+    let mut state_param = None;
+    let mut error = None;
+    let mut error_description = None;
+
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "code"              => code = Some(v.into_owned()),
+            "state"             => state_param = Some(v.into_owned()),
+            "error"             => error = Some(v.into_owned()),
+            "error_description" => error_description = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+
+    let app_state = app.state::<AppState>();
+    let pending_arc = app_state.pending_oauth.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let mut guard = pending_arc.lock().await;
+        let Some(pending) = guard.take() else { return };
+
+        let result = if let Some(err) = error {
+            Err(anyhow::anyhow!(
+                "{}: {}",
+                err,
+                error_description.unwrap_or_default()
+            ))
+        } else if state_param.as_deref() != Some(&pending.expected_state) {
+            Err(anyhow::anyhow!("OAuth state mismatch — possible CSRF"))
+        } else if let Some(c) = code {
+            Ok(c)
+        } else {
+            Err(anyhow::anyhow!("No code in callback"))
+        };
+
+        let _ = pending.tx.send(result);
+    });
 }

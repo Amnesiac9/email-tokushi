@@ -8,23 +8,36 @@ const SERVICE: &str = "tokushi-mail";
 pub struct StoredTokens {
     pub access_token: String,
     pub refresh_token: String,
-    pub expires_at: i64, // Unix timestamp
+    pub expires_at: i64,
 }
 
-pub fn store_tokens(account_id: &str, tokens: &StoredTokens) -> Result<()> {
-    let entry = Entry::new(SERVICE, &format!("{account_id}:tokens"))?;
-    entry.set_password(&serde_json::to_string(tokens)?)?;
-    Ok(())
+pub async fn store_tokens(account_id: &str, tokens: &StoredTokens) -> Result<()> {
+    let key = format!("{account_id}:tokens");
+    let json = serde_json::to_string(tokens)?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let entry = Entry::new(SERVICE, &key)?;
+        entry.set_password(&json)?;
+        Ok(())
+    })
+    .await?
 }
 
-pub fn get_tokens(account_id: &str) -> Result<StoredTokens> {
-    let entry = Entry::new(SERVICE, &format!("{account_id}:tokens"))?;
-    let json = entry.get_password()?;
-    Ok(serde_json::from_str(&json)?)
+pub async fn get_tokens(account_id: &str) -> Result<StoredTokens> {
+    let key = format!("{account_id}:tokens");
+    tokio::task::spawn_blocking(move || -> Result<StoredTokens> {
+        let entry = Entry::new(SERVICE, &key)?;
+        let json = entry.get_password()?;
+        Ok(serde_json::from_str(&json)?)
+    })
+    .await?
 }
 
-pub fn delete_tokens(account_id: &str) -> Result<()> {
-    let entry = Entry::new(SERVICE, &format!("{account_id}:tokens"))?;
-    entry.delete_credential()?;
-    Ok(())
+pub async fn delete_tokens(account_id: &str) -> Result<()> {
+    let key = format!("{account_id}:tokens");
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let entry = Entry::new(SERVICE, &key)?;
+        entry.delete_credential()?;
+        Ok(())
+    })
+    .await?
 }

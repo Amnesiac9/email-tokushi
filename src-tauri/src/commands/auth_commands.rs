@@ -1,5 +1,5 @@
 use tauri::{AppHandle, State};
-use tauri_plugin_shell::ShellExt;
+use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     auth::{keyring, oauth},
@@ -18,16 +18,21 @@ pub async fn start_oauth(
         .map(|_| char::from(rand::random::<u8>() % 26 + b'a'))
         .collect();
 
-    let (port, rx) = oauth::start_callback_server(state_nonce.clone())
-        .await
-        .map_err(|e| e.to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<anyhow::Result<String>>();
 
-    let redirect_uri = format!("http://localhost:{}/callback", port);
-    let auth_url = oauth::build_auth_url(&redirect_uri, &pkce.challenge, &state_nonce);
+    {
+        let mut pending = state.pending_oauth.lock().await;
+        *pending = Some(oauth::OAuthPending {
+            expected_state: state_nonce.clone(),
+            pkce_verifier: pkce.verifier.clone(),
+            tx,
+        });
+    }
 
-    app.shell().open(&auth_url, None).map_err(|e| e.to_string())?;
+    let auth_url = oauth::build_auth_url(&pkce.challenge, &state_nonce);
+    app.opener().open_url(&auth_url, None::<&str>).map_err(|e| e.to_string())?;
 
-    // Wait for callback (5 minute timeout)
+    // Wait for deep-link callback (5 minute timeout)
     let code = tokio::time::timeout(
         std::time::Duration::from_secs(300),
         rx,
@@ -37,17 +42,13 @@ pub async fn start_oauth(
     .map_err(|_| "Callback channel closed".to_string())?
     .map_err(|e| e.to_string())?;
 
-    let tokens = oauth::exchange_code(&code, &redirect_uri, &pkce.verifier)
+    let (tokens, email, display_name) = oauth::exchange_code(&code, &pkce.verifier)
         .await
         .map_err(|e| format!("Token exchange failed: {}", e))?;
 
-    let (email, display_name) = oauth::get_user_info(&tokens.access_token)
-        .await
-        .map_err(|e| format!("Failed to get user info: {}", e))?;
-
     let account_id = uuid::Uuid::new_v4().to_string();
 
-    keyring::store_tokens(&account_id, &tokens).map_err(|e| e.to_string())?;
+    keyring::store_tokens(&account_id, &tokens).await.map_err(|e| e.to_string())?;
 
     let account = Account {
         id: account_id,
@@ -74,7 +75,7 @@ pub async fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
-    keyring::delete_tokens(&account_id).ok(); // best-effort
+    keyring::delete_tokens(&account_id).await.ok();
     queries::delete_account(&state.db, &account_id)
         .await
         .map_err(|e| e.to_string())

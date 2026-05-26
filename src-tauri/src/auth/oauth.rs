@@ -1,26 +1,34 @@
 use anyhow::{anyhow, Result};
-use axum::{extract::Query, routing::get, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::Rng;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
-use tokio::{net::TcpListener, sync::Mutex};
 use url::Url;
 
 use super::keyring::StoredTokens;
 
 // ── Azure AD constants ────────────────────────────────────────────────────────
 
-// Replace this with your Azure AD Application (client) ID after registering
-pub const AZURE_CLIENT_ID: &str = "YOUR_AZURE_CLIENT_ID_HERE";
+pub const AZURE_CLIENT_ID: &str = "363a731e-d276-427b-827f-27cf3bb3fa71";
+pub const REDIRECT_URI: &str = "tokushi://auth";
 
 const AUTH_ENDPOINT: &str =
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const TOKEN_ENDPOINT: &str =
     "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+
+// OIDC scopes (openid/profile/email) are resource-agnostic and combine with a
+// single resource scope without triggering the "multiple resources" error.
 const SCOPES: &str =
-    "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://graph.microsoft.com/User.Read";
+    "offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All";
+
+// ── Pending OAuth state ───────────────────────────────────────────────────────
+
+pub struct OAuthPending {
+    pub expected_state: String,
+    pub pkce_verifier: String,
+    pub tx: tokio::sync::oneshot::Sender<anyhow::Result<String>>,
+}
 
 // ── PKCE ──────────────────────────────────────────────────────────────────────
 
@@ -39,84 +47,17 @@ pub fn generate_pkce() -> PkceChallenge {
 
 // ── Authorization URL ─────────────────────────────────────────────────────────
 
-pub fn build_auth_url(redirect_uri: &str, challenge: &str, state: &str) -> String {
+pub fn build_auth_url(challenge: &str, state: &str) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).unwrap();
     url.query_pairs_mut()
         .append_pair("client_id", AZURE_CLIENT_ID)
         .append_pair("response_type", "code")
-        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("redirect_uri", REDIRECT_URI)
         .append_pair("scope", SCOPES)
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", state);
     url.to_string()
-}
-
-// ── Callback server ───────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct CallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
-}
-
-/// Binds to a random local port, returns (port, oneshot receiver for the auth code).
-pub async fn start_callback_server(
-    expected_state: String,
-) -> Result<(u16, tokio::sync::oneshot::Receiver<Result<String>>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<String>>();
-    let tx = Arc::new(Mutex::new(Some(tx)));
-
-    let router = Router::new().route(
-        "/callback",
-        get(move |Query(params): Query<CallbackQuery>| {
-            let tx = tx.clone();
-            let expected = expected_state.clone();
-            async move {
-                let result = if let Some(err) = params.error {
-                    Err(anyhow!(
-                        "{}: {}",
-                        err,
-                        params.error_description.unwrap_or_default()
-                    ))
-                } else if params.state.as_deref() != Some(&expected) {
-                    Err(anyhow!("OAuth state mismatch — possible CSRF"))
-                } else if let Some(code) = params.code {
-                    Ok(code)
-                } else {
-                    Err(anyhow!("No code in callback"))
-                };
-
-                if let Some(sender) = tx.lock().await.take() {
-                    let _ = sender.send(result);
-                }
-
-                axum::response::Html(
-                    "<html><body style='font-family:system-ui;padding:40px;background:#1a1c1e;color:#e8e3dc'>\
-                    <h2 style='color:#c8a882'>Tokushi</h2>\
-                    <p>Authentication successful. You can close this tab.</p>\
-                    </body></html>",
-                )
-            }
-        }),
-    );
-
-    // Server lives until the callback fires (max 5 minutes)
-    tokio::spawn(async move {
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async {
-                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-            })
-            .await
-            .ok();
-    });
-
-    Ok((port, rx))
 }
 
 // ── Token exchange ────────────────────────────────────────────────────────────
@@ -126,49 +67,89 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: u64,
+    id_token: Option<String>,
 }
 
+/// Exchanges an auth code for tokens and decodes user info from the id_token.
+/// Returns (StoredTokens, email, display_name).
 pub async fn exchange_code(
     code: &str,
-    redirect_uri: &str,
     code_verifier: &str,
-) -> Result<StoredTokens> {
+) -> Result<(StoredTokens, String, String)> {
     let client = reqwest::Client::new();
     let params = [
         ("client_id", AZURE_CLIENT_ID),
         ("grant_type", "authorization_code"),
         ("code", code),
-        ("redirect_uri", redirect_uri),
+        ("redirect_uri", REDIRECT_URI),
         ("code_verifier", code_verifier),
         ("scope", SCOPES),
     ];
 
-    let resp = client
+    let raw = client
         .post(TOKEN_ENDPOINT)
         .form(&params)
         .send()
-        .await?
-        .error_for_status()?
-        .json::<TokenResponse>()
         .await?;
+
+    let status = raw.status();
+    let body = raw.text().await?;
+    if !status.is_success() {
+        return Err(anyhow!("Token exchange {}: {}", status, body));
+    }
+    let resp: TokenResponse = serde_json::from_str(&body)
+        .map_err(|e| anyhow!("Token parse error: {} — body: {}", e, body))?;
 
     let expires_at = chrono::Utc::now().timestamp() + resp.expires_in as i64;
 
-    Ok(StoredTokens {
+    let tokens = StoredTokens {
         access_token: resp.access_token,
         refresh_token: resp
             .refresh_token
             .ok_or_else(|| anyhow!("No refresh token in response"))?,
         expires_at,
-    })
+    };
+
+    let (email, display_name) = resp
+        .id_token
+        .as_deref()
+        .and_then(|t| parse_id_token(t).ok())
+        .unwrap_or_else(|| ("unknown".to_string(), "Unknown".to_string()));
+
+    Ok((tokens, email, display_name))
+}
+
+/// Decodes the JWT payload (no signature verification needed — we just got it
+/// directly from Microsoft's token endpoint over TLS).
+fn parse_id_token(token: &str) -> Result<(String, String)> {
+    let payload = token
+        .split('.')
+        .nth(1)
+        .ok_or_else(|| anyhow!("invalid id_token format"))?;
+
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|e| anyhow!("id_token base64 decode: {}", e))?;
+
+    let claims: serde_json::Value = serde_json::from_slice(&decoded)
+        .map_err(|e| anyhow!("id_token JSON parse: {}", e))?;
+
+    let email = claims["email"]
+        .as_str()
+        .or_else(|| claims["preferred_username"].as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let name = claims["name"].as_str().unwrap_or("").to_string();
+
+    Ok((email, name))
 }
 
 // ── Token refresh ─────────────────────────────────────────────────────────────
 
 pub async fn refresh_if_needed(account_id: &str) -> Result<String> {
-    let tokens = super::keyring::get_tokens(account_id)?;
+    let tokens = super::keyring::get_tokens(account_id).await?;
 
-    // Refresh 60s before expiry
     if chrono::Utc::now().timestamp() < tokens.expires_at - 60 {
         return Ok(tokens.access_token);
     }
@@ -196,30 +177,6 @@ pub async fn refresh_if_needed(account_id: &str) -> Result<String> {
         expires_at: chrono::Utc::now().timestamp() + resp.expires_in as i64,
     };
 
-    super::keyring::store_tokens(account_id, &new_tokens)?;
+    super::keyring::store_tokens(account_id, &new_tokens).await?;
     Ok(resp.access_token)
-}
-
-// ── Microsoft Graph — user info ───────────────────────────────────────────────
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MeResponse {
-    mail: Option<String>,
-    user_principal_name: String,
-    display_name: String,
-}
-
-pub async fn get_user_info(access_token: &str) -> Result<(String, String)> {
-    let resp = reqwest::Client::new()
-        .get("https://graph.microsoft.com/v1.0/me")
-        .bearer_auth(access_token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<MeResponse>()
-        .await?;
-
-    let email = resp.mail.unwrap_or(resp.user_principal_name);
-    Ok((email, resp.display_name))
 }

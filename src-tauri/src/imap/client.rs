@@ -1,8 +1,8 @@
 use anyhow::Result;
 use async_imap::Session;
-use async_native_tls::{TlsConnector, TlsStream};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use tokio::net::TcpStream;
+use tokio_native_tls::TlsStream;
 
 pub type ImapSession = Session<TlsStream<TcpStream>>;
 
@@ -29,7 +29,7 @@ impl async_imap::Authenticator for XOAuth2 {
             );
             STANDARD.encode(payload).into_bytes()
         } else {
-            // Server returned a base64 JSON error challenge — send empty to abort
+            // Server returned an error challenge — send empty to abort
             Vec::new()
         }
     }
@@ -39,17 +39,21 @@ impl async_imap::Authenticator for XOAuth2 {
 
 pub async fn connect(email: &str, access_token: &str) -> Result<ImapSession> {
     let tcp = TcpStream::connect((IMAP_HOST, IMAP_PORT)).await?;
-    let tls = TlsConnector::new().connect(IMAP_HOST, tcp).await?;
+
+    let cx = native_tls::TlsConnector::new()?;
+    let cx = tokio_native_tls::TlsConnector::from(cx);
+    let tls = cx.connect(IMAP_HOST, tcp).await?;
+
     let client = async_imap::Client::new(tls);
 
-    let mut auth = XOAuth2 {
+    let auth = XOAuth2 {
         user: email.to_string(),
         access_token: access_token.to_string(),
         sent: false,
     };
 
     let session = client
-        .authenticate("XOAUTH2", &mut auth)
+        .authenticate("XOAUTH2", auth)
         .await
         .map_err(|(err, _)| anyhow::anyhow!("IMAP auth failed: {}", err))?;
 

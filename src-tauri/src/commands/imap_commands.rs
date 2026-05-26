@@ -13,11 +13,12 @@ pub async fn get_folders(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<Vec<Folder>, String> {
+    eprintln!("[get_folders] refreshing token");
     let access_token = oauth::refresh_if_needed(&account_id)
         .await
         .map_err(|e| e.to_string())?;
 
-    // Get account email from DB to use as IMAP username
+    eprintln!("[get_folders] got token, fetching account from db");
     let accounts = queries::get_accounts(&state.db)
         .await
         .map_err(|e| e.to_string())?;
@@ -28,21 +29,33 @@ pub async fn get_folders(
         .map(|a| a.email.clone())
         .ok_or_else(|| "Account not found".to_string())?;
 
+    eprintln!("[get_folders] connecting IMAP for {}", email);
     let mut sessions = state.imap_sessions.lock().await;
 
-    // Reconnect if session doesn't exist
     if !sessions.contains_key(&account_id) {
-        let session = client::connect(&email, &access_token)
-            .await
-            .map_err(|e| e.to_string())?;
+        let session = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client::connect(&email, &access_token),
+        )
+        .await
+        .map_err(|_| "IMAP connect timed out after 20s".to_string())?
+        .map_err(|e| e.to_string())?;
         sessions.insert(account_id.clone(), session);
     }
 
+    eprintln!("[get_folders] connected, listing folders");
     let session = sessions.get_mut(&account_id).unwrap();
 
-    sync::list_folders(session)
-        .await
-        .map_err(|e| e.to_string())
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        sync::list_folders(session),
+    )
+    .await
+    .map_err(|_| "IMAP LIST timed out after 20s".to_string())?
+    .map_err(|e| e.to_string());
+
+    eprintln!("[get_folders] done: {:?}", result.as_ref().map(|v| v.len()));
+    result
 }
 
 #[tauri::command]
