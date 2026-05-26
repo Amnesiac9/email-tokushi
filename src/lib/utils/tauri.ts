@@ -1,0 +1,36 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export interface Account {
+  id: string;
+  email: string;
+  display_name: string;
+}
+
+export interface Folder {
+  name: string;
+  delimiter: string | null;
+  special_use: string | null;
+}
+
+export interface MessageMeta {
+  uid: number;
+  subject: string;
+  from_name: string;
+  from_address: string;
+  date: string;
+  is_read: boolean;
+  has_attachments: boolean;
+  preview: string;
+}
+
+export interface MessageBody {
+  html: string | null;
+  text: string | null;
+}
+
+export const startOAuth    = ()                                                    => invoke<Account>('start_oauth');
+export const listAccounts  = ()                                                    => invoke<Account[]>('list_accounts');
+export const removeAccount = (accountId: string)                                   => invoke<void>('remove_account', { accountId });
+export const getFolders    = (accountId: string)                                   => invoke<Folder[]>('get_folders', { accountId });
+export const getMessages   = (accountId: string, folder: string, offset: number, limit: number) => invoke<MessageMeta[]>('get_messages', { accountId, folder, offset, limit });
+export const getMessageBody = (accountId: string, uid: number, folder: string)    => invoke<MessageBody>('get_message_body', { accountId, uid, folder });
