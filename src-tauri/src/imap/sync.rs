@@ -31,13 +31,13 @@ fn detect_special_use(name: &str, attrs: &[async_imap::types::NameAttribute]) ->
     for attr in attrs {
         if let NameAttribute::Extension(ext) = attr {
             match ext.to_lowercase().as_str() {
-                "\\sent"    => return Some("Sent".into()),
-                "\\drafts"  => return Some("Drafts".into()),
-                "\\trash"   => return Some("Trash".into()),
-                "\\junk"    => return Some("Junk".into()),
-                "\\spam"    => return Some("Junk".into()),
-                "\\archive" => return Some("Archive".into()),
-                "\\flagged" => return Some("Starred".into()),
+                "\\sent"      => return Some("Sent".into()),
+                "\\drafts"    => return Some("Drafts".into()),
+                "\\trash"     => return Some("Trash".into()),
+                "\\junk"      => return Some("Junk".into()),
+                "\\spam"      => return Some("Junk".into()),
+                "\\archive"   => return Some("Archive".into()),
+                "\\flagged"   => return Some("Starred".into()),
                 "\\important" => return Some("Important".into()),
                 _ => {}
             }
@@ -80,7 +80,7 @@ pub async fn fetch_message_list(
 
     let fetch_set = format!("{}:{}", start, end);
     let stream = session
-        .fetch(&fetch_set, "(FLAGS ENVELOPE BODY.PEEK[TEXT]<0.200>)")
+        .fetch(&fetch_set, "(UID FLAGS ENVELOPE BODY.PEEK[TEXT]<0.200>)")
         .await?;
 
     let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
@@ -173,110 +173,283 @@ pub async fn fetch_message_body(
 
     let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
 
-    let raw = fetches
-        .into_iter()
-        .filter_map(|r| r.ok())
-        .next()
-        .and_then(|f| f.body().map(|b| b.to_vec()))
-        .unwrap_or_default();
+    let ok_fetches: Vec<_> = fetches.into_iter().filter_map(|r| r.ok()).collect();
+    eprintln!("[fetch_message_body] uid={} ok_fetches={}", uid, ok_fetches.len());
 
+    // If the server returned no items, the UID doesn't exist in this folder.
+    let first = ok_fetches
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!(
+            "Message not found — UID {} is not in folder \"{}\". \
+             It may have been moved or deleted.",
+            uid, folder
+        ))?;
+
+    eprintln!("[fetch_message_body] uid={} has_body={}", uid, first.body().is_some());
+
+    let raw = first.body().map(|b| b.to_vec()).unwrap_or_default();
+
+    eprintln!("[fetch_message_body] uid={} raw_len={}", uid, raw.len());
     parse_body_from_raw(&raw)
 }
+
+// ── MIME body parser ──────────────────────────────────────────────────────────
 
 fn parse_body_from_raw(raw: &[u8]) -> Result<MessageBody> {
     let raw_str = String::from_utf8_lossy(raw);
 
-    let (headers, body) = if let Some(pos) = raw_str.find("\r\n\r\n") {
-        (&raw_str[..pos], &raw_str[pos + 4..])
-    } else if let Some(pos) = raw_str.find("\n\n") {
-        (&raw_str[..pos], &raw_str[pos + 2..])
-    } else {
-        ("", raw_str.as_ref())
-    };
+    // Split off the top-level headers from the body
+    let (headers, body) = split_headers_body(raw_str.as_ref());
 
-    let content_type = headers
-        .lines()
-        .find(|l| l.to_lowercase().starts_with("content-type:"))
-        .map(|l| l.to_lowercase())
-        .unwrap_or_default();
+    let content_type = header_value(headers, "content-type");
+    let transfer_encoding = header_value(headers, "content-transfer-encoding");
+
+    eprintln!(
+        "[parse_body_from_raw] raw={} headers={} body={} ct={:?} cte={:?}",
+        raw.len(),
+        headers.len(),
+        body.len(),
+        &content_type[..content_type.len().min(80)],
+        &transfer_encoding[..transfer_encoding.len().min(40)],
+    );
 
     if content_type.contains("text/html") {
-        Ok(MessageBody { html: Some(body.to_string()), text: None })
+        let html = decode_body(body, &transfer_encoding);
+        eprintln!("[parse_body_from_raw] branch=text/html decoded_len={}", html.len());
+        Ok(MessageBody { html: Some(html), text: None })
     } else if content_type.contains("multipart/") {
         let (html, text) = extract_multipart(headers, body);
+        eprintln!(
+            "[parse_body_from_raw] branch=multipart html={} text={}",
+            html.as_deref().map(|s| s.len()).unwrap_or(0),
+            text.as_deref().map(|s| s.len()).unwrap_or(0),
+        );
         Ok(MessageBody { html, text })
     } else {
-        Ok(MessageBody { html: None, text: Some(body.to_string()) })
+        // text/plain or anything else
+        let text = decode_body(body, &transfer_encoding);
+        eprintln!("[parse_body_from_raw] branch=else decoded_len={}", text.len());
+        Ok(MessageBody { html: None, text: Some(text) })
     }
 }
 
-fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<String>) {
-    let boundary = headers
-        .lines()
-        .find(|l| l.to_lowercase().contains("boundary="))
-        .and_then(|l| {
-            let start = l.find("boundary=")? + 9;
-            let rest = &l[start..];
-            let val = rest.trim_matches('"').split(';').next()?.trim();
-            Some(val.to_string())
-        });
+/// Split a raw RFC 2822 / MIME message into its headers block and body.
+/// Returns (headers, body) — both as `&str` slices of the input.
+fn split_headers_body(raw: &str) -> (&str, &str) {
+    if let Some(pos) = raw.find("\r\n\r\n") {
+        (&raw[..pos], &raw[pos + 4..])
+    } else if let Some(pos) = raw.find("\n\n") {
+        (&raw[..pos], &raw[pos + 2..])
+    } else {
+        ("", raw)
+    }
+}
 
-    let Some(boundary) = boundary else {
-        return (None, Some(body.to_string()));
-    };
+/// Return the *lowercased* value of the first header named `name`.
+///
+/// Handles MIME header folding: a line that starts with whitespace is a
+/// continuation of the previous header and is joined with a space.
+fn header_value(headers: &str, name: &str) -> String {
+    header_value_inner(headers, name, true)
+}
 
-    let delimiter = format!("--{}", boundary);
-    let mut html_part: Option<String> = None;
-    let mut text_part: Option<String> = None;
+/// Same as `header_value` but preserves the original case of the value.
+/// Use this when the value is case-sensitive (e.g. MIME boundary strings).
+fn header_value_raw(headers: &str, name: &str) -> String {
+    header_value_inner(headers, name, false)
+}
 
-    for part in body.split(&delimiter) {
-        let part = part.trim_start_matches('-').trim();
-        if part.is_empty() || part == "--" { continue; }
+fn header_value_inner(headers: &str, name: &str, lowercase_value: bool) -> String {
+    let lower_name = name.to_lowercase();
+    let mut current_value = String::new();
+    let mut in_target = false;
 
-        let (part_headers, part_body) = if let Some(pos) = part.find("\r\n\r\n") {
-            (&part[..pos], &part[pos + 4..])
-        } else if let Some(pos) = part.find("\n\n") {
-            (&part[..pos], &part[pos + 2..])
-        } else {
+    for line in headers.lines() {
+        // Continuation line (folded header)
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if in_target {
+                current_value.push(' ');
+                current_value.push_str(line.trim());
+            }
             continue;
-        };
+        }
 
-        let ct = part_headers
-            .lines()
-            .find(|l| l.to_lowercase().starts_with("content-type:"))
-            .map(|l| l.to_lowercase())
-            .unwrap_or_default();
-
-        let encoding = part_headers
-            .lines()
-            .find(|l| l.to_lowercase().contains("content-transfer-encoding:"))
-            .map(|l| l.to_lowercase())
-            .unwrap_or_default();
-
-        let decoded = if encoding.contains("base64") {
-            use base64::Engine;
-            let clean: String = part_body.chars().filter(|c| !c.is_whitespace()).collect();
-            base64::engine::general_purpose::STANDARD
-                .decode(clean.as_bytes())
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_else(|_| part_body.to_string())
-        } else if encoding.contains("quoted-printable") {
-            decode_quoted_printable(part_body)
-        } else {
-            part_body.to_string()
-        };
-
-        if ct.contains("text/html") && html_part.is_none() {
-            html_part = Some(decoded);
-        } else if ct.contains("text/plain") && text_part.is_none() {
-            text_part = Some(decoded);
+        // New header line
+        if let Some(colon) = line.find(':') {
+            let this_name = line[..colon].trim().to_lowercase();
+            in_target = this_name == lower_name;
+            if in_target {
+                let raw = line[colon + 1..].trim();
+                current_value = if lowercase_value {
+                    raw.to_lowercase()
+                } else {
+                    raw.to_string()
+                };
+            }
         }
     }
 
+    current_value
+}
+
+/// Decode a body string according to its Content-Transfer-Encoding.
+fn decode_body(body: &str, transfer_encoding: &str) -> String {
+    if transfer_encoding.contains("base64") {
+        decode_base64(body)
+    } else if transfer_encoding.contains("quoted-printable") {
+        decode_quoted_printable(body)
+    } else {
+        body.to_string()
+    }
+}
+
+// ── Multipart extractor ───────────────────────────────────────────────────────
+
+/// Recursively extract the best HTML and plain-text parts from a multipart body.
+/// Handles arbitrarily nested structures (multipart/mixed → multipart/alternative,
+/// multipart/related, etc.).
+fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<String>) {
+    let boundary = match find_boundary(headers) {
+        Some(b) => b,
+        None => {
+            eprintln!("[extract_multipart] no boundary found, body_len={}", body.len());
+            return (None, Some(body.to_string()));
+        }
+    };
+
+    let delimiter = format!("--{}", boundary);
+    eprintln!("[extract_multipart] boundary={:?} delimiter={:?} body_len={}", boundary, delimiter, body.len());
+
+    let mut html_part: Option<String> = None;
+    let mut text_part: Option<String> = None;
+    let mut part_idx = 0usize;
+
+    for raw_part in body.split(delimiter.as_str()) {
+        // Strip leading '--' (end-of-multipart marker) and surrounding whitespace
+        let part = raw_part.trim_start_matches('-').trim();
+        if part.is_empty() { continue; }
+
+        let (part_headers, part_body) = split_headers_body(part);
+        if part_headers.is_empty() { continue; }
+
+        let ct = header_value(part_headers, "content-type");
+        let cte = header_value(part_headers, "content-transfer-encoding");
+        eprintln!("[extract_multipart] part[{}] ct={:?} cte={:?} body_len={}", part_idx, &ct[..ct.len().min(60)], cte, part_body.len());
+        part_idx += 1;
+
+        if ct.contains("multipart/") {
+            // Nested multipart: recurse
+            let (nested_html, nested_text) = extract_multipart(part_headers, part_body);
+            if html_part.is_none() { html_part = nested_html; }
+            if text_part.is_none() { text_part = nested_text; }
+        } else if ct.contains("text/html") && html_part.is_none() {
+            html_part = Some(decode_body(part_body, &cte));
+        } else if ct.contains("text/plain") && text_part.is_none() {
+            text_part = Some(decode_body(part_body, &cte));
+        }
+        // Other parts (images, attachments) are ignored for now
+    }
+
+    eprintln!("[extract_multipart] done: html={} text={}", html_part.is_some(), text_part.is_some());
     (html_part, text_part)
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+/// Extract the boundary value from a Content-Type header block.
+///
+/// Boundary values are **case-sensitive** (RFC 2046 §5.1.1), so we use
+/// `header_value_raw` to avoid lowercasing them.  The `boundary=` parameter
+/// key itself is matched case-insensitively.
+fn find_boundary(headers: &str) -> Option<String> {
+    // Get the raw (original-case) Content-Type value so boundary casing is preserved.
+    let ct_raw = header_value_raw(headers, "content-type");
+
+    for param in ct_raw.split(';') {
+        let param = param.trim();
+        // Case-insensitive match for the parameter key
+        if param.to_lowercase().starts_with("boundary=") {
+            let val_part = &param["boundary=".len()..];
+            let val = val_part.trim().trim_matches('"').trim_matches('\'');
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ── Transfer encoding decoders ────────────────────────────────────────────────
+
+fn decode_base64(input: &str) -> String {
+    use base64::Engine;
+    // Strip whitespace (base64 in email is line-wrapped at 76 chars)
+    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(clean.as_bytes())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_else(|_| input.to_string())
+}
+
+/// Decode quoted-printable at the *byte* level so that multi-byte UTF-8
+/// sequences (e.g. =C3=A9 for 'é') are reassembled correctly before the
+/// final UTF-8 conversion.
+fn decode_quoted_printable(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut result: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] != b'=' {
+            result.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+
+        // We have '='
+        if i + 1 >= bytes.len() {
+            // Trailing = with no following chars — emit as-is
+            result.push(b'=');
+            i += 1;
+            continue;
+        }
+
+        let next = bytes[i + 1];
+
+        if next == b'\r' {
+            // Soft line break: =\r\n → skip all three (or just the two if no \n)
+            i += if i + 2 < bytes.len() && bytes[i + 2] == b'\n' { 3 } else { 2 };
+        } else if next == b'\n' {
+            // Soft line break Unix-style: =\n → skip both
+            i += 2;
+        } else if i + 2 < bytes.len()
+            && next.is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            let hi = hex_val(next);
+            let lo = hex_val(bytes[i + 2]);
+            result.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            // Not a valid QP escape — emit the '=' literally
+            result.push(b'=');
+            i += 1;
+        }
+    }
+
+    String::from_utf8_lossy(&result).into_owned()
+}
+
+#[inline]
+fn hex_val(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
+    }
+}
+
+// ── Misc helpers ──────────────────────────────────────────────────────────────
 
 fn decode_mime_text(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes).into_owned();
@@ -300,45 +473,17 @@ fn decode_mime_text(bytes: &[u8]) -> String {
         remaining = &remaining[end + 2..];
 
         let decoded = match encoding.to_ascii_uppercase() {
-            'B' => {
-                use base64::Engine;
-                base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_else(|_| encoded.to_string())
-            }
+            'B' => decode_base64(encoded),
             'Q' => decode_quoted_printable(&encoded.replace('_', " ")),
             _   => encoded.to_string(),
         };
         result.push_str(&decoded);
 
-        // skip optional whitespace between encoded words
+        // Skip optional whitespace between adjacent encoded words
         remaining = remaining.trim_start_matches(|c: char| c == ' ' || c == '\t');
     }
 
     result.push_str(remaining);
-    result
-}
-
-fn decode_quoted_printable(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '=' {
-            let h1 = chars.next().unwrap_or(' ');
-            let h2 = chars.next().unwrap_or(' ');
-            if h1 == '\r' || h1 == '\n' {
-                if h1 == '\r' { chars.next(); }
-            } else {
-                let hex = format!("{}{}", h1, h2);
-                if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                    result.push(byte as char);
-                }
-            }
-        } else {
-            result.push(c);
-        }
-    }
     result
 }
 

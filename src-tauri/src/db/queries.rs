@@ -1,6 +1,8 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
-use crate::types::{Account, MessageMeta};
+use crate::types::{Account, Folder, MessageBody, MessageMeta};
+
+// ── Accounts ──────────────────────────────────────────────────────────────────
 
 pub async fn upsert_account(pool: &SqlitePool, account: &Account) -> Result<()> {
     sqlx::query(
@@ -35,6 +37,45 @@ pub async fn delete_account(pool: &SqlitePool, account_id: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+
+// ── Folders ───────────────────────────────────────────────────────────────────
+
+/// Upsert the folder list for an account.
+pub async fn cache_folders(pool: &SqlitePool, account_id: &str, folders: &[Folder]) -> Result<()> {
+    for folder in folders {
+        sqlx::query(
+            "INSERT INTO folders (account_id, name, delimiter, special_use)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(account_id, name) DO UPDATE SET
+               delimiter   = excluded.delimiter,
+               special_use = excluded.special_use",
+        )
+        .bind(account_id)
+        .bind(&folder.name)
+        .bind(folder.delimiter.as_deref())
+        .bind(folder.special_use.as_deref())
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Return the cached folder list for an account (empty vec if none).
+pub async fn get_cached_folders(pool: &SqlitePool, account_id: &str) -> Result<Vec<Folder>> {
+    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT name, delimiter, special_use FROM folders WHERE account_id = ? ORDER BY name",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(name, delimiter, special_use)| Folder { name, delimiter, special_use })
+        .collect())
+}
+
+// ── Message metadata ──────────────────────────────────────────────────────────
 
 pub async fn cache_messages(
     pool: &SqlitePool,
@@ -80,35 +121,107 @@ pub async fn get_cached_messages(
     limit: u32,
 ) -> Result<Vec<MessageMeta>> {
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool, Option<String>)> =
-        sqlx::query_as(
-            "SELECT uid, subject, from_address, from_name, date_received,
-                    is_read, has_attachments, preview
-             FROM messages
-             WHERE account_id = ? AND folder_name = ?
-             ORDER BY date_received DESC
-             LIMIT ? OFFSET ?",
-        )
-        .bind(account_id)
-        .bind(folder_name)
-        .bind(limit as i64)
-        .bind(offset as i64)
-        .fetch_all(pool)
-        .await?;
+    let rows: Vec<(
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT uid, subject, from_address, from_name, date_received,
+                is_read, has_attachments, preview
+         FROM messages
+         WHERE account_id = ? AND folder_name = ?
+         ORDER BY date_received DESC
+         LIMIT ? OFFSET ?",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(limit as i64)
+    .bind(offset as i64)
+    .fetch_all(pool)
+    .await?;
 
     Ok(rows
         .into_iter()
-        .map(|(uid, subject, from_address, from_name, date, is_read, has_attachments, preview)| {
-            MessageMeta {
-                uid: uid as u32,
-                subject: subject.unwrap_or_default(),
-                from_name: from_name.unwrap_or_default(),
-                from_address: from_address.unwrap_or_default(),
-                date: date.unwrap_or_default(),
-                is_read,
-                has_attachments,
-                preview: preview.unwrap_or_default(),
-            }
-        })
+        .map(
+            |(uid, subject, from_address, from_name, date, is_read, has_attachments, preview)| {
+                MessageMeta {
+                    uid: uid as u32,
+                    subject: subject.unwrap_or_default(),
+                    from_name: from_name.unwrap_or_default(),
+                    from_address: from_address.unwrap_or_default(),
+                    date: date.unwrap_or_default(),
+                    is_read,
+                    has_attachments,
+                    preview: preview.unwrap_or_default(),
+                }
+            },
+        )
         .collect())
+}
+
+// ── Message bodies ────────────────────────────────────────────────────────────
+
+/// Persist the decoded HTML/text body for a message.
+/// Uses INSERT-or-update so it works whether or not the metadata row exists.
+/// Skips the write if both fields are empty/None — empty bodies from failed
+/// fetches must not pollute the cache.
+pub async fn cache_body(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    html: Option<&str>,
+    text: Option<&str>,
+) -> Result<()> {
+    let has_content = html.map(|s| !s.is_empty()).unwrap_or(false)
+        || text.map(|s| !s.is_empty()).unwrap_or(false);
+    if !has_content {
+        return Ok(()); // nothing worth caching
+    }
+    sqlx::query(
+        "INSERT INTO messages (account_id, folder_name, uid, body_html, body_text, fetched_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(account_id, folder_name, uid) DO UPDATE SET
+           body_html  = excluded.body_html,
+           body_text  = excluded.body_text,
+           fetched_at = datetime('now')",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .bind(html)
+    .bind(text)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Return a cached body, or `None` if it has never been fetched.
+pub async fn get_cached_body(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+) -> Result<Option<MessageBody>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT body_html, body_text
+         FROM messages
+         WHERE account_id = ? AND folder_name = ? AND uid = ?
+           AND (
+             (body_html IS NOT NULL AND body_html != '') OR
+             (body_text IS NOT NULL AND body_text != '')
+           )",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|(html, text)| MessageBody { html, text }))
 }

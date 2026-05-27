@@ -70,6 +70,7 @@ pub fn run() {
             auth_commands::remove_account,
             imap_commands::get_folders,
             imap_commands::get_messages,
+            imap_commands::get_messages_cached,
             imap_commands::get_message_body,
         ])
         .run(tauri::generate_context!())

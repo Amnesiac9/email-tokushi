@@ -28,9 +28,11 @@ export interface MessageBody {
   text: string | null;
 }
 
-export const startOAuth    = ()                                                    => invoke<Account>('start_oauth');
-export const listAccounts  = ()                                                    => invoke<Account[]>('list_accounts');
-export const removeAccount = (accountId: string)                                   => invoke<void>('remove_account', { accountId });
-export const getFolders    = (accountId: string)                                   => invoke<Folder[]>('get_folders', { accountId });
-export const getMessages   = (accountId: string, folder: string, offset: number, limit: number) => invoke<MessageMeta[]>('get_messages', { accountId, folder, offset, limit });
-export const getMessageBody = (accountId: string, uid: number, folder: string)    => invoke<MessageBody>('get_message_body', { accountId, uid, folder });
+export const startOAuth       = ()                                                                     => invoke<Account>('start_oauth');
+export const listAccounts     = ()                                                                     => invoke<Account[]>('list_accounts');
+export const removeAccount    = (accountId: string)                                                    => invoke<void>('remove_account', { accountId });
+export const getFolders       = (accountId: string)                                                    => invoke<Folder[]>('get_folders', { accountId });
+export const getMessages      = (accountId: string, folder: string, offset: number, limit: number)    => invoke<MessageMeta[]>('get_messages', { accountId, folder, offset, limit });
+/** Returns the locally-cached message list without connecting to IMAP. */
+export const getMessagesCached = (accountId: string, folder: string, offset: number, limit: number)  => invoke<MessageMeta[]>('get_messages_cached', { accountId, folder, offset, limit });
+export const getMessageBody   = (accountId: string, uid: number, folder: string)                      => invoke<MessageBody>('get_message_body', { accountId, uid, folder });

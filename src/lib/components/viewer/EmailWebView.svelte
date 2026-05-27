@@ -1,37 +1,14 @@
 <script lang="ts">
-  import darkreaderScript from '$lib/dark-reader/inject.js?raw';
-
   let { html }: { html: string } = $props();
-
-  let iframeEl: HTMLIFrameElement | undefined = $state();
-
-  function onLoad() {
-    if (!iframeEl?.contentDocument) return;
-
-    const doc = iframeEl.contentDocument;
-
-    // Inject DarkReader before any paint
-    const script = doc.createElement('script');
-    script.textContent = darkreaderScript;
-    (doc.head || doc.documentElement).appendChild(script);
-
-    // Allow text selection inside email
-    if (doc.body) {
-      doc.body.style.setProperty('user-select', 'text');
-      doc.body.style.setProperty('-webkit-user-select', 'text');
-    }
-  }
 </script>
 
 <div class="email-frame-container">
   {#if html}
     <iframe
-      bind:this={iframeEl}
       title="Email content"
       srcdoc={html}
       class="email-frame"
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      onload={onLoad}
     ></iframe>
   {:else}
     <div class="empty-state">
