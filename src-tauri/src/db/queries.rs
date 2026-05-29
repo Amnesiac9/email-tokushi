@@ -1,7 +1,7 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use crate::types::{Account, Folder, MessageBody, MessageMeta};
+use crate::types::{Account, Folder, MessageBody, MessageMeta, OutboxRow};
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
 
@@ -248,6 +248,89 @@ pub async fn get_cached_images(
     .await?;
 
     Ok(rows.into_iter().collect())
+}
+
+// ── Outbox ────────────────────────────────────────────────────────────────────
+
+/// Insert a new outbox row with status `pending`.
+#[allow(clippy::too_many_arguments)]
+pub async fn outbox_insert(
+    pool: &SqlitePool,
+    id: &str,
+    account_id: &str,
+    to_address: &str,
+    subject: &str,
+    body_html: Option<&str>,
+    body_text: &str,
+    in_reply_to: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO outbox (id, account_id, to_address, subject, body_html, body_text, in_reply_to, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
+    )
+    .bind(id)
+    .bind(account_id)
+    .bind(to_address)
+    .bind(subject)
+    .bind(body_html)
+    .bind(body_text)
+    .bind(in_reply_to)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Update the status (and optional error message / sent_at) of an outbox row.
+pub async fn outbox_set_status(
+    pool: &SqlitePool,
+    id: &str,
+    status: &str,
+    error_msg: Option<&str>,
+) -> Result<()> {
+    let sent_at = if status == "sent" { Some("datetime('now')") } else { None };
+    if sent_at.is_some() {
+        sqlx::query(
+            "UPDATE outbox SET status = ?, error_msg = ?, sent_at = datetime('now') WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error_msg)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query("UPDATE outbox SET status = ?, error_msg = ? WHERE id = ?")
+            .bind(status)
+            .bind(error_msg)
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Return all non-sent outbox rows for an account (pending/sending/failed).
+pub async fn outbox_get_pending(pool: &SqlitePool, account_id: &str) -> Result<Vec<OutboxRow>> {
+    let rows: Vec<(String, String, String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT id, to_address, subject, status, error_msg, created_at
+         FROM outbox
+         WHERE account_id = ? AND status != 'sent'
+         ORDER BY created_at DESC",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(id, to_address, subject, status, error_msg, created_at)| OutboxRow {
+            id,
+            to_address,
+            subject,
+            status,
+            error_msg,
+            created_at,
+        })
+        .collect())
 }
 
 /// Return a cached body, or `None` if it has never been fetched.

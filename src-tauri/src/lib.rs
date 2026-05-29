@@ -2,6 +2,7 @@ mod auth;
 mod commands;
 mod db;
 mod imap;
+mod smtp;
 mod state;
 pub mod types;
 
@@ -9,7 +10,7 @@ use std::{collections::HashMap, sync::Arc};
 use tauri::Manager;
 use tokio::sync::Mutex;
 
-use commands::{auth_commands, imap_commands};
+use commands::{auth_commands, imap_commands, smtp_commands};
 use state::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -73,6 +74,7 @@ pub fn run() {
             imap_commands::get_messages_cached,
             imap_commands::get_message_body,
             imap_commands::get_message_images,
+            smtp_commands::send_reply,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");

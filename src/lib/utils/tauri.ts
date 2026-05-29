@@ -38,3 +38,28 @@ export const getMessagesCached = (accountId: string, folder: string, offset: num
 export const getMessageBody   = (accountId: string, uid: number, folder: string)                      => invoke<MessageBody>('get_message_body', { accountId, uid, folder });
 /** Returns a map of content-id → data-URI for all inline images in the message. Fast DB read. */
 export const getMessageImages = (accountId: string, uid: number, folder: string)                      => invoke<Record<string, string>>('get_message_images', { accountId, uid, folder });
+
+// ── Reply / SMTP ──────────────────────────────────────────────────────────────
+
+export interface SendReplyParams {
+  accountId:   string;
+  toAddress:   string;
+  subject:     string;
+  /** Rich HTML body; `null` sends plain text only. */
+  bodyHtml:    string | null;
+  /** Plain-text fallback — always required. */
+  bodyText:    string;
+  /** Original message's Message-ID for threading; `null` if unavailable. */
+  inReplyTo:   string | null;
+}
+
+/** Send a reply email via SMTP. Returns the outbox row ID on success. */
+export const sendReply = (p: SendReplyParams) =>
+  invoke<string>('send_reply', {
+    accountId:  p.accountId,
+    toAddress:  p.toAddress,
+    subject:    p.subject,
+    bodyHtml:   p.bodyHtml,
+    bodyText:   p.bodyText,
+    inReplyTo:  p.inReplyTo,
+  });

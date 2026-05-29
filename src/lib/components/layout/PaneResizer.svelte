@@ -1,20 +1,27 @@
 <script lang="ts">
-  let { onDrag }: { onDrag: (delta: number) => void } = $props();
+  let {
+    onDrag,
+    direction = 'horizontal',
+  }: {
+    onDrag: (delta: number) => void;
+    direction?: 'horizontal' | 'vertical';
+  } = $props();
 
   let dragging = $state(false);
-  let startX = 0;
+  let startPos = 0;
 
   function handlePointerDown(e: PointerEvent) {
     dragging = true;
-    startX = e.clientX;
+    startPos = direction === 'vertical' ? e.clientY : e.clientX;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     e.preventDefault();
   }
 
   function handlePointerMove(e: PointerEvent) {
     if (!dragging) return;
-    const delta = e.clientX - startX;
-    startX = e.clientX;
+    const pos   = direction === 'vertical' ? e.clientY : e.clientX;
+    const delta = pos - startPos;
+    startPos    = pos;
     onDrag(delta);
   }
 
@@ -25,9 +32,10 @@
 
 <div
   class="pane-resizer"
+  class:vertical={direction === 'vertical'}
   class:dragging
   role="separator"
-  aria-orientation="vertical"
+  aria-orientation={direction === 'vertical' ? 'horizontal' : 'vertical'}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}

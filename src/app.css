@@ -136,6 +136,13 @@ html, body {
   background: var(--accent-border);
 }
 
+.pane-resizer.vertical {
+  cursor: row-resize;
+  height: 4px;
+  width: 100%;
+  flex-shrink: 0;
+}
+
 /* ─── Folder tree ────────────────────────────────────────────────────── */
 .folder-section-label {
   font-size: var(--text-xs);

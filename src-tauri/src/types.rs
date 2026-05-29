@@ -31,3 +31,13 @@ pub struct MessageBody {
     pub html: Option<String>,
     pub text: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxRow {
+    pub id:         String,
+    pub to_address: String,
+    pub subject:    String,
+    pub status:     String,
+    pub error_msg:  Option<String>,
+    pub created_at: String,
+}

@@ -1,7 +1,10 @@
 <script lang="ts">
   import MessageHeader from './MessageHeader.svelte';
   import EmailWebView from './EmailWebView.svelte';
+  import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
+  import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
+  import { replyStore } from '$lib/stores/reply.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
   // ── Dark / light mode toggle ─────────────────────────────────────────────────
@@ -29,8 +32,6 @@
 
   function headInject(dark: boolean): string {
     if (dark) {
-      // Inject a baseline dark CSS (applied synchronously before paint) then our
-      // per-element DarkReader-style colour-rewriting script.
       const scriptOpen  = '<scr\x69pt id="__tokushi_dark_reader">';
       const scriptClose = '<\/scr\x69pt>';
       return [
@@ -42,8 +43,6 @@
         scriptOpen + darkReaderScript + scriptClose,
       ].join('\n');
     } else {
-      // Light / "as sent": prevent WebKit from applying its automatic dark-mode
-      // remapping, which turns backgrounds dark but leaves hardcoded black text.
       return [
         '<meta name="color-scheme" content="light only">',
         '<style id="__tokushi_reset">',
@@ -67,9 +66,6 @@
   }
 
   // ── CID image substitution ───────────────────────────────────────────────────
-  // Replaces cid:<id> src attributes with cached data URIs before the HTML
-  // reaches the iframe.  The match is case-insensitive.
-
   function applyCidMap(html: string, images: Record<string, string>): string {
     if (Object.keys(images).length === 0) return html;
     return html.replace(/\bcid:([^\s"')\]>]+)/gi, (_match, id) => {
@@ -111,56 +107,108 @@
 
     return null;
   });
+
+  // ── Reply handler ─────────────────────────────────────────────────────────────
+
+  function openReply() {
+    const msg  = messageStore.selectedMessage;
+    const body = messageStore.selectedBody;
+    if (!msg) return;
+    replyStore.openReply(
+      msg.from_address,
+      msg.subject,
+      body?.html != null,   // isHtmlCapable
+      null,                 // in_reply_to (Message-ID not yet tracked)
+    );
+  }
 </script>
 
-<div style="display:flex;flex-direction:column;height:100%">
+<div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
   {#if messageStore.selectedMessage}
     <MessageHeader message={messageStore.selectedMessage} />
 
-    <!-- Viewer toolbar: dark/light toggle -->
+    <!-- Viewer toolbar -->
     <div class="viewer-toolbar">
-      <button
-        class="toolbar-btn"
-        onclick={() => darkMode = !darkMode}
-        title={darkMode ? 'Switch to light mode (as sent)' : 'Switch to dark mode'}
-      >
-        {#if darkMode}
-          <!-- Sun icon -->
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="5"/>
-            <line x1="12" y1="1"  x2="12" y2="3"/>
-            <line x1="12" y1="21" x2="12" y2="23"/>
-            <line x1="4.22" y1="4.22"  x2="5.64" y2="5.64"/>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-            <line x1="1"  y1="12" x2="3"  y2="12"/>
-            <line x1="21" y1="12" x2="23" y2="12"/>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+      <!-- Left group: reply button -->
+      <div class="toolbar-left">
+        <button
+          class="toolbar-btn"
+          onclick={openReply}
+          title="Reply to this message"
+        >
+          <!-- Reply icon (curved arrow) -->
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 17 4 12 9 7"/>
+            <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
           </svg>
-          <span>Light</span>
-        {:else}
-          <!-- Moon icon -->
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-          <span>Dark</span>
-        {/if}
-      </button>
+          <span>Reply</span>
+        </button>
+      </div>
+
+      <!-- Right group: dark/light toggle -->
+      <div class="toolbar-right">
+        <button
+          class="toolbar-btn"
+          onclick={() => darkMode = !darkMode}
+          title={darkMode ? 'Switch to light mode (as sent)' : 'Switch to dark mode'}
+        >
+          {#if darkMode}
+            <!-- Sun icon -->
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1"  x2="12" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22"  x2="5.64" y2="5.64"/>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1"  y1="12" x2="3"  y2="12"/>
+              <line x1="21" y1="12" x2="23" y2="12"/>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+            </svg>
+            <span>Light</span>
+          {:else}
+            <!-- Moon icon -->
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+            <span>Dark</span>
+          {/if}
+        </button>
+      </div>
     </div>
 
-    {#if messageStore.bodyLoading}
-      <div class="empty-state">
-        <div class="skeleton" style="width:200px;height:12px"></div>
+    <!-- Email view area — hidden in fullscreen reply mode -->
+    <div
+      class="email-view-area"
+      style={replyStore.open && replyStore.fullscreen ? 'display:none' : ''}
+    >
+      {#if messageStore.bodyLoading}
+        <div class="empty-state">
+          <div class="skeleton" style="width:200px;height:12px"></div>
+        </div>
+      {:else if messageStore.bodyError}
+        <div class="empty-state" style="flex:1">
+          <span style="font-size:var(--text-xs);color:var(--color-error);padding:20px;text-align:center;max-width:360px">
+            {messageStore.bodyError}
+          </span>
+        </div>
+      {:else}
+        <EmailWebView html={selectedHtml ?? ''} {darkMode} />
+      {/if}
+    </div>
+
+    <!-- Vertical drag handle + Reply pane (split mode) -->
+    {#if replyStore.open && !replyStore.fullscreen}
+      <PaneResizer direction="vertical" onDrag={(d) => replyStore.resizeCompose(d)} />
+      <div class="reply-pane-slot" style="height:{replyStore.composeHeight}px">
+        <ReplyPane />
       </div>
-    {:else if messageStore.bodyError}
-      <div class="empty-state" style="flex:1">
-        <span style="font-size:var(--text-xs);color:var(--color-error);padding:20px;text-align:center;max-width:360px">
-          {messageStore.bodyError}
-        </span>
+    {:else if replyStore.open && replyStore.fullscreen}
+      <div class="reply-pane-slot" style="flex:1 1 auto">
+        <ReplyPane />
       </div>
-    {:else}
-      <EmailWebView html={selectedHtml ?? ''} {darkMode} />
     {/if}
+
   {:else}
     <div class="empty-state" style="flex:1">
       <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" style="opacity:0.18">
@@ -175,12 +223,19 @@
 <style>
   .viewer-toolbar {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
     align-items: center;
     padding: 3px 8px;
     border-bottom: 1px solid var(--border-subtle);
-    gap: 4px;
     min-height: 28px;
+    flex-shrink: 0;
+  }
+
+  .toolbar-left,
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .toolbar-btn {
@@ -199,7 +254,25 @@
   }
 
   .toolbar-btn:hover {
-    background: var(--bg-hover);
+    background: var(--bg-hover, var(--bg-overlay));
     color: var(--text-primary);
+  }
+
+  /* Email view area: flex-fills the available space above the reply pane */
+  .email-view-area {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Reply pane slot: fixed height in split mode, flex in fullscreen */
+  .reply-pane-slot {
+    flex-shrink: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
   }
 </style>
