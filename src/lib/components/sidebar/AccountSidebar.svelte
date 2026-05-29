@@ -7,6 +7,7 @@
 
   let oauthLoading = $state(false);
   let oauthError = $state<string | null>(null);
+  let foldersExpanded = $state(true);
 
   async function addMicrosoftAccount() {
     oauthLoading = true;
@@ -29,9 +30,24 @@
 </script>
 
 <div class="sidebar-toolbar">
-  <span class="account-name">
-    {accountStore.activeAccount?.email ?? 'Tokushi'}
-  </span>
+  <!-- Account name is the collapse toggle for the folder list -->
+  <button
+    class="account-toggle"
+    onclick={() => foldersExpanded = !foldersExpanded}
+    title={foldersExpanded ? 'Collapse folders' : 'Expand folders'}
+  >
+    <span class="account-name">
+      {accountStore.activeAccount?.email ?? 'Tokushi'}
+    </span>
+    <svg
+      width="10" height="10" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="2.5"
+      style="flex-shrink:0;transition:transform 150ms;transform:{foldersExpanded ? 'rotate(0deg)' : 'rotate(-90deg)'}"
+    >
+      <path d="M6 9l6 6 6-6"/>
+    </svg>
+  </button>
+
   <button class="icon-btn" title="Collapse sidebar" onclick={() => uiStore.toggleSidebar()}>
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <path d="M9 18l6-6-6-6"/>
@@ -39,7 +55,11 @@
   </button>
 </div>
 
-<FolderTree />
+{#if foldersExpanded}
+  <FolderTree />
+{:else}
+  <div style="flex:1"></div>
+{/if}
 
 <div style="padding:8px;border-top:1px solid var(--border-subtle);flex-shrink:0">
   {#if oauthError}
@@ -66,3 +86,24 @@
     {/if}
   </button>
 </div>
+
+<style>
+  .account-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 0 2px;
+    color: var(--text-primary);
+    border-radius: 4px;
+    transition: background 80ms;
+  }
+
+  .account-toggle:hover {
+    background: var(--bg-overlay);
+  }
+</style>

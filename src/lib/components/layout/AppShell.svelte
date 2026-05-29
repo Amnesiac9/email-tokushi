@@ -32,4 +32,44 @@
   <main class="pane pane-viewer">
     <MessageViewer />
   </main>
+
+  <!-- Floating expand handle — only visible when the sidebar is collapsed -->
+  {#if uiStore.sidebarCollapsed}
+    <button
+      class="sidebar-revive-btn"
+      onclick={() => uiStore.toggleSidebar()}
+      title="Show sidebar"
+    >
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M9 18l6-6-6-6"/>
+      </svg>
+    </button>
+  {/if}
 </div>
+
+<style>
+  .sidebar-revive-btn {
+    position: absolute;
+    left: 0;
+    top: 10px;        /* vertically centred inside the 48px sidebar toolbar */
+    width: 18px;
+    height: 28px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-muted);
+    border-left: none;
+    border-radius: 0 6px 6px 0;
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20;
+    padding: 0;
+    transition: background 80ms, color 80ms;
+  }
+
+  .sidebar-revive-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+</style>

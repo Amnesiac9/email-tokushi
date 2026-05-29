@@ -1,5 +1,6 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use crate::types::{Account, Folder, MessageBody, MessageMeta};
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
@@ -199,6 +200,54 @@ pub async fn cache_body(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+// ── Inline images (cid: map) ──────────────────────────────────────────────────
+
+/// Persist the CID-to-data-URI map for a message's inline images.
+pub async fn cache_images(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    images: &HashMap<String, String>,
+) -> Result<()> {
+    for (content_id, data_uri) in images {
+        sqlx::query(
+            "INSERT INTO message_images (account_id, folder_name, uid, content_id, data_uri)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(account_id, folder_name, uid, content_id)
+             DO UPDATE SET data_uri = excluded.data_uri",
+        )
+        .bind(account_id)
+        .bind(folder_name)
+        .bind(uid as i64)
+        .bind(content_id)
+        .bind(data_uri)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Return the cached inline-image map for a message (empty map = no images or not yet fetched).
+pub async fn get_cached_images(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+) -> Result<HashMap<String, String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT content_id, data_uri FROM message_images
+         WHERE account_id = ? AND folder_name = ? AND uid = ?",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.into_iter().collect())
 }
 
 /// Return a cached body, or `None` if it has never been fetched.

@@ -124,11 +124,6 @@
       }
     }
 
-    // Images: invert so they don't blind on dark bg
-    if (tag === 'IMG') {
-      el.style.setProperty('filter', 'invert(1) hue-rotate(180deg)', 'important');
-    }
-
     // Force white inline style backgrounds to dark
     if (el.style.backgroundColor) {
       const inlineDark = rewriteColor(el.style.backgroundColor, true);

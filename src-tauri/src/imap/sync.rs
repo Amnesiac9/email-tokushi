@@ -160,23 +160,22 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
 
 // ── Message body ──────────────────────────────────────────────────────────────
 
-pub async fn fetch_message_body(
+/// Download the raw RFC 2822 bytes for a message over IMAP.
+/// Callers should release the session lock *before* calling `parse_body_with_images`
+/// so other requests are not blocked during CPU-only parsing.
+pub async fn download_raw_body(
     session: &mut ImapSession,
     folder: &str,
     uid: u32,
-) -> Result<MessageBody> {
+) -> Result<Vec<u8>> {
     session.select(folder).await?;
 
-    let stream = session
-        .uid_fetch(uid.to_string(), "BODY[]")
-        .await?;
-
+    let stream = session.uid_fetch(uid.to_string(), "BODY[]").await?;
     let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
-
     let ok_fetches: Vec<_> = fetches.into_iter().filter_map(|r| r.ok()).collect();
-    eprintln!("[fetch_message_body] uid={} ok_fetches={}", uid, ok_fetches.len());
 
-    // If the server returned no items, the UID doesn't exist in this folder.
+    eprintln!("[download_raw_body] uid={} ok_fetches={}", uid, ok_fetches.len());
+
     let first = ok_fetches
         .into_iter()
         .next()
@@ -186,12 +185,42 @@ pub async fn fetch_message_body(
             uid, folder
         ))?;
 
-    eprintln!("[fetch_message_body] uid={} has_body={}", uid, first.body().is_some());
-
     let raw = first.body().map(|b| b.to_vec()).unwrap_or_default();
+    eprintln!("[download_raw_body] uid={} raw_len={}", uid, raw.len());
+    Ok(raw)
+}
 
-    eprintln!("[fetch_message_body] uid={} raw_len={}", uid, raw.len());
-    parse_body_from_raw(&raw)
+/// Parse downloaded MIME bytes into an HTML/text body **and** a map of
+/// Content-ID → data-URI for any inline images.
+///
+/// The `MessageBody.html` field is returned with `cid:` references *intact*
+/// (not substituted) so the body can be cached and transmitted over IPC cheaply.
+/// The caller is responsible for caching the CID map separately.
+pub fn parse_body_with_images(
+    raw: &[u8],
+) -> Result<(MessageBody, std::collections::HashMap<String, String>)> {
+    let body = parse_body_from_raw(raw)?;
+    let cid_map = extract_cid_images(raw);
+    Ok((body, cid_map))
+}
+
+/// Extract inline images from raw MIME bytes without modifying the HTML.
+/// Returns a map of normalised content-id (lower-case, no angle brackets) → data-URI.
+pub fn extract_cid_images(raw: &[u8]) -> std::collections::HashMap<String, String> {
+    let raw_str = String::from_utf8_lossy(raw);
+    let (headers, body) = split_headers_body(raw_str.as_ref());
+    let content_type = header_value(headers, "content-type");
+
+    if !content_type.contains("multipart/") {
+        return std::collections::HashMap::new();
+    }
+
+    let result = collect_multipart_parts(headers, body);
+    result
+        .cid_parts
+        .into_iter()
+        .map(|p| (p.content_id_lower, p.data_uri))
+        .collect()
 }
 
 // ── MIME body parser ──────────────────────────────────────────────────────────
@@ -219,13 +248,15 @@ fn parse_body_from_raw(raw: &[u8]) -> Result<MessageBody> {
         eprintln!("[parse_body_from_raw] branch=text/html decoded_len={}", html.len());
         Ok(MessageBody { html: Some(html), text: None })
     } else if content_type.contains("multipart/") {
-        let (html, text) = extract_multipart(headers, body);
+        let result = collect_multipart_parts(headers, body);
         eprintln!(
-            "[parse_body_from_raw] branch=multipart html={} text={}",
-            html.as_deref().map(|s| s.len()).unwrap_or(0),
-            text.as_deref().map(|s| s.len()).unwrap_or(0),
+            "[parse_body_from_raw] branch=multipart html={} text={} cid_parts={}",
+            result.html.as_deref().map(|s| s.len()).unwrap_or(0),
+            result.text.as_deref().map(|s| s.len()).unwrap_or(0),
+            result.cid_parts.len(),
         );
-        Ok(MessageBody { html, text })
+        // cid: refs are left intact — the caller retrieves the image map separately
+        Ok(MessageBody { html: result.html, text: result.text })
     } else {
         // text/plain or anything else
         let text = decode_body(body, &transfer_encoding);
@@ -306,23 +337,42 @@ fn decode_body(body: &str, transfer_encoding: &str) -> String {
 
 // ── Multipart extractor ───────────────────────────────────────────────────────
 
-/// Recursively extract the best HTML and plain-text parts from a multipart body.
-/// Handles arbitrarily nested structures (multipart/mixed → multipart/alternative,
-/// multipart/related, etc.).
-fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<String>) {
+/// An inline image that was found in a multipart body.
+struct CidPart {
+    /// Content-ID with angle brackets stripped and lowercased for lookup.
+    content_id_lower: String,
+    /// Complete data URI ready to drop into an `src` attribute.
+    data_uri: String,
+}
+
+/// Accumulated result from walking a multipart tree.
+#[derive(Default)]
+struct ExtractResult {
+    html: Option<String>,
+    text: Option<String>,
+    cid_parts: Vec<CidPart>,
+}
+
+/// Recursively walk a multipart body, collecting the best HTML part, the best
+/// plain-text part, and any inline images that carry a Content-ID header.
+fn collect_multipart_parts(headers: &str, body: &str) -> ExtractResult {
+    let mut result = ExtractResult::default();
+
     let boundary = match find_boundary(headers) {
         Some(b) => b,
         None => {
-            eprintln!("[extract_multipart] no boundary found, body_len={}", body.len());
-            return (None, Some(body.to_string()));
+            eprintln!("[collect_multipart_parts] no boundary found, body_len={}", body.len());
+            result.text = Some(body.to_string());
+            return result;
         }
     };
 
     let delimiter = format!("--{}", boundary);
-    eprintln!("[extract_multipart] boundary={:?} delimiter={:?} body_len={}", boundary, delimiter, body.len());
+    eprintln!(
+        "[collect_multipart_parts] boundary={:?} body_len={}",
+        boundary, body.len()
+    );
 
-    let mut html_part: Option<String> = None;
-    let mut text_part: Option<String> = None;
     let mut part_idx = 0usize;
 
     for raw_part in body.split(delimiter.as_str()) {
@@ -333,26 +383,78 @@ fn extract_multipart(headers: &str, body: &str) -> (Option<String>, Option<Strin
         let (part_headers, part_body) = split_headers_body(part);
         if part_headers.is_empty() { continue; }
 
-        let ct = header_value(part_headers, "content-type");
+        let ct  = header_value(part_headers, "content-type");
         let cte = header_value(part_headers, "content-transfer-encoding");
-        eprintln!("[extract_multipart] part[{}] ct={:?} cte={:?} body_len={}", part_idx, &ct[..ct.len().min(60)], cte, part_body.len());
+        eprintln!(
+            "[collect_multipart_parts] part[{}] ct={:?} cte={:?} body_len={}",
+            part_idx,
+            &ct[..ct.len().min(60)],
+            cte,
+            part_body.len()
+        );
         part_idx += 1;
 
         if ct.contains("multipart/") {
-            // Nested multipart: recurse
-            let (nested_html, nested_text) = extract_multipart(part_headers, part_body);
-            if html_part.is_none() { html_part = nested_html; }
-            if text_part.is_none() { text_part = nested_text; }
-        } else if ct.contains("text/html") && html_part.is_none() {
-            html_part = Some(decode_body(part_body, &cte));
-        } else if ct.contains("text/plain") && text_part.is_none() {
-            text_part = Some(decode_body(part_body, &cte));
+            // Nested multipart: recurse and merge
+            let nested = collect_multipart_parts(part_headers, part_body);
+            if result.html.is_none() { result.html = nested.html; }
+            if result.text.is_none() { result.text = nested.text; }
+            result.cid_parts.extend(nested.cid_parts);
+
+        } else if ct.contains("text/html") && result.html.is_none() {
+            result.html = Some(decode_body(part_body, &cte));
+
+        } else if ct.contains("text/plain") && result.text.is_none() {
+            result.text = Some(decode_body(part_body, &cte));
+
+        } else if ct.starts_with("image/") {
+            // Inline image — only useful if it carries a Content-ID we can match
+            // against cid: references in the HTML.
+            let cid_raw = header_value_raw(part_headers, "content-id");
+            if !cid_raw.trim().is_empty() {
+                let content_id_lower = cid_raw.trim()
+                    .trim_matches('<')
+                    .trim_matches('>')
+                    .to_lowercase();
+
+                // Extract the base MIME type (drop any parameters like ; name=...)
+                let mime_type = ct.split(';').next().unwrap_or("image/jpeg").trim();
+
+                let b64 = get_image_base64(part_body, &cte);
+                if !b64.is_empty() {
+                    let data_uri = format!("data:{};base64,{}", mime_type, b64);
+                    eprintln!(
+                        "[collect_multipart_parts]   cid image: id={:?} mime={} b64_len={}",
+                        content_id_lower, mime_type, b64.len()
+                    );
+                    result.cid_parts.push(CidPart { content_id_lower, data_uri });
+                }
+            }
         }
-        // Other parts (images, attachments) are ignored for now
+        // Other parts (non-image attachments, etc.) are silently ignored.
     }
 
-    eprintln!("[extract_multipart] done: html={} text={}", html_part.is_some(), text_part.is_some());
-    (html_part, text_part)
+    result
+}
+
+/// Extract the raw base64 payload suitable for a data URI.
+///
+/// - If the part is already base64-encoded we just strip whitespace.
+/// - If it's quoted-printable (unusual for binary data) we decode to bytes
+///   then re-encode.
+/// - Otherwise we treat the raw text bytes as the payload.
+fn get_image_base64(body: &str, transfer_encoding: &str) -> String {
+    use base64::Engine;
+    if transfer_encoding.contains("base64") {
+        // Strip line-wrapping whitespace; the characters themselves are valid b64
+        body.chars().filter(|c| !c.is_whitespace()).collect()
+    } else if transfer_encoding.contains("quoted-printable") {
+        let bytes = decode_qp_to_bytes(body);
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    } else {
+        // 7bit / 8bit / binary
+        base64::engine::general_purpose::STANDARD.encode(body.as_bytes())
+    }
 }
 
 /// Extract the boundary value from a Content-Type header block.
@@ -394,6 +496,13 @@ fn decode_base64(input: &str) -> String {
 /// sequences (e.g. =C3=A9 for 'é') are reassembled correctly before the
 /// final UTF-8 conversion.
 fn decode_quoted_printable(input: &str) -> String {
+    String::from_utf8_lossy(&decode_qp_to_bytes(input)).into_owned()
+}
+
+/// Inner QP decoder that works on raw bytes — used both for text (via
+/// `decode_quoted_printable`) and for binary image parts that need the raw
+/// bytes before re-encoding as base64.
+fn decode_qp_to_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut result: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -407,7 +516,6 @@ fn decode_quoted_printable(input: &str) -> String {
 
         // We have '='
         if i + 1 >= bytes.len() {
-            // Trailing = with no following chars — emit as-is
             result.push(b'=');
             i += 1;
             continue;
@@ -436,7 +544,7 @@ fn decode_quoted_printable(input: &str) -> String {
         }
     }
 
-    String::from_utf8_lossy(&result).into_owned()
+    result
 }
 
 #[inline]

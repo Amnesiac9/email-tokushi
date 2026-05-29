@@ -166,7 +166,7 @@ pub async fn get_message_body(
         return Ok(body);
     }
 
-    // ── 2. Cache miss → connect and fetch ─────────────────────────────────
+    // ── 2. Cache miss → download raw bytes, then release the IMAP lock ────
     eprintln!("[get_message_body] cache miss uid={}, fetching from IMAP", uid);
 
     let access_token = oauth::refresh_if_needed(&account_id)
@@ -175,37 +175,62 @@ pub async fn get_message_body(
 
     ensure_session(&state, &account_id, &access_token).await?;
 
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
+    // Download inside a scoped block so the session lock is released before
+    // any further work (parsing, DB writes).  This keeps the IMAP session free
+    // for other requests while we do CPU-only work.
+    let raw: Vec<u8> = {
+        let mut sessions = state.imap_sessions.lock().await;
+        let session = sessions.get_mut(&account_id).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            sync::download_raw_body(session, &folder, uid),
+        )
+        .await
+        .map_err(|_| "body fetch timed out".to_string())?
+        .map_err(|e| e.to_string())?
+    }; // ← IMAP session lock released here
 
-    let body = tokio::time::timeout(
-        Duration::from_secs(30),
-        sync::fetch_message_body(session, &folder, uid),
-    )
-    .await
-    .map_err(|_| "body fetch timed out".to_string())?
-    .map_err(|e| e.to_string())?;
+    // ── 3. Parse HTML/text + extract inline images (no IMAP needed) ────────
+    let (body, cid_map) = sync::parse_body_with_images(&raw).map_err(|e| e.to_string())?;
 
     eprintln!(
-        "[get_message_body] fetched uid={}: html={} (len={}) text={} (len={})",
+        "[get_message_body] parsed uid={}: html={} text={} cid_images={}",
         uid,
-        body.html.is_some(),
         body.html.as_deref().map(|s| s.len()).unwrap_or(0),
-        body.text.is_some(),
         body.text.as_deref().map(|s| s.len()).unwrap_or(0),
+        cid_map.len(),
     );
 
-    // ── 3. Persist to cache ────────────────────────────────────────────────
+    // ── 4. Persist body to cache ───────────────────────────────────────────
     queries::cache_body(
-        &state.db,
-        &account_id,
-        &folder,
-        uid,
-        body.html.as_deref(),
-        body.text.as_deref(),
+        &state.db, &account_id, &folder, uid,
+        body.html.as_deref(), body.text.as_deref(),
     )
     .await
     .ok();
 
+    // ── 5. Persist image map to cache ──────────────────────────────────────
+    if !cid_map.is_empty() {
+        queries::cache_images(&state.db, &account_id, &folder, uid, &cid_map)
+            .await
+            .ok();
+    }
+
     Ok(body)
+}
+
+// ── get_message_images ────────────────────────────────────────────────────────
+
+/// Return the inline-image map for a message.  This is always a fast DB read —
+/// the images are populated by `get_message_body` on first fetch.
+#[tauri::command]
+pub async fn get_message_images(
+    state: State<'_, AppState>,
+    account_id: String,
+    uid: u32,
+    folder: String,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    queries::get_cached_images(&state.db, &account_id, &folder, uid)
+        .await
+        .map_err(|e| e.to_string())
 }

@@ -72,6 +72,7 @@ pub fn run() {
             imap_commands::get_messages,
             imap_commands::get_messages_cached,
             imap_commands::get_message_body,
+            imap_commands::get_message_images,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");

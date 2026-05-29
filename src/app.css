@@ -92,6 +92,7 @@ html, body {
   height: 100dvh;
   overflow: hidden;
   background: var(--bg-base);
+  position: relative;
 }
 
 .pane {
@@ -142,17 +143,17 @@ html, body {
   letter-spacing: var(--tracking-wider);
   text-transform: uppercase;
   color: var(--text-tertiary);
-  padding: 16px 12px 6px;
+  padding: 10px 12px 4px;
 }
 
 .folder-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  margin: 1px 6px;
-  font-size: var(--text-sm);
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  margin: 1px 5px;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
   cursor: pointer;
   transition: background 80ms, color 80ms;
@@ -299,7 +300,7 @@ html, body {
   height: 100%;
   border: none;
   display: block;
-  background: var(--bg-base);
+  /* Background set inline by EmailWebView based on dark/light mode */
 }
 
 /* ─── Empty state ────────────────────────────────────────────────────── */

@@ -2,72 +2,99 @@
   import MessageHeader from './MessageHeader.svelte';
   import EmailWebView from './EmailWebView.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
+  import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
   // ── Dark / light mode toggle ─────────────────────────────────────────────────
   let darkMode = $state(false);
 
-  // ── Head injection helpers ───────────────────────────────────────────────────
+  // ── Layout reset injected into every email ───────────────────────────────────
+  const LAYOUT_RESET = [
+    'html, body { max-width: 100% !important; overflow-x: hidden !important; }',
+    'body { user-select: text !important; -webkit-user-select: text !important; }',
+    'img  { max-width: 100% !important; height: auto !important; display: inline-block; }',
+    'a    { word-break: break-all; }',
+    'pre, code { white-space: pre-wrap; word-break: break-word; }',
+    'table { max-width: 100% !important; }',
+  ].join('\n');
 
-  const LAYOUT_RESET = `
-  html, body { max-width: 100% !important; overflow-x: hidden !important; }
-  body { user-select: text !important; -webkit-user-select: text !important; }
-  img  { max-width: 100% !important; height: auto !important; display: inline-block; }
-  a    { word-break: break-all; }
-  pre, code { white-space: pre-wrap; word-break: break-word; }
-  table { max-width: 100% !important; }`;
+  // Sanitise email HTML: strip script elements and inline event handlers before
+  // we inject our own dark-reader script and enable allow-scripts on the iframe.
+  function sanitizeEmailHtml(html: string): string {
+    return html
+      .replace(/<script\b[^>]*>[\s\S]*?<\/scr\x69pt>/gi, '')   // strip email scripts
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');  // strip event handlers
+  }
+
+  // ── Head injection helpers ───────────────────────────────────────────────────
 
   function headInject(dark: boolean): string {
     if (dark) {
-      // CSS-invert trick: inverts the whole document to dark, then double-inverts
-      // images/video so they render with their original colours.
-      return `
-<meta name="color-scheme" content="dark">
-<style id="__tokushi_reset">${LAYOUT_RESET}
-</style>
-<style id="__tokushi_dark">
-  html { filter: invert(1) hue-rotate(180deg) !important; }
-  img, video { filter: invert(1) hue-rotate(180deg) !important; }
-</style>`;
+      // Inject a baseline dark CSS (applied synchronously before paint) then our
+      // per-element DarkReader-style colour-rewriting script.
+      const scriptOpen  = '<scr\x69pt id="__tokushi_dark_reader">';
+      const scriptClose = '<\/scr\x69pt>';
+      return [
+        '<meta name="color-scheme" content="dark">',
+        `<style id="__tokushi_reset">${LAYOUT_RESET}</style>`,
+        '<style id="__tokushi_dark_base">',
+        '  html, body { background: #1a1c1e !important; color: #e8e3dc !important; }',
+        '</style>',
+        scriptOpen + darkReaderScript + scriptClose,
+      ].join('\n');
     } else {
       // Light / "as sent": prevent WebKit from applying its automatic dark-mode
-      // remapping (which turns backgrounds dark but leaves hardcoded black text).
-      return `
-<meta name="color-scheme" content="light only">
-<style id="__tokushi_reset">
-  :root { color-scheme: light !important; }${LAYOUT_RESET}
-</style>`;
+      // remapping, which turns backgrounds dark but leaves hardcoded black text.
+      return [
+        '<meta name="color-scheme" content="light only">',
+        '<style id="__tokushi_reset">',
+        `  :root { color-scheme: light !important; }`,
+        LAYOUT_RESET,
+        '</style>',
+      ].join('\n');
     }
   }
 
   function preprocessHtml(raw: string, dark: boolean): string {
+    const clean = dark ? sanitizeEmailHtml(raw) : raw;
     const inject = headInject(dark);
-    if (/<head(\s[^>]*)?>/.test(raw)) {
-      return raw.replace(/<head(\s[^>]*)?>/i, (m) => m + inject);
+    if (/<head(\s[^>]*)?>/.test(clean)) {
+      return clean.replace(/<head(\s[^>]*)?>/i, (m) => m + inject);
     }
-    if (/<html(\s[^>]*)?>/.test(raw)) {
-      return raw.replace(/<html(\s[^>]*)?>/i, (m) => m + `<head>${inject}</head>`);
+    if (/<html(\s[^>]*)?>/.test(clean)) {
+      return clean.replace(/<html(\s[^>]*)?>/i, (m) => m + '<head>' + inject + '</head>');
     }
-    return `<html><head>${inject}</head><body>${raw}</body></html>`;
+    return '<html><head>' + inject + '</head><body>' + clean + '</body></html>';
+  }
+
+  // ── CID image substitution ───────────────────────────────────────────────────
+  // Replaces cid:<id> src attributes with cached data URIs before the HTML
+  // reaches the iframe.  The match is case-insensitive.
+
+  function applyCidMap(html: string, images: Record<string, string>): string {
+    if (Object.keys(images).length === 0) return html;
+    return html.replace(/\bcid:([^\s"')\]>]+)/gi, (_match, id) => {
+      return images[id.toLowerCase()] ?? _match;
+    });
   }
 
   // ── Derived HTML ─────────────────────────────────────────────────────────────
 
   const selectedHtml = $derived.by(() => {
-    const body = messageStore.selectedBody;
+    const body   = messageStore.selectedBody;
+    const images = messageStore.selectedImages;
     if (!body) return null;
 
-    // darkMode is read here so the derivation re-runs when the toggle changes.
     const dark = darkMode;
 
     if (body.html != null && body.html.length > 0) {
-      return preprocessHtml(body.html, dark);
+      return preprocessHtml(applyCidMap(body.html, images), dark);
     }
 
     if (body.text != null) {
       const trimmed = body.text.trim();
       if (trimmed.length === 0) {
         return preprocessHtml(
-          `<html><body style="font-family:system-ui;padding:20px;color:#888;font-size:14px">(No content)</body></html>`,
+          '<html><body style="font-family:system-ui;padding:20px;color:#888;font-size:14px">(No content)</body></html>',
           dark
         );
       }
@@ -77,7 +104,7 @@
         .replace(/>/g, '&gt;')
         .replace(/\n/g, '<br>');
       return preprocessHtml(
-        `<html><body style="font-family:system-ui;padding:20px;line-height:1.6;color:#1a1a1a">${escaped}</body></html>`,
+        '<html><body style="font-family:system-ui;padding:20px;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>',
         dark
       );
     }
@@ -132,7 +159,7 @@
         </span>
       </div>
     {:else}
-      <EmailWebView html={selectedHtml ?? ''} />
+      <EmailWebView html={selectedHtml ?? ''} {darkMode} />
     {/if}
   {:else}
     <div class="empty-state" style="flex:1">

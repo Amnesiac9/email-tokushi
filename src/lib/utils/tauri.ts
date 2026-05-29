@@ -36,3 +36,5 @@ export const getMessages      = (accountId: string, folder: string, offset: numb
 /** Returns the locally-cached message list without connecting to IMAP. */
 export const getMessagesCached = (accountId: string, folder: string, offset: number, limit: number)  => invoke<MessageMeta[]>('get_messages_cached', { accountId, folder, offset, limit });
 export const getMessageBody   = (accountId: string, uid: number, folder: string)                      => invoke<MessageBody>('get_message_body', { accountId, uid, folder });
+/** Returns a map of content-id → data-URI for all inline images in the message. Fast DB read. */
+export const getMessageImages = (accountId: string, uid: number, folder: string)                      => invoke<Record<string, string>>('get_message_images', { accountId, uid, folder });

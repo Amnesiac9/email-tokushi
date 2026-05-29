@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { html }: { html: string } = $props();
+  let { html, darkMode = false }: { html: string; darkMode?: boolean } = $props();
 </script>
 
 <div class="email-frame-container">
@@ -8,7 +8,8 @@
       title="Email content"
       srcdoc={html}
       class="email-frame"
-      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+      style="background: {darkMode ? '#1a1c1e' : '#ffffff'}"
+      sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
     ></iframe>
   {:else}
     <div class="empty-state">
