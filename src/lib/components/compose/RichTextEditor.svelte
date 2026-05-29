@@ -11,11 +11,14 @@
     plaintextMode = false,
     placeholder   = 'Write your reply…',
     disabled      = false,
+    initialHtml   = '',
   }: {
     onUpdate:      (html: string, text: string) => void;
     plaintextMode?: boolean;
     placeholder?:  string;
     disabled?:     boolean;
+    /** Pre-populated HTML content (used when restoring a saved draft). */
+    initialHtml?:  string;
   } = $props();
 
   // ── Rich text (Tiptap) ────────────────────────────────────────────────────────
@@ -49,6 +52,7 @@
         Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
         Placeholder.configure({ placeholder }),
       ],
+      content: initialHtml || '',
       editable: !disabled,
       onUpdate({ editor: e }) {
         onUpdate(e.getHTML(), e.getText());
@@ -69,6 +73,15 @@
 
   // ── Plain text fallback ───────────────────────────────────────────────────────
   let plainText = $state('');
+
+  // Initialise from saved draft content in onMount so Svelte 5 doesn't warn
+  // about prop references in $state() initializers.  The component is always
+  // remounted via {#key} when the draft changes, so this is always correct.
+  onMount(() => {
+    if (plaintextMode && initialHtml) {
+      plainText = initialHtml.replace(/<[^>]*>/g, '');
+    }
+  });
 
   function handlePlainInput(e: Event) {
     plainText = (e.target as HTMLTextAreaElement).value;

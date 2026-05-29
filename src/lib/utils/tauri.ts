@@ -51,6 +51,8 @@ export interface SendReplyParams {
   bodyText:    string;
   /** Original message's Message-ID for threading; `null` if unavailable. */
   inReplyTo:   string | null;
+  /** Local draft ID to delete from DB after a successful send. */
+  draftId:     string | null;
 }
 
 /** Send a reply email via SMTP. Returns the outbox row ID on success. */
@@ -62,4 +64,55 @@ export const sendReply = (p: SendReplyParams) =>
     bodyHtml:   p.bodyHtml,
     bodyText:   p.bodyText,
     inReplyTo:  p.inReplyTo,
+    draftId:    p.draftId,
   });
+
+// ── Drafts ────────────────────────────────────────────────────────────────────
+
+export interface DraftRow {
+  id:              string;
+  account_id:      string;
+  reply_to_uid:    number | null;
+  folder_name:     string | null;
+  to_address:      string;
+  subject:         string;
+  body_html:       string | null;
+  body_text:       string;
+  in_reply_to:     string | null;
+  is_html_capable: boolean;
+  created_at:      string;
+  updated_at:      string;
+}
+
+export interface SaveDraftParams {
+  id:            string;
+  accountId:     string;
+  replyToUid:    number | null;
+  folderName:    string | null;
+  toAddress:     string;
+  subject:       string;
+  bodyHtml:      string | null;
+  bodyText:      string;
+  inReplyTo:     string | null;
+  isHtmlCapable: boolean;
+}
+
+export const saveDraft   = (p: SaveDraftParams) =>
+  invoke<void>('save_draft', {
+    id:            p.id,
+    accountId:     p.accountId,
+    replyToUid:    p.replyToUid,
+    folderName:    p.folderName,
+    toAddress:     p.toAddress,
+    subject:       p.subject,
+    bodyHtml:      p.bodyHtml,
+    bodyText:      p.bodyText,
+    inReplyTo:     p.inReplyTo,
+    isHtmlCapable: p.isHtmlCapable,
+  });
+
+export const deleteDraft = (accountId: string, id: string) =>
+  invoke<void>('delete_draft', { accountId, id });
+
+export const loadDrafts  = (accountId: string) =>
+  invoke<DraftRow[]>('load_drafts', { accountId });

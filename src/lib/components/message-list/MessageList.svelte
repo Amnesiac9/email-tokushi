@@ -4,6 +4,7 @@
   import { messageStore } from '$lib/stores/messages.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
+  import { draftStore } from '$lib/stores/draft.svelte';
 
   function selectMessage(uid: number) {
     if (!accountStore.activeAccountId) return;
@@ -36,6 +37,10 @@
       <MessageListItem
         {message}
         selected={messageStore.selectedUid === message.uid}
+        hasDraft={draftStore.drafts.some(
+          d => d.replyToUid === message.uid &&
+               d.accountId === accountStore.activeAccountId
+        )}
         onclick={() => selectMessage(message.uid)}
       />
     {/each}

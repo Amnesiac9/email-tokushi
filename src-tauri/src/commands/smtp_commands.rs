@@ -8,6 +8,7 @@ use crate::{
     state::AppState,
 };
 
+
 /// Send a reply email.
 ///
 /// The flow is:
@@ -27,6 +28,7 @@ pub async fn send_reply(
     body_html: Option<String>,
     body_text: String,
     in_reply_to: Option<String>,
+    draft_id: Option<String>,
 ) -> Result<String, String> {
     let outbox_id = Uuid::new_v4().to_string();
 
@@ -102,6 +104,11 @@ pub async fn send_reply(
             queries::outbox_set_status(&state.db, &outbox_id, "sent", None)
                 .await
                 .ok();
+            // Delete the local draft so it no longer appears as a backgrounded tab.
+            if let Some(did) = &draft_id {
+                queries::draft_delete(&state.db, did, &account_id).await.ok();
+                eprintln!("[send_reply] draft {} deleted after send", did);
+            }
             eprintln!("[send_reply] sent successfully, outbox_id={}", outbox_id);
             Ok(outbox_id)
         }

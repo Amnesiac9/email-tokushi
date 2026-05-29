@@ -5,10 +5,17 @@
   import MessageViewer from '../viewer/MessageViewer.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
+  import { draftStore } from '$lib/stores/draft.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
     accountStore.load();
+  });
+
+  // Load persisted drafts whenever the active account changes.
+  $effect(() => {
+    const aid = accountStore.activeAccountId;
+    if (aid) draftStore.loadForAccount(aid);
   });
 </script>
 

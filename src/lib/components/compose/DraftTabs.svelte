@@ -1,0 +1,192 @@
+<script lang="ts">
+  import Modal from '$lib/components/ui/Modal.svelte';
+  import { draftStore } from '$lib/stores/draft.svelte';
+
+  function truncate(s: string, max = 28): string {
+    return s.length <= max ? s : s.slice(0, max - 1) + '…';
+  }
+</script>
+
+<!-- Thin tab bar — visible when there are any drafts (backgrounded or active) -->
+<div class="draft-tabs-bar">
+  <span class="draft-tabs-label">Drafts</span>
+
+  <div class="draft-tabs-list">
+    {#each draftStore.drafts as draft (draft.id)}
+      {@const isActive = draft.id === draftStore.activeDraftId}
+      <div
+        class="draft-tab"
+        class:active={isActive}
+        role="button"
+        tabindex="0"
+        onclick={() => {
+          if (!isActive) draftStore.restoreDraft(draft.id);
+        }}
+        onkeydown={(e) => e.key === 'Enter' && !isActive && draftStore.restoreDraft(draft.id)}
+        title={draft.subject || '(no subject)'}
+      >
+        <!-- Reply icon -->
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.6">
+          <polyline points="9 17 4 12 9 7"/>
+          <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
+        </svg>
+        <span class="draft-tab-subject">{truncate(draft.subject || '(no subject)')}</span>
+        {#if draft.isDirty}
+          <span class="draft-tab-dot" title="Unsaved changes"></span>
+        {/if}
+        <!-- Close button on tab -->
+        <button
+          class="draft-tab-close"
+          onclick={(e) => {
+            e.stopPropagation();
+            draftStore.requestClose(draft.id);
+          }}
+          title="Close draft"
+          aria-label="Close draft"
+        >
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6"  y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    {/each}
+  </div>
+</div>
+
+<!-- ── Save / Discard dialog ──────────────────────────────────────────────────── -->
+{#if draftStore.showCloseDialog}
+  {@const pending = draftStore.drafts.find(d => d.id === draftStore.pendingCloseId)}
+  <Modal
+    open={true}
+    title="Save draft?"
+    onclose={() => draftStore.cancelClose()}
+  >
+    {#snippet body()}
+      <p style="margin:0;color:var(--text-secondary)">
+        {#if pending}
+          "<strong>{truncate(pending.subject || 'No subject', 40)}</strong>" has unsaved changes.
+        {:else}
+          This draft has unsaved changes.
+        {/if}
+      </p>
+    {/snippet}
+    {#snippet footer()}
+      <button
+        class="modal-btn modal-btn-secondary"
+        onclick={() => draftStore.discardPending()}
+      >Discard</button>
+      <button
+        class="modal-btn modal-btn-primary"
+        onclick={() => draftStore.savePending()}
+      >Save Draft</button>
+    {/snippet}
+  </Modal>
+{/if}
+
+<style>
+  .draft-tabs-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    height: 32px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-inset);
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .draft-tabs-label {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-wider);
+    text-transform: uppercase;
+    flex-shrink: 0;
+    padding-right: 4px;
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  .draft-tabs-list {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    overflow-x: auto;
+    flex: 1;
+    /* Hide scrollbar but allow scrolling for many tabs */
+    scrollbar-width: none;
+  }
+  .draft-tabs-list::-webkit-scrollbar { display: none; }
+
+  .draft-tab {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    cursor: pointer;
+    transition: background 80ms, color 80ms, border-color 80ms;
+    white-space: nowrap;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .draft-tab:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+    border-color: var(--border-muted);
+  }
+
+  .draft-tab.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+
+  .draft-tab-subject {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Unsaved-changes dot */
+  .draft-tab-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .draft-tab-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: background 80ms, color 80ms;
+    margin-left: 1px;
+  }
+
+  .draft-tab-close:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .draft-tab.active .draft-tab-close:hover {
+    background: rgba(200, 168, 130, 0.25);
+    color: var(--accent);
+  }
+</style>

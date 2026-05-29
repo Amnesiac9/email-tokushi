@@ -602,3 +602,22 @@ fn parse_date(bytes: &[u8]) -> String {
     }
     s.into_owned()
 }
+
+// ── Draft APPEND ──────────────────────────────────────────────────────────────
+
+/// APPEND RFC 2822 message bytes to the Drafts mailbox with the `\Draft` flag.
+///
+/// This is a best-effort operation — the caller should log but not surface errors.
+pub async fn append_to_drafts(
+    session: &mut ImapSession,
+    drafts_folder: &str,
+    message_bytes: &[u8],
+) -> Result<()> {
+    // async-imap 0.9 exposes append() as a direct Result<()> — no builder.
+    session
+        .append(drafts_folder, message_bytes)
+        .await
+        .map_err(|e| anyhow::anyhow!("IMAP APPEND failed: {}", e))?;
+
+    Ok(())
+}

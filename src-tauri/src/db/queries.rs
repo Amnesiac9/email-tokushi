@@ -1,7 +1,7 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use crate::types::{Account, Folder, MessageBody, MessageMeta, OutboxRow};
+use crate::types::{Account, DraftRow, Folder, MessageBody, MessageMeta, OutboxRow};
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
 
@@ -248,6 +248,112 @@ pub async fn get_cached_images(
     .await?;
 
     Ok(rows.into_iter().collect())
+}
+
+// ── Drafts ───────────────────────────────────────────────────────────────────
+
+/// Insert or update a draft (upsert on id).
+#[allow(clippy::too_many_arguments)]
+pub async fn draft_upsert(
+    pool: &SqlitePool,
+    id: &str,
+    account_id: &str,
+    reply_to_uid: Option<i64>,
+    folder_name: Option<&str>,
+    to_address: &str,
+    subject: &str,
+    body_html: Option<&str>,
+    body_text: &str,
+    in_reply_to: Option<&str>,
+    is_html_capable: bool,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO drafts
+            (id, account_id, reply_to_uid, folder_name, to_address, subject,
+             body_html, body_text, in_reply_to, is_html_capable, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(id) DO UPDATE SET
+            to_address      = excluded.to_address,
+            subject         = excluded.subject,
+            body_html       = excluded.body_html,
+            body_text       = excluded.body_text,
+            in_reply_to     = excluded.in_reply_to,
+            is_html_capable = excluded.is_html_capable,
+            updated_at      = datetime('now')",
+    )
+    .bind(id)
+    .bind(account_id)
+    .bind(reply_to_uid)
+    .bind(folder_name)
+    .bind(to_address)
+    .bind(subject)
+    .bind(body_html)
+    .bind(body_text)
+    .bind(in_reply_to)
+    .bind(is_html_capable)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Delete a draft by id.
+pub async fn draft_delete(pool: &SqlitePool, id: &str, account_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM drafts WHERE id = ? AND account_id = ?")
+        .bind(id)
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Return all drafts for an account, newest first.
+pub async fn drafts_for_account(pool: &SqlitePool, account_id: &str) -> Result<Vec<DraftRow>> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        bool,
+        String,
+        String,
+    )> = sqlx::query_as(
+        "SELECT id, account_id, reply_to_uid, folder_name, to_address, subject,
+                body_html, body_text, in_reply_to, is_html_capable, created_at, updated_at
+         FROM drafts WHERE account_id = ?
+         ORDER BY updated_at DESC",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, account_id, reply_to_uid, folder_name, to_address, subject,
+              body_html, body_text, in_reply_to, is_html_capable, created_at, updated_at)| {
+                DraftRow {
+                    id,
+                    account_id,
+                    reply_to_uid,
+                    folder_name,
+                    to_address,
+                    subject,
+                    body_html,
+                    body_text,
+                    in_reply_to,
+                    is_html_capable,
+                    created_at,
+                    updated_at,
+                }
+            },
+        )
+        .collect())
 }
 
 // ── Outbox ────────────────────────────────────────────────────────────────────

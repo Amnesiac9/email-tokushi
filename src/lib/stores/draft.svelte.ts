@@ -1,0 +1,342 @@
+import { sendReply, saveDraft, deleteDraft, loadDrafts, type DraftRow } from '$lib/utils/tauri';
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface Draft {
+  id:                    string;
+  accountId:             string;
+  replyToUid:            number | null;
+  folderName:            string | null;
+  toAddress:             string;
+  subject:               string;
+  bodyHtml:              string;
+  bodyText:              string;
+  inReplyTo:             string | null;
+  isHtmlCapable:         boolean;
+  plainTextWarningShown: boolean;
+  savedAt:               number | null;  // unix ms
+  isDirty:               boolean;
+}
+
+// ── Store ─────────────────────────────────────────────────────────────────────
+
+class DraftStore {
+  // ── State ──────────────────────────────────────────────────────────────────
+  drafts       = $state<Draft[]>([]);
+  activeDraftId = $state<string | null>(null);
+
+  // Compose pane geometry
+  composeHeight    = $state(280);
+  composeFullscreen = $state(false);
+
+  // Close-dialog (save / discard prompt)
+  showCloseDialog  = $state(false);
+  pendingCloseId   = $state<string | null>(null);
+
+  // Send state
+  sending         = $state(false);
+  sendError       = $state<string | null>(null);
+  sendErrorDetail = $state<string | null>(null);
+
+  // ── Derived ────────────────────────────────────────────────────────────────
+  activeDraft = $derived(
+    this.activeDraftId
+      ? (this.drafts.find(d => d.id === this.activeDraftId) ?? null)
+      : null
+  );
+
+  composeOpen = $derived(this.activeDraftId !== null);
+
+  /** All drafts that are NOT the active one — shown as tabs. */
+  backgroundedDrafts = $derived(
+    this.drafts.filter(d => d.id !== this.activeDraftId)
+  );
+
+  // ── Auto-save timers (keyed by draft id) ──────────────────────────────────
+  private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  // ── Initialisation ────────────────────────────────────────────────────────
+
+  /**
+   * Load persisted drafts for an account on app start / account switch.
+   * Replaces the current draft list; does not open any compose pane.
+   */
+  async loadForAccount(accountId: string) {
+    try {
+      const rows: DraftRow[] = await loadDrafts(accountId);
+      // Replace any existing drafts for this account with the persisted set.
+      const otherAccountDrafts = this.drafts.filter(d => d.accountId !== accountId);
+      const loaded: Draft[] = rows.map(r => ({
+        id:                    r.id,
+        accountId:             r.account_id,
+        replyToUid:            r.reply_to_uid ?? null,
+        folderName:            r.folder_name ?? null,
+        toAddress:             r.to_address,
+        subject:               r.subject,
+        bodyHtml:              r.body_html ?? '',
+        bodyText:              r.body_text,
+        inReplyTo:             r.in_reply_to ?? null,
+        isHtmlCapable:         r.is_html_capable,
+        plainTextWarningShown: false,
+        savedAt:               Date.now(),
+        isDirty:               false,
+      }));
+      this.drafts = [...otherAccountDrafts, ...loaded];
+    } catch (e) {
+      console.error('[draftStore] loadForAccount failed:', e);
+    }
+  }
+
+  // ── Open / restore ────────────────────────────────────────────────────────
+
+  /**
+   * Open a reply compose pane.
+   * If a draft already exists for this message, restores it instead of creating
+   * a new one.
+   */
+  openReply(
+    accountId:     string,
+    msg:           { uid: number; from_address: string; subject: string },
+    folder:        string,
+    isHtmlCapable: boolean,
+    inReplyTo:     string | null = null,
+  ) {
+    // Restore existing draft for this message
+    const existing = this.drafts.find(
+      d => d.accountId === accountId && d.replyToUid === msg.uid
+    );
+    if (existing) {
+      this.activeDraftId    = existing.id;
+      this.composeFullscreen = false;
+      return;
+    }
+
+    // Create a fresh draft
+    const id = crypto.randomUUID();
+    const cleanSubject = msg.subject.replace(/^(Re:\s*)+/i, '').trim();
+
+    const draft: Draft = {
+      id,
+      accountId,
+      replyToUid:            msg.uid,
+      folderName:            folder,
+      toAddress:             msg.from_address,
+      subject:               `Re: ${cleanSubject}`,
+      bodyHtml:              '',
+      bodyText:              '',
+      inReplyTo,
+      isHtmlCapable,
+      plainTextWarningShown: false,
+      savedAt:               null,
+      isDirty:               false,
+    };
+
+    this.drafts.push(draft);
+    this.activeDraftId    = id;
+    this.composeFullscreen = false;
+  }
+
+  /** Make a backgrounded draft active (opens the compose pane). */
+  restoreDraft(id: string) {
+    if (this.drafts.some(d => d.id === id)) {
+      this.activeDraftId    = id;
+      this.composeFullscreen = false;
+    }
+  }
+
+  /**
+   * Collapse the active draft to a tab without showing a dialog.
+   * Saves if dirty, then clears the active slot.
+   */
+  async backgroundActive() {
+    const id = this.activeDraftId;
+    if (!id) return;
+    const draft = this.drafts.find(d => d.id === id);
+    if (draft?.isDirty) {
+      // Fire-and-forget save; errors are logged inside persistDraft
+      this.persistDraft(id).catch(e => console.error('[draftStore] backgroundActive save failed:', e));
+    }
+    this.activeDraftId    = null;
+    this.composeFullscreen = false;
+  }
+
+  // ── Draft content updates ─────────────────────────────────────────────────
+
+  /** Update mutable fields and schedule an auto-save. */
+  updateDraft(
+    id: string,
+    fields: Partial<Pick<Draft,
+      'toAddress' | 'subject' | 'bodyHtml' | 'bodyText' | 'plainTextWarningShown'
+    >>,
+  ) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    Object.assign(draft, fields);
+    if (!('plainTextWarningShown' in fields)) {
+      draft.isDirty = true;
+      this.scheduleAutoSave(id);
+    }
+  }
+
+  private scheduleAutoSave(id: string) {
+    const existing = this.autoSaveTimers.get(id);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.autoSaveTimers.delete(id);
+      this.persistDraft(id).catch(e => console.error('[draftStore] auto-save failed:', e));
+    }, 1500);
+
+    this.autoSaveTimers.set(id, timer);
+  }
+
+  private async persistDraft(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+
+    await saveDraft({
+      id:            draft.id,
+      accountId:     draft.accountId,
+      replyToUid:    draft.replyToUid,
+      folderName:    draft.folderName,
+      toAddress:     draft.toAddress,
+      subject:       draft.subject,
+      bodyHtml:      draft.bodyHtml || null,
+      bodyText:      draft.bodyText,
+      inReplyTo:     draft.inReplyTo,
+      isHtmlCapable: draft.isHtmlCapable,
+    });
+
+    draft.isDirty = false;
+    draft.savedAt = Date.now();
+  }
+
+  /** Flush pending auto-save for a draft immediately. */
+  async saveNow(id: string) {
+    const timer = this.autoSaveTimers.get(id);
+    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
+    await this.persistDraft(id);
+  }
+
+  // ── Close flow ────────────────────────────────────────────────────────────
+
+  /**
+   * Request to close a draft.  If it has content, shows the save/discard
+   * dialog.  If empty, discards silently.
+   */
+  requestClose(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+
+    if (this.hasContent(draft)) {
+      this.pendingCloseId  = id;
+      this.showCloseDialog = true;
+    } else {
+      this.discardDraft(id);
+    }
+  }
+
+  private hasContent(draft: Draft): boolean {
+    return draft.bodyText.trim().length > 0;
+  }
+
+  cancelClose() {
+    this.showCloseDialog = false;
+    this.pendingCloseId  = null;
+  }
+
+  /** Save the pending draft to the background tab (from the dialog). */
+  async savePending() {
+    const id = this.pendingCloseId;
+    if (!id) return;
+    this.showCloseDialog = false;
+    this.pendingCloseId  = null;
+
+    await this.saveNow(id);
+
+    if (this.activeDraftId === id) {
+      this.activeDraftId    = null;
+      this.composeFullscreen = false;
+    }
+  }
+
+  /** Discard the pending draft and delete it (from the dialog). */
+  async discardPending() {
+    const id = this.pendingCloseId;
+    if (!id) return;
+    this.showCloseDialog = false;
+    this.pendingCloseId  = null;
+    await this.discardDraft(id);
+  }
+
+  /** Permanently delete a draft. */
+  async discardDraft(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+
+    // Cancel pending auto-save
+    const timer = this.autoSaveTimers.get(id);
+    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
+
+    const idx = this.drafts.findIndex(d => d.id === id);
+    if (idx !== -1) this.drafts.splice(idx, 1);
+
+    if (this.activeDraftId === id) {
+      this.activeDraftId    = null;
+      this.composeFullscreen = false;
+    }
+
+    deleteDraft(draft.accountId, id).catch(e =>
+      console.error('[draftStore] delete failed:', e)
+    );
+  }
+
+  // ── Compose pane geometry ─────────────────────────────────────────────────
+
+  resizeCompose(delta: number) {
+    this.composeHeight = Math.max(160, Math.min(600, this.composeHeight - delta));
+  }
+
+  toggleFullscreen() {
+    this.composeFullscreen = !this.composeFullscreen;
+  }
+
+  // ── Send ──────────────────────────────────────────────────────────────────
+
+  async send(accountId: string) {
+    const draft = this.activeDraft;
+    if (!draft) return;
+
+    this.sending         = true;
+    this.sendError       = null;
+    this.sendErrorDetail = null;
+
+    try {
+      await sendReply({
+        accountId,
+        toAddress: draft.toAddress,
+        subject:   draft.subject,
+        bodyHtml:  draft.isHtmlCapable && draft.bodyHtml ? draft.bodyHtml : null,
+        bodyText:  draft.bodyText || '(no content)',
+        inReplyTo: draft.inReplyTo,
+        draftId:   draft.id,
+      });
+
+      // Remove from local store (backend already deleted from DB)
+      const timer = this.autoSaveTimers.get(draft.id);
+      if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(draft.id); }
+      const idx = this.drafts.findIndex(d => d.id === draft.id);
+      if (idx !== -1) this.drafts.splice(idx, 1);
+
+      this.activeDraftId    = null;
+      this.composeFullscreen = false;
+    } catch (err) {
+      this.sendError       = 'Your reply could not be sent. Check your connection and try again.';
+      this.sendErrorDetail = String(err);
+    } finally {
+      this.sending = false;
+    }
+  }
+}
+
+export const draftStore = new DraftStore();

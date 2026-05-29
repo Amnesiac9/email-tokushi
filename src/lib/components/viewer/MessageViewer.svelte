@@ -3,8 +3,11 @@
   import EmailWebView from './EmailWebView.svelte';
   import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
+  import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import { replyStore } from '$lib/stores/reply.svelte';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
+  import { draftStore } from '$lib/stores/draft.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
   // ── Dark / light mode toggle ─────────────────────────────────────────────────
@@ -20,15 +23,11 @@
     'table { max-width: 100% !important; }',
   ].join('\n');
 
-  // Sanitise email HTML: strip script elements and inline event handlers before
-  // we inject our own dark-reader script and enable allow-scripts on the iframe.
   function sanitizeEmailHtml(html: string): string {
     return html
-      .replace(/<script\b[^>]*>[\s\S]*?<\/scr\x69pt>/gi, '')   // strip email scripts
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');  // strip event handlers
+      .replace(/<script\b[^>]*>[\s\S]*?<\/scr\x69pt>/gi, '')
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');
   }
-
-  // ── Head injection helpers ───────────────────────────────────────────────────
 
   function headInject(dark: boolean): string {
     if (dark) {
@@ -65,7 +64,6 @@
     return '<html><head>' + inject + '</head><body>' + clean + '</body></html>';
   }
 
-  // ── CID image substitution ───────────────────────────────────────────────────
   function applyCidMap(html: string, images: Record<string, string>): string {
     if (Object.keys(images).length === 0) return html;
     return html.replace(/\bcid:([^\s"')\]>]+)/gi, (_match, id) => {
@@ -73,19 +71,14 @@
     });
   }
 
-  // ── Derived HTML ─────────────────────────────────────────────────────────────
-
   const selectedHtml = $derived.by(() => {
     const body   = messageStore.selectedBody;
     const images = messageStore.selectedImages;
     if (!body) return null;
-
     const dark = darkMode;
-
     if (body.html != null && body.html.length > 0) {
       return preprocessHtml(applyCidMap(body.html, images), dark);
     }
-
     if (body.text != null) {
       const trimmed = body.text.trim();
       if (trimmed.length === 0) {
@@ -104,23 +97,33 @@
         dark
       );
     }
-
     return null;
   });
 
   // ── Reply handler ─────────────────────────────────────────────────────────────
-
   function openReply() {
     const msg  = messageStore.selectedMessage;
     const body = messageStore.selectedBody;
-    if (!msg) return;
-    replyStore.openReply(
-      msg.from_address,
-      msg.subject,
-      body?.html != null,   // isHtmlCapable
-      null,                 // in_reply_to (Message-ID not yet tracked)
+    if (!msg || !accountStore.activeAccountId) return;
+    draftStore.openReply(
+      accountStore.activeAccountId,
+      msg,
+      folderStore.activeFolder,
+      body?.html != null,
+      null,
     );
   }
+
+  // ── Auto-restore draft when switching messages ────────────────────────────────
+  // If the newly selected message has a backgrounded draft and the compose pane
+  // is not already in use, silently restore it.
+  $effect(() => {
+    const uid = messageStore.selectedUid;
+    const aid = accountStore.activeAccountId;
+    if (uid !== null && aid) {
+      draftStore.autoRestoreForUid(aid, uid);
+    }
+  });
 </script>
 
 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
@@ -136,7 +139,6 @@
           onclick={openReply}
           title="Reply to this message"
         >
-          <!-- Reply icon (curved arrow) -->
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 17 4 12 9 7"/>
             <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
@@ -153,7 +155,6 @@
           title={darkMode ? 'Switch to light mode (as sent)' : 'Switch to dark mode'}
         >
           {#if darkMode}
-            <!-- Sun icon -->
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="5"/>
               <line x1="12" y1="1"  x2="12" y2="3"/>
@@ -167,7 +168,6 @@
             </svg>
             <span>Light</span>
           {:else}
-            <!-- Moon icon -->
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
@@ -177,10 +177,10 @@
       </div>
     </div>
 
-    <!-- Email view area — hidden in fullscreen reply mode -->
+    <!-- Email view area — hidden in fullscreen compose mode -->
     <div
       class="email-view-area"
-      style={replyStore.open && replyStore.fullscreen ? 'display:none' : ''}
+      style={draftStore.composeOpen && draftStore.composeFullscreen ? 'display:none' : ''}
     >
       {#if messageStore.bodyLoading}
         <div class="empty-state">
@@ -197,16 +197,24 @@
       {/if}
     </div>
 
-    <!-- Vertical drag handle + Reply pane (split mode) -->
-    {#if replyStore.open && !replyStore.fullscreen}
-      <PaneResizer direction="vertical" onDrag={(d) => replyStore.resizeCompose(d)} />
-      <div class="reply-pane-slot" style="height:{replyStore.composeHeight}px">
-        <ReplyPane />
-      </div>
-    {:else if replyStore.open && replyStore.fullscreen}
-      <div class="reply-pane-slot" style="flex:1 1 auto">
-        <ReplyPane />
-      </div>
+    <!-- Vertical drag handle + compose pane (split or fullscreen) -->
+    {#if draftStore.composeOpen && draftStore.activeDraft}
+      {#if !draftStore.composeFullscreen}
+        <PaneResizer direction="vertical" onDrag={(d) => draftStore.resizeCompose(d)} />
+        <div class="reply-pane-slot" style="height:{draftStore.composeHeight}px">
+          <!-- {#key} forces the ReplyPane (and Tiptap editor) to remount when
+               the active draft changes, so initialHtml is correctly applied. -->
+          {#key draftStore.activeDraftId}
+            <ReplyPane draft={draftStore.activeDraft} />
+          {/key}
+        </div>
+      {:else}
+        <div class="reply-pane-slot" style="flex:1 1 auto">
+          {#key draftStore.activeDraftId}
+            <ReplyPane draft={draftStore.activeDraft} />
+          {/key}
+        </div>
+      {/if}
     {/if}
 
   {:else}
@@ -217,6 +225,11 @@
       </svg>
       <span style="margin-top:4px">Select a message</span>
     </div>
+  {/if}
+
+  <!-- Draft tabs: visible whenever there are any drafts in the store -->
+  {#if draftStore.drafts.length > 0}
+    <DraftTabs />
   {/if}
 </div>
 
@@ -258,7 +271,6 @@
     color: var(--text-primary);
   }
 
-  /* Email view area: flex-fills the available space above the reply pane */
   .email-view-area {
     flex: 1 1 auto;
     min-height: 0;
@@ -267,7 +279,6 @@
     flex-direction: column;
   }
 
-  /* Reply pane slot: fixed height in split mode, flex in fullscreen */
   .reply-pane-slot {
     flex-shrink: 0;
     overflow: hidden;

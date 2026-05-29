@@ -33,6 +33,22 @@ pub struct MessageBody {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftRow {
+    pub id:              String,
+    pub account_id:      String,
+    pub reply_to_uid:    Option<i64>,
+    pub folder_name:     Option<String>,
+    pub to_address:      String,
+    pub subject:         String,
+    pub body_html:       Option<String>,
+    pub body_text:       String,
+    pub in_reply_to:     Option<String>,
+    pub is_html_capable: bool,
+    pub created_at:      String,
+    pub updated_at:      String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxRow {
     pub id:         String,
     pub to_address: String,
