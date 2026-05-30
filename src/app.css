@@ -1,5 +1,13 @@
 @import 'tailwindcss';
 
+/* Tell Tailwind v4's scanner to skip Svelte component files.
+   The @tailwindcss/vite v4 plugin can confuse a component's virtual
+   `?svelte&type=style&lang.css` module with the full file, causing its
+   CSS tokenizer to see the <script> block as invalid CSS.
+   None of our components use Tailwind utility classes (they use custom CSS
+   variables exclusively), so excluding them is safe. */
+@source not "./lib/**/*.svelte";
+
 /* ─── Color Palette ─────────────────────────────────────────────────── */
 :root {
   --bg-base:       #1a1c1e;
@@ -143,31 +151,7 @@ html, body {
   flex-shrink: 0;
 }
 
-/* ─── Folder tree ────────────────────────────────────────────────────── */
-.folder-section-label {
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-wider);
-  text-transform: uppercase;
-  color: var(--text-tertiary);
-  padding: 10px 12px 4px;
-}
-
-.folder-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  border-radius: 5px;
-  margin: 1px 5px;
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background 80ms, color 80ms;
-}
-
-.folder-item:hover  { background: var(--bg-overlay); color: var(--text-primary); }
-.folder-item.active { background: var(--accent-dim); color: var(--accent); }
+/* Folder tree styles live in FolderItem.svelte and FolderTree.svelte (scoped). */
 
 .folder-count {
   margin-left: auto;

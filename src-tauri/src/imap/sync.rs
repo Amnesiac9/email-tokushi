@@ -603,21 +603,68 @@ fn parse_date(bytes: &[u8]) -> String {
     s.into_owned()
 }
 
-// ── Draft APPEND ──────────────────────────────────────────────────────────────
+// ── Draft APPEND / UPSERT ─────────────────────────────────────────────────────
 
-/// APPEND RFC 2822 message bytes to the Drafts mailbox with the `\Draft` flag.
+/// UPSERT a draft to the Drafts mailbox:
+///   1. SELECT the folder.
+///   2. SEARCH for any existing message carrying `X-Draft-Id: <draft_id>`.
+///   3. Mark those messages `\Deleted` and EXPUNGE them.
+///   4. APPEND the new message (with the `X-Draft-Id` header prepended).
 ///
-/// This is a best-effort operation — the caller should log but not surface errors.
-pub async fn append_to_drafts(
+/// This prevents duplicate messages accumulating in the Drafts folder when a
+/// draft is autosaved multiple times.  Any step after (1) that fails is logged
+/// but does not abort the APPEND — worst case we end up with one extra copy
+/// rather than silently losing the draft.
+pub async fn upsert_to_drafts(
     session: &mut ImapSession,
     drafts_folder: &str,
+    draft_id: &str,
     message_bytes: &[u8],
 ) -> Result<()> {
-    // async-imap 0.9 exposes append() as a direct Result<()> — no builder.
+    // Select the Drafts folder so SEARCH / STORE / EXPUNGE target it.
+    session.select(drafts_folder).await?;
+
+    // Search for existing messages carrying our custom header.
+    let search_query = format!("HEADER X-Draft-Id {}", draft_id);
+    match session.uid_search(&search_query).await {
+        Ok(uids) if !uids.is_empty() => {
+            let uid_set = uids
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+
+            // Mark them \Deleted.
+            match session.uid_store(&uid_set, "+FLAGS.SILENT (\\Deleted)").await {
+                Ok(stream) => { stream.for_each(|_| async {}).await; }
+                Err(e)     => { eprintln!("[upsert_to_drafts] uid_store failed (non-fatal): {}", e); }
+            }
+
+            // Expunge the marked messages.
+            match session.expunge().await {
+                Ok(stream) => { stream.for_each(|_| async {}).await; }
+                Err(e)     => { eprintln!("[upsert_to_drafts] expunge failed (non-fatal): {}", e); }
+            }
+
+            eprintln!("[upsert_to_drafts] removed {} existing draft copy(ies)", uids.len());
+        }
+        Ok(_)  => {} // no existing draft to replace
+        Err(e) => {
+            // Non-fatal: some servers may not support the HEADER search criterion.
+            // We log and proceed — worst case the user gets one extra copy.
+            eprintln!("[upsert_to_drafts] SEARCH failed (non-fatal): {}", e);
+        }
+    }
+
+    // Prepend the tracking header so future saves can locate this message.
+    let header_line = format!("X-Draft-Id: {}\r\n", draft_id);
+    let full_bytes: Vec<u8> = [header_line.as_bytes(), message_bytes].concat();
+
     session
-        .append(drafts_folder, message_bytes)
+        .append(drafts_folder, &full_bytes)
         .await
         .map_err(|e| anyhow::anyhow!("IMAP APPEND failed: {}", e))?;
 
+    eprintln!("[upsert_to_drafts] APPEND ok for draft_id={}", draft_id);
     Ok(())
 }

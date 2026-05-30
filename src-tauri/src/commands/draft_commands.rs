@@ -52,13 +52,14 @@ pub async fn save_draft(
 
     eprintln!("[save_draft] local persist ok, id={}", id);
 
-    // ── 2. IMAP APPEND — best-effort, non-fatal ────────────────────────────────
+    // ── 2. IMAP UPSERT — best-effort, non-fatal ───────────────────────────────
     // Only attempt if we have enough info to build a valid RFC 2822 message.
     if !to_address.is_empty() && !subject.is_empty() {
         let _ = try_imap_append(
             &state.db,
             Arc::clone(&state.imap_sessions),
             &account_id,
+            &id,
             &to_address,
             &subject,
             body_html.as_deref(),
@@ -71,11 +72,13 @@ pub async fn save_draft(
     Ok(())
 }
 
-/// Attempt IMAP APPEND to the Drafts folder.  Any error is logged and discarded.
+/// Attempt IMAP UPSERT (delete previous + append new) to the Drafts folder.
+/// Any error is logged and discarded — this is a best-effort sync.
 async fn try_imap_append(
     db: &SqlitePool,
     imap_sessions: Arc<Mutex<HashMap<String, ImapSession>>>,
     account_id: &str,
+    draft_id: &str,
     to_address: &str,
     subject: &str,
     body_html: Option<&str>,
@@ -141,18 +144,18 @@ async fn try_imap_append(
         }
     }
 
-    // APPEND
+    // UPSERT (delete previous copy, then append new one)
     let mut sessions = imap_sessions.lock().await;
     if let Some(session) = sessions.get_mut(account_id) {
         match tokio::time::timeout(
-            Duration::from_secs(10),
-            sync::append_to_drafts(session, &drafts_folder, &bytes),
+            Duration::from_secs(20),
+            sync::upsert_to_drafts(session, &drafts_folder, draft_id, &bytes),
         )
         .await
         {
-            Ok(Ok(())) => eprintln!("[save_draft] IMAP APPEND ok"),
-            Ok(Err(e)) => eprintln!("[save_draft] IMAP APPEND failed: {}", e),
-            Err(_)     => eprintln!("[save_draft] IMAP APPEND timed out"),
+            Ok(Ok(())) => eprintln!("[save_draft] IMAP upsert ok"),
+            Ok(Err(e)) => eprintln!("[save_draft] IMAP upsert failed: {}", e),
+            Err(_)     => eprintln!("[save_draft] IMAP upsert timed out"),
         }
     }
 }

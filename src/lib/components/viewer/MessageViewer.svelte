@@ -10,6 +10,23 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
+  // ── Draft for the currently viewed message ────────────────────────────────────
+  /** The local draft that is a reply to the selected message (if any). */
+  const draftForThisMessage = $derived(
+    messageStore.selectedUid !== null
+      ? (draftStore.drafts.find(
+          d => d.accountId === accountStore.activeAccountId
+            && d.replyToUid === messageStore.selectedUid
+        ) ?? null)
+      : null
+  );
+
+  /** True when the compose pane is open AND it's editing the draft for THIS message. */
+  const composeOpenForThisMessage = $derived(
+    draftForThisMessage !== null
+    && draftStore.activeDraftId === draftForThisMessage.id
+  );
+
   // ── Dark / light mode toggle ─────────────────────────────────────────────────
   let darkMode = $state(false);
 
@@ -100,11 +117,12 @@
     return null;
   });
 
-  // ── Reply handler ─────────────────────────────────────────────────────────────
+  // ── Reply / draft handler ─────────────────────────────────────────────────────
   function openReply() {
     const msg  = messageStore.selectedMessage;
     const body = messageStore.selectedBody;
     if (!msg || !accountStore.activeAccountId) return;
+    // openReply already restores an existing draft if one exists for this message.
     draftStore.openReply(
       accountStore.activeAccountId,
       msg,
@@ -114,14 +132,14 @@
     );
   }
 
-  // ── Auto-restore draft when switching messages ────────────────────────────────
-  // If the newly selected message has a backgrounded draft and the compose pane
-  // is not already in use, silently restore it.
+  // ── Collapse draft to tab when navigating to a different message ─────────────
+  // If an active draft exists and the user selects a different email
+  // (one this draft is not a reply to), background the draft silently.
   $effect(() => {
-    const uid = messageStore.selectedUid;
-    const aid = accountStore.activeAccountId;
-    if (uid !== null && aid) {
-      draftStore.autoRestoreForUid(aid, uid);
+    const uid    = messageStore.selectedUid;
+    const active = draftStore.activeDraft;
+    if (uid !== null && active && active.replyToUid !== uid) {
+      draftStore.backgroundActive();
     }
   });
 </script>
@@ -136,14 +154,15 @@
       <div class="toolbar-left">
         <button
           class="toolbar-btn"
+          class:toolbar-btn-draft={draftForThisMessage !== null}
           onclick={openReply}
-          title="Reply to this message"
+          title={draftForThisMessage ? 'Continue your draft reply' : 'Reply to this message'}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 17 4 12 9 7"/>
             <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
           </svg>
-          <span>Reply</span>
+          <span>{draftForThisMessage ? 'Edit Draft' : 'Reply'}</span>
         </button>
       </div>
 
@@ -196,6 +215,48 @@
         <EmailWebView html={selectedHtml ?? ''} {darkMode} />
       {/if}
     </div>
+
+    <!-- ── Inline draft preview ──────────────────────────────────────────────── -->
+    <!-- Shown when a draft reply exists for this message but the editor is closed. -->
+    {#if draftForThisMessage && !composeOpenForThisMessage && !(draftStore.composeOpen && draftStore.composeFullscreen)}
+      {@const d = draftForThisMessage}
+      <div class="draft-inline-preview">
+        <div class="draft-inline-header">
+          <!-- Pencil / draft icon -->
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.7">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+          </svg>
+          <span class="draft-inline-badge">Draft</span>
+          <span class="draft-inline-subject">{d.subject || '(no subject)'}</span>
+          {#if d.isDirty}
+            <span class="draft-saving-indicator">Saving…</span>
+          {:else if d.savedAt}
+            <span class="draft-saving-indicator">Saved</span>
+          {/if}
+          <div style="flex:1"></div>
+          <button
+            class="draft-inline-btn draft-inline-discard"
+            onclick={() => draftStore.requestClose(d.id)}
+            title="Discard this draft"
+          >Discard</button>
+          <button
+            class="draft-inline-btn draft-inline-edit"
+            onclick={() => draftStore.restoreDraft(d.id)}
+            title="Open draft in editor"
+          >
+            Edit Draft
+          </button>
+        </div>
+        {#if d.bodyText.trim()}
+          <p class="draft-inline-body">
+            {d.bodyText.length > 240 ? d.bodyText.slice(0, 240) + '…' : d.bodyText}
+          </p>
+        {:else}
+          <p class="draft-inline-body draft-inline-empty">(empty draft — click Edit Draft to start writing)</p>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Vertical drag handle + compose pane (split or fullscreen) -->
     {#if draftStore.composeOpen && draftStore.activeDraft}
@@ -285,5 +346,116 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+
+  /* ── Toolbar draft state ── */
+  .toolbar-btn-draft {
+    color: var(--accent);
+    border-color: var(--accent-border);
+    background: var(--accent-dim);
+  }
+  .toolbar-btn-draft:hover {
+    background: var(--accent);
+    color: var(--bg-base);
+    border-color: var(--accent);
+  }
+
+  /* ── Inline draft preview (conversation view) ── */
+  .draft-inline-preview {
+    flex-shrink: 0;
+    border-top: 2px solid var(--accent-border);
+    background: var(--accent-dim);
+    padding: 8px 14px 10px;
+    overflow: hidden;
+  }
+
+  .draft-inline-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    min-width: 0;
+  }
+
+  .draft-inline-badge {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--accent);
+    background: var(--bg-elevated);
+    border: 1px solid var(--accent-border);
+    border-radius: 3px;
+    padding: 1px 6px;
+    flex-shrink: 0;
+    letter-spacing: var(--tracking-wide);
+  }
+
+  .draft-inline-subject {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    font-style: italic;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .draft-saving-indicator {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    opacity: 0.75;
+    font-style: italic;
+    flex-shrink: 0;
+  }
+
+  .draft-inline-btn {
+    padding: 3px 10px;
+    border-radius: 4px;
+    font-size: var(--text-xs);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 80ms, color 80ms, border-color 80ms;
+    line-height: 1.4;
+  }
+
+  .draft-inline-discard {
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-tertiary);
+  }
+  .draft-inline-discard:hover {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    border-color: var(--border-muted);
+  }
+
+  .draft-inline-edit {
+    border: 1px solid var(--accent-border);
+    background: var(--bg-elevated);
+    color: var(--accent);
+  }
+  .draft-inline-edit:hover {
+    background: var(--accent);
+    color: var(--bg-base);
+    border-color: var(--accent);
+  }
+
+  .draft-inline-body {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+  }
+
+  .draft-inline-body.draft-inline-empty {
+    color: var(--text-tertiary);
+    font-style: italic;
   }
 </style>

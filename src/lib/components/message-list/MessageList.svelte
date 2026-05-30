@@ -7,8 +7,36 @@
   import { draftStore } from '$lib/stores/draft.svelte';
 
   function selectMessage(uid: number) {
-    if (!accountStore.activeAccountId) return;
-    messageStore.select(accountStore.activeAccountId, uid, folderStore.activeFolder);
+    const aid = accountStore.activeAccountId;
+    if (!aid) return;
+
+    // ── Drafts folder: open composer instead of raw email viewer ──────────────
+    // When the user clicks a message inside the Drafts folder, check whether we
+    // have a matching local draft.  If so, navigate to the original email and
+    // open the compose pane — the viewer shows the email being replied to.
+    if (folderStore.isDraftsFolder) {
+      const msg = messageStore.messages.find(m => m.uid === uid);
+      if (msg) {
+        const matchingDraft = draftStore.drafts.find(
+          d => d.accountId === aid && d.subject === msg.subject
+        );
+        if (matchingDraft) {
+          if (matchingDraft.replyToUid !== null && matchingDraft.folderName) {
+            // Switch to the original email's folder and select it.
+            // messageStore.select sets selectedUid synchronously, then fetches
+            // the body async — compose opens immediately.
+            folderStore.setActive(matchingDraft.folderName);
+            messageStore.load(aid, matchingDraft.folderName);
+            messageStore.select(aid, matchingDraft.replyToUid, matchingDraft.folderName);
+          }
+          // Open the draft in the compose pane.
+          draftStore.restoreDraft(matchingDraft.id);
+          return;
+        }
+      }
+    }
+
+    messageStore.select(aid, uid, folderStore.activeFolder);
   }
 </script>
 
