@@ -19,8 +19,9 @@ const TOKEN_ENDPOINT: &str =
 
 // OIDC scopes (openid/profile/email) are resource-agnostic and combine with a
 // single resource scope without triggering the "multiple resources" error.
+// SMTP.Send is required separately from IMAP.AccessAsUser.All for SMTP OAuth2.
 const SCOPES: &str =
-    "offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All";
+    "offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
 
 // ── Pending OAuth state ───────────────────────────────────────────────────────
 

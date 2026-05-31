@@ -48,11 +48,19 @@
         onkeydown={(e) => e.key === 'Enter' && activateDraft(draft)}
         title={draft.subject || '(no subject)'}
       >
-        <!-- Reply icon -->
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.6">
-          <polyline points="9 17 4 12 9 7"/>
-          <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
-        </svg>
+        {#if draft.replyToUid === null}
+          <!-- Compose icon for new emails -->
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.6">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+          </svg>
+        {:else}
+          <!-- Reply icon -->
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.6">
+            <polyline points="9 17 4 12 9 7"/>
+            <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
+          </svg>
+        {/if}
         <span class="draft-tab-subject">{truncate(draft.subject || '(no subject)')}</span>
         {#if draft.isDirty}
           <span class="draft-tab-dot" title="Unsaved changes"></span>
@@ -80,17 +88,18 @@
 <!-- ── Save / Discard dialog ──────────────────────────────────────────────────── -->
 {#if draftStore.showCloseDialog}
   {@const pending = draftStore.drafts.find(d => d.id === draftStore.pendingCloseId)}
+  {@const hasContent = !!(pending?.bodyText.trim() || pending?.toAddress.trim() || pending?.subject.trim())}
   <Modal
     open={true}
-    title="Save draft?"
+    title={hasContent ? 'Save draft?' : 'Discard draft?'}
     onclose={() => draftStore.cancelClose()}
   >
     {#snippet body()}
       <p style="margin:0;color:var(--text-secondary)">
-        {#if pending}
-          "<strong>{truncate(pending.subject || 'No subject', 40)}</strong>" has unsaved changes.
+        {#if hasContent}
+          "<strong>{truncate(pending?.subject || 'No subject', 40)}</strong>" has unsaved changes.
         {:else}
-          This draft has unsaved changes.
+          This draft is empty. Discard it or keep it in the draft tray?
         {/if}
       </p>
     {/snippet}
@@ -99,10 +108,17 @@
         class="modal-btn modal-btn-secondary"
         onclick={() => draftStore.discardPending()}
       >Discard</button>
-      <button
-        class="modal-btn modal-btn-primary"
-        onclick={() => draftStore.savePending()}
-      >Save Draft</button>
+      {#if hasContent}
+        <button
+          class="modal-btn modal-btn-primary"
+          onclick={() => draftStore.savePending()}
+        >Save Draft</button>
+      {:else}
+        <button
+          class="modal-btn modal-btn-primary"
+          onclick={() => draftStore.keepPending()}
+        >Keep</button>
+      {/if}
     {/snippet}
   </Modal>
 {/if}

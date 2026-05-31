@@ -1,13 +1,37 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
+  import Modal from '$lib/components/ui/Modal.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { startOAuth } from '$lib/utils/tauri';
+  import { draftStore } from '$lib/stores/draft.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { startOAuth, removeAccount } from '$lib/utils/tauri';
 
-  let oauthLoading = $state(false);
-  let oauthError   = $state<string | null>(null);
+  let oauthLoading    = $state(false);
+  let oauthError      = $state<string | null>(null);
+  let confirmRemoveId = $state<string | null>(null);
+  let removeLoading   = $state(false);
+
+  async function doRemoveAccount() {
+    if (!confirmRemoveId) return;
+    removeLoading = true;
+    try {
+      await removeAccount(confirmRemoveId);
+      accountStore.removeAccount(confirmRemoveId);
+      delete expanded[confirmRemoveId];
+    } finally {
+      removeLoading   = false;
+      confirmRemoveId = null;
+    }
+  }
+
+  function openNewEmail() {
+    const accountId = accountStore.activeAccountId ?? settingsStore.defaultAccountId;
+    if (!accountId) return;
+    draftStore.openNew(accountId);
+  }
 
   // Which accounts have their folder sections expanded.
   let expanded = $state<Record<string, boolean>>({});
@@ -56,15 +80,28 @@
 <!-- ── Sidebar header ──────────────────────────────────────────────────────── -->
 <div class="sidebar-toolbar">
   <span class="sidebar-title">Mailboxes</span>
-  <button
-    class="icon-btn"
-    title="Collapse sidebar"
-    onclick={() => uiStore.toggleSidebar()}
-  >
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M15 18l-6-6 6-6"/>
-    </svg>
-  </button>
+  <div class="toolbar-actions">
+    <button
+      class="icon-btn compose-btn"
+      title="New email"
+      onclick={openNewEmail}
+      disabled={!accountStore.activeAccountId && !settingsStore.defaultAccountId}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+      </svg>
+    </button>
+    <button
+      class="icon-btn"
+      title="Collapse sidebar"
+      onclick={() => uiStore.toggleSidebar()}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M15 18l-6-6 6-6"/>
+      </svg>
+    </button>
+  </div>
 </div>
 
 <!-- ── Account list ────────────────────────────────────────────────────────── -->
@@ -77,24 +114,39 @@
 
     <div class="account-section">
       <!-- Collapsible account header -->
-      <button
-        class="account-header"
-        class:is-active={account.id === accountStore.activeAccountId}
-        onclick={() => toggleAccount(account.id)}
-        title={account.email}
-      >
-        <!-- Avatar circle with first letter -->
-        <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-        <span class="acct-email">{account.email}</span>
-        <svg
-          width="10" height="10" viewBox="0 0 24 24" fill="none"
-          stroke="currentColor" stroke-width="2.5"
-          class="acct-chevron"
-          style:transform={isExpanded ? 'rotate(0deg)' : 'rotate(-90deg)'}
+      <div class="account-header-row">
+        <button
+          class="account-header"
+          class:is-active={account.id === accountStore.activeAccountId}
+          onclick={() => toggleAccount(account.id)}
+          title={account.email}
         >
-          <path d="M6 9l6 6 6-6"/>
-        </svg>
-      </button>
+          <!-- Avatar circle with first letter -->
+          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
+          <span class="acct-email">{account.email}</span>
+          <svg
+            width="10" height="10" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="2.5"
+            class="acct-chevron"
+            style:transform={isExpanded ? 'rotate(0deg)' : 'rotate(-90deg)'}
+          >
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
+        <button
+          class="acct-remove-btn"
+          title="Remove account"
+          onclick={(e) => { e.stopPropagation(); confirmRemoveId = account.id; }}
+          aria-label="Remove account"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6M14 11v6"/>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+          </svg>
+        </button>
+      </div>
 
       {#if isExpanded}
         {#if loading && folders.length === 0}
@@ -111,6 +163,34 @@
   {/if}
 
 </div>
+
+<!-- ── Remove account confirmation modal ──────────────────────────────────── -->
+{#if confirmRemoveId}
+  {@const acct = accountStore.accounts.find(a => a.id === confirmRemoveId)}
+  <Modal
+    open={true}
+    title="Remove account?"
+    onclose={() => confirmRemoveId = null}
+  >
+    {#snippet body()}
+      <p style="margin:0;color:var(--text-secondary)">
+        Remove <strong>{acct?.email ?? 'this account'}</strong>? All cached messages and drafts for this account will be deleted.
+      </p>
+    {/snippet}
+    {#snippet footer()}
+      <button
+        class="modal-btn modal-btn-secondary"
+        onclick={() => confirmRemoveId = null}
+        disabled={removeLoading}
+      >Cancel</button>
+      <button
+        class="modal-btn modal-btn-danger"
+        onclick={doRemoveAccount}
+        disabled={removeLoading}
+      >{removeLoading ? 'Removing…' : 'Remove'}</button>
+    {/snippet}
+  </Modal>
+{/if}
 
 <!-- ── Footer: add account ────────────────────────────────────────────────── -->
 <div class="sidebar-footer">
@@ -154,6 +234,12 @@
     text-transform: uppercase;
   }
 
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
   .icon-btn {
     display: flex;
     align-items: center;
@@ -173,6 +259,15 @@
     background: var(--bg-overlay);
     color: var(--text-secondary);
   }
+  .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .compose-btn:not(:disabled):hover {
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
 
   /* ── Account list (scrollable) ── */
   .account-list {
@@ -183,12 +278,19 @@
   }
 
   /* ── Individual account section ── */
+  .account-header-row {
+    display: flex;
+    align-items: center;
+    padding-right: 4px;
+  }
+
   .account-header {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 100%;
-    padding: 4px 8px 4px 8px;
+    flex: 1;
+    min-width: 0;
+    padding: 4px 4px 4px 8px;
     border: none;
     background: transparent;
     cursor: pointer;
@@ -199,6 +301,30 @@
     transition: background 80ms;
   }
   .account-header:hover { background: var(--bg-overlay); }
+
+  .acct-remove-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 80ms, background 80ms, color 80ms;
+  }
+  .account-header-row:hover .acct-remove-btn {
+    opacity: 1;
+  }
+  .acct-remove-btn:hover {
+    background: rgba(220, 60, 60, 0.12);
+    color: var(--color-error);
+  }
 
   .acct-avatar {
     display: inline-flex;

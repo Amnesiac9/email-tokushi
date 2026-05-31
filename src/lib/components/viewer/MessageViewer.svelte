@@ -10,6 +10,12 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
+  // ── Full-pane new-email compose ───────────────────────────────────────────────
+  /** True when the active draft is a brand-new email (not a reply). */
+  const isNewEmailCompose = $derived(
+    draftStore.composeOpen && draftStore.activeDraft?.replyToUid === null
+  );
+
   // ── Draft for the currently viewed message ────────────────────────────────────
   /** The local draft that is a reply to the selected message (if any). */
   const draftForThisMessage = $derived(
@@ -145,7 +151,14 @@
 </script>
 
 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
-  {#if messageStore.selectedMessage}
+  {#if isNewEmailCompose}
+    <!-- Full-pane new email compose — message viewer is hidden entirely -->
+    <div style="flex:1;overflow:hidden;display:flex;flex-direction:column;min-height:0">
+      {#key draftStore.activeDraftId}
+        <ReplyPane draft={draftStore.activeDraft!} />
+      {/key}
+    </div>
+  {:else if messageStore.selectedMessage}
     <MessageHeader message={messageStore.selectedMessage} />
 
     <!-- Viewer toolbar -->

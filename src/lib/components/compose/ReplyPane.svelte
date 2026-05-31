@@ -5,6 +5,11 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
 
   let { draft }: { draft: Draft } = $props();
+
+  const isNewEmail = $derived(draft.replyToUid === null);
+  const fromEmail  = $derived(
+    accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? ''
+  );
 </script>
 
 <div class="reply-pane">
@@ -12,12 +17,20 @@
   <!-- ── Header bar ──────────────────────────────────────────────────────────── -->
   <div class="reply-header">
     <div class="reply-header-left">
-      <!-- Reply icon -->
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5">
-        <polyline points="9 17 4 12 9 7"/>
-        <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
-      </svg>
-      <span class="reply-title">Reply</span>
+      {#if isNewEmail}
+        <!-- Compose / pencil icon -->
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5">
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+        </svg>
+      {:else}
+        <!-- Reply icon -->
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5">
+          <polyline points="9 17 4 12 9 7"/>
+          <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
+        </svg>
+      {/if}
+      <span class="reply-title">{isNewEmail ? 'New Email' : 'Reply'}</span>
       {#if draft.isDirty}
         <span class="draft-badge">Saving…</span>
       {:else if draft.savedAt}
@@ -64,6 +77,12 @@
 
   <!-- ── Address & Subject fields ────────────────────────────────────────────── -->
   <div class="reply-fields">
+    {#if isNewEmail}
+      <div class="reply-field-row">
+        <span class="reply-field-label">From</span>
+        <span class="reply-field-from">{fromEmail}</span>
+      </div>
+    {/if}
     <div class="reply-field-row">
       <span class="reply-field-label">To</span>
       <input
@@ -274,6 +293,15 @@
 
   .reply-field-input:disabled { opacity: 0.5; }
 
+  .reply-field-from {
+    flex: 1;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    line-height: 1.5;
+    pointer-events: none;
+    user-select: text;
+  }
+
   /* ── Warning banner ── */
   .reply-plain-warning {
     display: flex;
@@ -377,6 +405,17 @@
     border-color: var(--accent);
   }
   :global(.modal-btn-primary:disabled) { opacity: 0.5; cursor: not-allowed; }
+  :global(.modal-btn-danger) {
+    background: rgba(220, 60, 60, 0.1);
+    border: 1px solid rgba(220, 60, 60, 0.35);
+    color: var(--color-error);
+  }
+  :global(.modal-btn-danger:hover:not(:disabled)) {
+    background: var(--color-error);
+    color: #fff;
+    border-color: var(--color-error);
+  }
+  :global(.modal-btn-danger:disabled) { opacity: 0.5; cursor: not-allowed; }
   :global(.modal-error-msg)     { margin: 0 0 10px; color: var(--text-secondary); }
   :global(.modal-error-details) { margin-top: 8px; }
   :global(.modal-error-details summary) {

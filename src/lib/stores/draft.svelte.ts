@@ -89,6 +89,29 @@ class DraftStore {
 
   // ── Open / restore ────────────────────────────────────────────────────────
 
+  /** Open a blank new-email compose pane. */
+  openNew(accountId: string) {
+    const id = crypto.randomUUID();
+    const draft: Draft = {
+      id,
+      accountId,
+      replyToUid:            null,
+      folderName:            null,
+      toAddress:             '',
+      subject:               '',
+      bodyHtml:              '',
+      bodyText:              '',
+      inReplyTo:             null,
+      isHtmlCapable:         true,
+      plainTextWarningShown: false,
+      savedAt:               null,
+      isDirty:               false,
+    };
+    this.drafts.push(draft);
+    this.activeDraftId    = id;
+    this.composeFullscreen = false;
+  }
+
   /**
    * Open a reply compose pane.
    * If a draft already exists for this message, restores it instead of creating
@@ -221,23 +244,21 @@ class DraftStore {
   // ── Close flow ────────────────────────────────────────────────────────────
 
   /**
-   * Request to close a draft.  If it has content, shows the save/discard
-   * dialog.  If empty, discards silently.
+   * Request to close a draft.  Always shows a dialog:
+   * - With content → "Save draft?" (Save / Discard)
+   * - Empty → "Discard draft?" (Keep / Discard)
    */
   requestClose(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
-
-    if (this.hasContent(draft)) {
-      this.pendingCloseId  = id;
-      this.showCloseDialog = true;
-    } else {
-      this.discardDraft(id);
-    }
+    this.pendingCloseId  = id;
+    this.showCloseDialog = true;
   }
 
   private hasContent(draft: Draft): boolean {
-    return draft.bodyText.trim().length > 0;
+    return draft.bodyText.trim().length > 0
+      || draft.toAddress.trim().length > 0
+      || draft.subject.trim().length > 0;
   }
 
   cancelClose() {
@@ -254,6 +275,18 @@ class DraftStore {
 
     await this.saveNow(id);
 
+    if (this.activeDraftId === id) {
+      this.activeDraftId    = null;
+      this.composeFullscreen = false;
+    }
+  }
+
+  /** Background the pending draft without saving (for empty drafts in the dialog). */
+  keepPending() {
+    const id = this.pendingCloseId;
+    if (!id) return;
+    this.showCloseDialog = false;
+    this.pendingCloseId  = null;
     if (this.activeDraftId === id) {
       this.activeDraftId    = null;
       this.composeFullscreen = false;
