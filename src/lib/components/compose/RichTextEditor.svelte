@@ -40,6 +40,7 @@
   // Color picker popover
   let showColorPicker = $state(false);
   let colorBtnEl      = $state<HTMLButtonElement | null>(null);
+  let savedSelection  = $state<{ from: number; to: number } | null>(null);
 
   const FONTS = [
     { value: '',                              label: 'Default'       },
@@ -123,15 +124,23 @@
 
   function applyColor(color: string | null) {
     if (!editor) return;
-    if (color) editor.chain().focus().setColor(color).run();
-    else       editor.chain().focus().unsetColor().run();
+    const sel = savedSelection;
+    savedSelection = null;
+    const chain = editor.chain().focus();
+    if (sel) chain.setTextSelection(sel);
+    if (color) chain.setColor(color).run();
+    else       chain.unsetColor().run();
   }
 
   function applyFont(e: Event) {
     if (!editor) return;
     const value = (e.target as HTMLSelectElement).value;
-    if (value) editor.chain().focus().setFontFamily(value).run();
-    else       editor.chain().focus().unsetFontFamily().run();
+    const sel = savedSelection;
+    savedSelection = null;
+    const chain = editor.chain().focus();
+    if (sel) chain.setTextSelection(sel);
+    if (value) chain.setFontFamily(value).run();
+    else       chain.unsetFontFamily().run();
   }
 </script>
 
@@ -168,7 +177,10 @@
         class="toolbar-btn color-btn"
         class:active={!!currentColor}
         style:--color-bar={currentColor ?? 'var(--text-tertiary)'}
-        onmousedown={cmd(() => showColorPicker = !showColorPicker)}
+        onmousedown={cmd(() => {
+          if (editor && !showColorPicker) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to };
+          showColorPicker = !showColorPicker;
+        })}
         title="Text color"
       >
         <span class="color-a">A</span>
@@ -178,6 +190,7 @@
       <select
         class="font-select"
         value={currentFont}
+        onmousedown={() => { if (editor) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to }; }}
         onchange={applyFont}
         title="Font family"
       >
