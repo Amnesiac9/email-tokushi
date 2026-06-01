@@ -9,6 +9,8 @@ class MessageStore {
   selectedBody   = $state<MessageBody | null>(null);
   selectedImages = $state<Record<string, string>>({});
   loading        = $state(false);
+  loadingMore    = $state(false);
+  hasMore        = $state(true);
   bodyLoading    = $state(false);
   bodyError      = $state<string | null>(null);
 
@@ -63,6 +65,7 @@ class MessageStore {
         } else {
           this.messages = fresh;
         }
+        this.hasMore = fresh.length >= limit;
       } else {
         this.messages = [...this.messages, ...fresh];
       }
@@ -70,6 +73,27 @@ class MessageStore {
       if (this.messages.length === 0) console.error('Failed to load messages:', e);
     } finally {
       this.loading = false;
+    }
+  }
+
+  async loadMore(accountId: string, folder: string, limit = 50) {
+    if (this.loadingMore || this.loading || !this.hasMore) return;
+    this.loadingMore = true;
+    try {
+      const offset = this.messages.length;
+      const more = await getMessagesCached(accountId, folder, offset, limit);
+      if (more.length > 0) {
+        const existingUids = new Set(this.messages.map(m => m.uid));
+        const fresh = more.filter(m => !existingUids.has(m.uid));
+        if (fresh.length > 0) {
+          this.messages = [...this.messages, ...fresh];
+        }
+      }
+      this.hasMore = more.length >= limit;
+    } catch (e) {
+      console.error('Failed to load more messages:', e);
+    } finally {
+      this.loadingMore = false;
     }
   }
 
@@ -141,11 +165,13 @@ class MessageStore {
 
   clear() {
     if (this.markReadTimer) { clearTimeout(this.markReadTimer); this.markReadTimer = null; }
-    this.messages      = [];
-    this.selectedUid   = null;
-    this.selectedBody  = null;
+    this.messages       = [];
+    this.selectedUid    = null;
+    this.selectedBody   = null;
     this.selectedImages = {};
-    this.bodyError     = null;
+    this.bodyError      = null;
+    this.hasMore        = true;
+    this.loadingMore    = false;
   }
 }
 

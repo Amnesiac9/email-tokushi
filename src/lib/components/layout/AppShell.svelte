@@ -20,13 +20,19 @@
       const ids = accountStore.accounts.map(a => a.id);
       await syncStore.init(ids);
 
-      // Auto-refresh message list when background sync finds new messages
+      // When sync finds new messages, only refresh the top of the list if the
+      // user hasn't scrolled down yet. Older synced emails are already in the
+      // DB and will appear naturally as the user scrolls — no reload needed.
       syncStore.onNewMessages(({ account_id, folder_name }) => {
         if (
           accountStore.activeAccountId === account_id &&
           folderStore.activeFolder === folder_name
         ) {
-          messageStore.load(account_id, folder_name);
+          if (messageStore.messages.length <= 50) {
+            messageStore.load(account_id, folder_name);
+          } else {
+            messageStore.hasMore = true;
+          }
         }
       });
     }

@@ -35,9 +35,15 @@ function prepareHtmlForSending(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
   // Reset paragraph spacing so Outlook doesn't double-space signature lines.
+  // Also replace blank paragraphs (<p><br></p> / <p></p>) with &nbsp; —
+  // Outlook's Word engine collapses them to zero height when margin is 0,
+  // but a non-breaking space forces the line box to retain its line-height.
   doc.querySelectorAll('p').forEach(p => {
     if (!p.style.margin)  p.style.margin  = '0';
     if (!p.style.padding) p.style.padding = '0';
+    const isEmpty = p.childNodes.length === 0;
+    const onlyBr  = p.childNodes.length === 1 && p.firstChild!.nodeName === 'BR';
+    if (isEmpty || onlyBr) p.innerHTML = '&nbsp;';
   });
 
   // Wrap content in a div with the app's default font stack. Reading the CSS

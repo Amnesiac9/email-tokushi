@@ -43,6 +43,16 @@
   const unpinnedMessages = $derived(
     messageStore.messages.filter(m => !messageFlagsStore.isPinned(aid, folder, m.uid))
   );
+
+  let scrollEl = $state<HTMLDivElement | null>(null);
+
+  function onScroll() {
+    if (!scrollEl || !aid || !folder) return;
+    const { scrollTop, scrollHeight, clientHeight } = scrollEl;
+    if (scrollHeight - scrollTop - clientHeight < 200) {
+      messageStore.loadMore(aid, folder);
+    }
+  }
 </script>
 
 <div class="message-list-header">
@@ -54,7 +64,7 @@
   {/if}
 </div>
 
-<div style="overflow-y:auto;flex:1">
+<div style="overflow-y:auto;flex:1" bind:this={scrollEl} onscroll={onScroll}>
   {#if messageStore.loading && messageStore.messages.length === 0}
     <MessageListSkeleton />
   {:else if messageStore.messages.length === 0}
@@ -106,4 +116,30 @@
       />
     {/each}
   {/if}
+
+  {#if messageStore.loadingMore}
+    <div class="load-more-spinner">
+      <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M21 12a9 9 0 1 1-9-9"/>
+      </svg>
+    </div>
+  {/if}
 </div>
+
+<style>
+  .load-more-spinner {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+    color: var(--text-tertiary);
+  }
+
+  .spin {
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+</style>

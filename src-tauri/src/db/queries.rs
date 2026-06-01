@@ -150,7 +150,7 @@ pub async fn get_cached_messages(
                 internet_message_id
          FROM messages
          WHERE account_id = ? AND folder_name = ?
-         ORDER BY date_received DESC
+         ORDER BY date_received DESC, uid DESC
          LIMIT ? OFFSET ?",
     )
     .bind(account_id)
