@@ -88,15 +88,17 @@ pub async fn cache_messages(
         sqlx::query(
             "INSERT INTO messages
                 (account_id, folder_name, uid, subject, from_address, from_name,
-                 date_received, is_read, has_attachments, preview)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 date_received, is_read, has_attachments, preview, is_flagged, is_pinned)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id, folder_name, uid) DO UPDATE SET
                 subject=excluded.subject,
                 from_address=excluded.from_address,
                 from_name=excluded.from_name,
                 date_received=excluded.date_received,
                 is_read=excluded.is_read,
-                preview=excluded.preview",
+                preview=excluded.preview,
+                is_flagged=excluded.is_flagged,
+                is_pinned=excluded.is_pinned",
         )
         .bind(account_id)
         .bind(folder_name)
@@ -108,6 +110,8 @@ pub async fn cache_messages(
         .bind(msg.is_read)
         .bind(msg.has_attachments)
         .bind(&msg.preview)
+        .bind(msg.is_flagged)
+        .bind(msg.is_pinned)
         .execute(pool)
         .await?;
     }
@@ -131,9 +135,11 @@ pub async fn get_cached_messages(
         bool,
         bool,
         Option<String>,
+        bool,
+        bool,
     )> = sqlx::query_as(
         "SELECT uid, subject, from_address, from_name, date_received,
-                is_read, has_attachments, preview
+                is_read, has_attachments, preview, is_flagged, is_pinned
          FROM messages
          WHERE account_id = ? AND folder_name = ?
          ORDER BY date_received DESC
@@ -148,21 +154,64 @@ pub async fn get_cached_messages(
 
     Ok(rows
         .into_iter()
-        .map(
-            |(uid, subject, from_address, from_name, date, is_read, has_attachments, preview)| {
-                MessageMeta {
-                    uid: uid as u32,
-                    subject: subject.unwrap_or_default(),
-                    from_name: from_name.unwrap_or_default(),
-                    from_address: from_address.unwrap_or_default(),
-                    date: date.unwrap_or_default(),
-                    is_read,
-                    has_attachments,
-                    preview: preview.unwrap_or_default(),
-                }
-            },
-        )
+        .map(|(uid, subject, from_address, from_name, date,
+               is_read, has_attachments, preview, is_flagged, is_pinned)| {
+            MessageMeta {
+                uid: uid as u32,
+                subject: subject.unwrap_or_default(),
+                from_name: from_name.unwrap_or_default(),
+                from_address: from_address.unwrap_or_default(),
+                date: date.unwrap_or_default(),
+                is_read,
+                has_attachments,
+                preview: preview.unwrap_or_default(),
+                is_flagged,
+                is_pinned,
+            }
+        })
         .collect())
+}
+
+/// Update the cached `is_flagged` for a single message (called after IMAP STORE).
+pub async fn update_message_flagged(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    is_flagged: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE messages SET is_flagged = ?
+         WHERE account_id = ? AND folder_name = ? AND uid = ?",
+    )
+    .bind(is_flagged)
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Update the cached `is_pinned` for a single message (called after IMAP STORE).
+pub async fn update_message_pinned(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    is_pinned: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE messages SET is_pinned = ?
+         WHERE account_id = ? AND folder_name = ? AND uid = ?",
+    )
+    .bind(is_pinned)
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 // ── Message bodies ────────────────────────────────────────────────────────────

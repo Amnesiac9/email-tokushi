@@ -1,6 +1,7 @@
 import type { MessageMeta, MessageBody } from '$lib/utils/tauri';
 import { getMessages, getMessagesCached, getMessageBody, getMessageImages } from '$lib/utils/tauri';
 import { settingsStore } from '$lib/stores/settings.svelte';
+import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 
 class MessageStore {
   messages       = $state<MessageMeta[]>([]);
@@ -39,6 +40,15 @@ class MessageStore {
     // ── 2. Live fetch ────────────────────────────────────────────────────────
     try {
       const fresh = await getMessages(accountId, folder, offset, limit);
+
+      // Sync IMAP flag/pin state into the local flags store so Outlook changes
+      // made in other clients are reflected here after a refresh.
+      for (const msg of fresh) {
+        messageFlagsStore.syncFromImap(
+          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned,
+        );
+      }
+
       if (offset === 0) {
         const pinnedUid = this.selectedUid;
         const hasPinnedBody = pinnedUid !== null && this.selectedBody !== null;

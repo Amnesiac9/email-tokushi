@@ -21,6 +21,10 @@ export interface MessageMeta {
   is_read: boolean;
   has_attachments: boolean;
   preview: string;
+  /** IMAP `\Flagged` — mirrors Outlook "Flag for follow-up". */
+  is_flagged: boolean;
+  /** IMAP `$Pinned` keyword — mirrors Outlook pinned messages (Exchange Online). */
+  is_pinned: boolean;
 }
 
 export interface MessageBody {
@@ -116,3 +120,15 @@ export const deleteDraft = (accountId: string, id: string) =>
 
 export const loadDrafts  = (accountId: string) =>
   invoke<DraftRow[]>('load_drafts', { accountId });
+
+// ── Message flags (IMAP write-back) ──────────────────────────────────────────
+
+/** Set or unset the IMAP `\Flagged` flag (Outlook "Flag for follow-up"). */
+export const setMessageFlagged = (
+  accountId: string, folder: string, uid: number, flagged: boolean,
+) => invoke<void>('set_message_flagged', { accountId, folder, uid, flagged });
+
+/** Set or unset the `$Pinned` IMAP keyword (Outlook / Exchange Online). */
+export const setMessagePinned = (
+  accountId: string, folder: string, uid: number, pinned: boolean,
+) => invoke<void>('set_message_pinned', { accountId, folder, uid, pinned });

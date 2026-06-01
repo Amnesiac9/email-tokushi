@@ -2,9 +2,13 @@
   import { onMount, onDestroy } from 'svelte';
   import { Editor } from '@tiptap/core';
   import StarterKit from '@tiptap/starter-kit';
+  import { TextStyle } from '@tiptap/extension-text-style';
+  import Color from '@tiptap/extension-color';
+  import FontFamily from '@tiptap/extension-font-family';
   import Link from '@tiptap/extension-link';
   import Placeholder from '@tiptap/extension-placeholder';
   import Underline from '@tiptap/extension-underline';
+  import ColorPicker from './ColorPicker.svelte';
 
   let {
     onUpdate,
@@ -13,32 +17,48 @@
     disabled      = false,
     initialHtml   = '',
   }: {
-    onUpdate:      (html: string, text: string) => void;
+    onUpdate:       (html: string, text: string) => void;
     plaintextMode?: boolean;
-    placeholder?:  string;
-    disabled?:     boolean;
-    /** Pre-populated HTML content (used when restoring a saved draft). */
-    initialHtml?:  string;
+    placeholder?:   string;
+    disabled?:      boolean;
+    initialHtml?:   string;
   } = $props();
 
   // ── Rich text (Tiptap) ────────────────────────────────────────────────────────
   let editorEl  = $state<HTMLDivElement | null>(null);
   let editor    = $state<Editor | null>(null);
 
-  // Track active marks for toolbar button states
-  let isBold      = $state(false);
-  let isItalic    = $state(false);
-  let isUnderline = $state(false);
-  let isBullet    = $state(false);
-  let isOrdered   = $state(false);
+  // Toolbar active states
+  let isBold        = $state(false);
+  let isItalic      = $state(false);
+  let isUnderline   = $state(false);
+  let isBullet      = $state(false);
+  let isOrdered     = $state(false);
+  let currentColor  = $state<string | null>(null);
+  let currentFont   = $state('');
+
+  // Color picker popover
+  let showColorPicker = $state(false);
+  let colorBtnEl      = $state<HTMLButtonElement | null>(null);
+
+  const FONTS = [
+    { value: '',                              label: 'Default'       },
+    { value: 'Arial, sans-serif',             label: 'Arial'         },
+    { value: 'Georgia, serif',                label: 'Georgia'       },
+    { value: "'Courier New', monospace",      label: 'Courier New'   },
+    { value: "'Times New Roman', serif",      label: 'Times New Roman' },
+    { value: "'Trebuchet MS', sans-serif",    label: 'Trebuchet MS'  },
+  ];
 
   function refreshActiveStates() {
     if (!editor) return;
-    isBold      = editor.isActive('bold');
-    isItalic    = editor.isActive('italic');
-    isUnderline = editor.isActive('underline');
-    isBullet    = editor.isActive('bulletList');
-    isOrdered   = editor.isActive('orderedList');
+    isBold       = editor.isActive('bold');
+    isItalic     = editor.isActive('italic');
+    isUnderline  = editor.isActive('underline');
+    isBullet     = editor.isActive('bulletList');
+    isOrdered    = editor.isActive('orderedList');
+    currentColor = editor.getAttributes('textStyle').color ?? null;
+    currentFont  = editor.getAttributes('textStyle').fontFamily ?? '';
   }
 
   onMount(() => {
@@ -49,6 +69,9 @@
       extensions: [
         StarterKit,
         Underline,
+        TextStyle,
+        Color,
+        FontFamily,
         Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
         Placeholder.configure({ placeholder }),
       ],
@@ -57,12 +80,8 @@
       onUpdate({ editor: e }) {
         onUpdate(e.getHTML(), e.getText());
       },
-      onSelectionUpdate() {
-        refreshActiveStates();
-      },
-      onTransaction() {
-        refreshActiveStates();
-      },
+      onSelectionUpdate() { refreshActiveStates(); },
+      onTransaction()     { refreshActiveStates(); },
     });
   });
 
@@ -74,9 +93,6 @@
   // ── Plain text fallback ───────────────────────────────────────────────────────
   let plainText = $state('');
 
-  // Initialise from saved draft content in onMount so Svelte 5 doesn't warn
-  // about prop references in $state() initializers.  The component is always
-  // remounted via {#key} when the draft changes, so this is always correct.
   onMount(() => {
     if (plaintextMode && initialHtml) {
       plainText = initialHtml.replace(/<[^>]*>/g, '');
@@ -91,7 +107,7 @@
   // ── Toolbar helpers ───────────────────────────────────────────────────────────
   function cmd(action: () => void) {
     return (e: MouseEvent) => {
-      e.preventDefault();   // don't blur the editor
+      e.preventDefault();
       action();
     };
   }
@@ -101,11 +117,21 @@
     const prev = editor.getAttributes('link').href as string | undefined;
     const url  = window.prompt('Enter URL', prev ?? 'https://');
     if (!url) return;
-    if (url.trim() === '') {
-      editor.chain().focus().unsetLink().run();
-    } else {
-      editor.chain().focus().setLink({ href: url }).run();
-    }
+    if (url.trim() === '') editor.chain().focus().unsetLink().run();
+    else editor.chain().focus().setLink({ href: url }).run();
+  }
+
+  function applyColor(color: string | null) {
+    if (!editor) return;
+    if (color) editor.chain().focus().setColor(color).run();
+    else       editor.chain().focus().unsetColor().run();
+  }
+
+  function applyFont(e: Event) {
+    if (!editor) return;
+    const value = (e.target as HTMLSelectElement).value;
+    if (value) editor.chain().focus().setFontFamily(value).run();
+    else       editor.chain().focus().unsetFontFamily().run();
   }
 </script>
 
@@ -118,33 +144,56 @@
         class:active={isBold}
         onmousedown={cmd(() => editor?.chain().focus().toggleBold().run())}
         title="Bold"
-      >
-        <strong>B</strong>
-      </button>
+      ><strong>B</strong></button>
+
       <button
         class="toolbar-btn"
         class:active={isItalic}
         onmousedown={cmd(() => editor?.chain().focus().toggleItalic().run())}
         title="Italic"
-      >
-        <em>I</em>
-      </button>
+      ><em>I</em></button>
+
       <button
         class="toolbar-btn"
         class:active={isUnderline}
         onmousedown={cmd(() => editor?.chain().focus().toggleUnderline().run())}
         title="Underline"
-      >
-        <span style="text-decoration:underline">U</span>
-      </button>
+      ><span style="text-decoration:underline">U</span></button>
+
       <div class="rte-toolbar-sep"></div>
+
+      <!-- Text color -->
+      <button
+        bind:this={colorBtnEl}
+        class="toolbar-btn color-btn"
+        class:active={!!currentColor}
+        style:--color-bar={currentColor ?? 'var(--text-tertiary)'}
+        onmousedown={cmd(() => showColorPicker = !showColorPicker)}
+        title="Text color"
+      >
+        <span class="color-a">A</span>
+      </button>
+
+      <!-- Font family -->
+      <select
+        class="font-select"
+        value={currentFont}
+        onchange={applyFont}
+        title="Font family"
+      >
+        {#each FONTS as f}
+          <option value={f.value}>{f.label}</option>
+        {/each}
+      </select>
+
+      <div class="rte-toolbar-sep"></div>
+
       <button
         class="toolbar-btn"
         class:active={isBullet}
         onmousedown={cmd(() => editor?.chain().focus().toggleBulletList().run())}
         title="Bullet list"
       >
-        <!-- bullet list icon -->
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="9" y1="6"  x2="20" y2="6"/>
           <line x1="9" y1="12" x2="20" y2="12"/>
@@ -154,13 +203,13 @@
           <circle cx="4" cy="18" r="1.5" fill="currentColor" stroke="none"/>
         </svg>
       </button>
+
       <button
         class="toolbar-btn"
         class:active={isOrdered}
         onmousedown={cmd(() => editor?.chain().focus().toggleOrderedList().run())}
         title="Numbered list"
       >
-        <!-- ordered list icon -->
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="10" y1="6"  x2="21" y2="6"/>
           <line x1="10" y1="12" x2="21" y2="12"/>
@@ -170,13 +219,14 @@
           <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>
+
       <div class="rte-toolbar-sep"></div>
+
       <button
         class="toolbar-btn"
         onmousedown={cmd(addLink)}
         title="Insert link"
       >
-        <!-- link icon -->
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
           <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
@@ -187,7 +237,6 @@
     <!-- ── Tiptap editor mount point ──────────────────────────────────────── -->
     <div class="rte-editor" bind:this={editorEl}></div>
   {:else}
-    <!-- ── Plain text textarea ────────────────────────────────────────────── -->
     <textarea
       class="rte-textarea"
       {placeholder}
@@ -197,6 +246,16 @@
     ></textarea>
   {/if}
 </div>
+
+<!-- Color picker popover (outside rte-root so it escapes overflow) -->
+{#if showColorPicker && colorBtnEl}
+  <ColorPicker
+    {currentColor}
+    anchorEl={colorBtnEl}
+    onSelect={applyColor}
+    onclose={() => showColorPicker = false}
+  />
+{/if}
 
 <style>
   .rte-root {
@@ -223,7 +282,6 @@
     flex-shrink: 0;
   }
 
-  /* Inherit the global .toolbar-btn pattern but override scoping */
   :global(.rte-toolbar .toolbar-btn) {
     display: flex;
     align-items: center;
@@ -253,6 +311,62 @@
     border-color: var(--accent-border);
   }
 
+  /* Color button: letter A with colored underline bar */
+  :global(.rte-toolbar .color-btn) {
+    padding-bottom: 2px;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .color-a {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    line-height: 1;
+  }
+
+  :global(.rte-toolbar .color-btn)::after {
+    content: '';
+    display: block;
+    width: 12px;
+    height: 2px;
+    background: var(--color-bar, var(--text-tertiary));
+    border-radius: 1px;
+    transition: background 80ms;
+  }
+
+  /* Font select embedded in toolbar */
+  .font-select {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    padding: 3px 4px;
+    max-width: 118px;
+    height: 24px;
+    transition: border-color 80ms, background 80ms, color 80ms;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 24 24' fill='none' stroke='%235e5a57' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 4px center;
+    padding-right: 18px;
+  }
+
+  .font-select:hover {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-hover, var(--bg-overlay));
+    color: var(--text-primary);
+  }
+
+  .font-select:focus {
+    outline: none;
+    border-color: var(--border-subtle);
+  }
+
+  /* Editor area */
   .rte-editor {
     flex: 1;
     overflow-y: auto;
@@ -263,7 +377,6 @@
     caret-color: var(--accent);
   }
 
-  /* Tiptap injects a .ProseMirror element */
   :global(.rte-editor .ProseMirror) {
     outline: none;
     min-height: 80px;

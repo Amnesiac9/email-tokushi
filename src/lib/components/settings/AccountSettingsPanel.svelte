@@ -2,11 +2,15 @@
   import { onMount, onDestroy } from 'svelte';
   import { Editor } from '@tiptap/core';
   import StarterKit from '@tiptap/starter-kit';
+  import { TextStyle } from '@tiptap/extension-text-style';
+  import Color from '@tiptap/extension-color';
+  import FontFamily from '@tiptap/extension-font-family';
   import Image from '@tiptap/extension-image';
   import Link from '@tiptap/extension-link';
   import Placeholder from '@tiptap/extension-placeholder';
   import Underline from '@tiptap/extension-underline';
   import Modal from '$lib/components/ui/Modal.svelte';
+  import ColorPicker from '$lib/components/compose/ColorPicker.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -20,16 +24,44 @@
   // ── Signature editor ────────────────────────────────────────────────────────
   let editorEl   = $state<HTMLDivElement | null>(null);
   let editor     = $state<Editor | null>(null);
-  let isBold      = $state(false);
-  let isItalic    = $state(false);
-  let isUnderline = $state(false);
+  let isBold        = $state(false);
+  let isItalic      = $state(false);
+  let isUnderline   = $state(false);
+  let currentColor  = $state<string | null>(null);
+  let currentFont   = $state('');
+  let showColorPicker = $state(false);
+  let colorBtnEl    = $state<HTMLButtonElement | null>(null);
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const FONTS = [
+    { value: '',                              label: 'Default'         },
+    { value: 'Arial, sans-serif',             label: 'Arial'           },
+    { value: 'Georgia, serif',                label: 'Georgia'         },
+    { value: "'Courier New', monospace",      label: 'Courier New'     },
+    { value: "'Times New Roman', serif",      label: 'Times New Roman' },
+    { value: "'Trebuchet MS', sans-serif",    label: 'Trebuchet MS'    },
+  ];
 
   function refreshStates() {
     if (!editor) return;
-    isBold      = editor.isActive('bold');
-    isItalic    = editor.isActive('italic');
-    isUnderline = editor.isActive('underline');
+    isBold       = editor.isActive('bold');
+    isItalic     = editor.isActive('italic');
+    isUnderline  = editor.isActive('underline');
+    currentColor = editor.getAttributes('textStyle').color ?? null;
+    currentFont  = editor.getAttributes('textStyle').fontFamily ?? '';
+  }
+
+  function applyColor(color: string | null) {
+    if (!editor) return;
+    if (color) editor.chain().focus().setColor(color).run();
+    else       editor.chain().focus().unsetColor().run();
+  }
+
+  function applyFont(e: Event) {
+    if (!editor) return;
+    const value = (e.target as HTMLSelectElement).value;
+    if (value) editor.chain().focus().setFontFamily(value).run();
+    else       editor.chain().focus().unsetFontFamily().run();
   }
 
   function mountEditor() {
@@ -40,6 +72,9 @@
       extensions: [
         StarterKit,
         Underline,
+        TextStyle,
+        Color,
+        FontFamily,
         Image.configure({ inline: true, allowBase64: true }),
         Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
         Placeholder.configure({ placeholder: 'Write your signature…' }),
@@ -174,6 +209,22 @@
           <button class="tb-btn" class:active={isItalic}    onmousedown={cmd(() => editor?.chain().focus().toggleItalic().run())}    title="Italic"><em>I</em></button>
           <button class="tb-btn" class:active={isUnderline} onmousedown={cmd(() => editor?.chain().focus().toggleUnderline().run())} title="Underline"><span style="text-decoration:underline">U</span></button>
           <div class="tb-sep"></div>
+          <!-- Text color -->
+          <button
+            bind:this={colorBtnEl}
+            class="tb-btn color-btn"
+            class:active={!!currentColor}
+            style:--color-bar={currentColor ?? 'var(--text-tertiary)'}
+            onmousedown={cmd(() => showColorPicker = !showColorPicker)}
+            title="Text color"
+          ><span class="color-a">A</span></button>
+          <!-- Font family -->
+          <select class="sig-font-select" value={currentFont} onchange={applyFont} title="Font family">
+            {#each FONTS as f}
+              <option value={f.value}>{f.label}</option>
+            {/each}
+          </select>
+          <div class="tb-sep"></div>
           <button class="tb-btn" onmousedown={cmd(addLink)} title="Insert link">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           </button>
@@ -218,6 +269,16 @@
     <p class="not-found">Account not found.</p>
   {/if}
 </div>
+
+<!-- ── Color picker popover ─────────────────────────────────────────────────── -->
+{#if showColorPicker && colorBtnEl}
+  <ColorPicker
+    {currentColor}
+    anchorEl={colorBtnEl}
+    onSelect={applyColor}
+    onclose={() => showColorPicker = false}
+  />
+{/if}
 
 <!-- ── Remove confirmation modal ────────────────────────────────────────────── -->
 {#if confirmDelete && account}
@@ -339,6 +400,61 @@
     background: var(--accent-dim);
     color: var(--accent);
     border-color: var(--accent-border);
+  }
+
+  /* Color button in sig toolbar */
+  :global(.sig-toolbar .color-btn) {
+    padding-bottom: 2px;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .color-a {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    line-height: 1;
+  }
+
+  :global(.sig-toolbar .color-btn)::after {
+    content: '';
+    display: block;
+    width: 12px;
+    height: 2px;
+    background: var(--color-bar, var(--text-tertiary));
+    border-radius: 1px;
+    transition: background 80ms;
+  }
+
+  /* Font select in sig toolbar */
+  .sig-font-select {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    padding: 3px 4px;
+    max-width: 118px;
+    height: 24px;
+    transition: border-color 80ms, background 80ms, color 80ms;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 24 24' fill='none' stroke='%235e5a57' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 4px center;
+    padding-right: 18px;
+  }
+
+  .sig-font-select:hover {
+    border-color: var(--border-subtle);
+    background-color: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .sig-font-select:focus {
+    outline: none;
+    border-color: var(--border-subtle);
   }
 
   .sig-editor {

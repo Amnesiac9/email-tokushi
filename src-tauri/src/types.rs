@@ -24,6 +24,10 @@ pub struct MessageMeta {
     pub is_read: bool,
     pub has_attachments: bool,
     pub preview: String,
+    /// IMAP `\Flagged` — mirrors Outlook "Flag for follow-up".
+    pub is_flagged: bool,
+    /// IMAP `$Pinned` keyword — mirrors Outlook pinned messages (Exchange Online).
+    pub is_pinned: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

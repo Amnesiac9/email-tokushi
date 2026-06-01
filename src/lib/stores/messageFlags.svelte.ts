@@ -1,8 +1,10 @@
 // ── Per-message flags, pins, and tags ────────────────────────────────────────
-// All state is persisted to localStorage (no backend needed).
+// Local state is in localStorage; IMAP flag/pin writes go to the server too.
 // Keys:
 //   tokushi-msg-flags  →  Record<"accountId/folder/uid", MessageFlags>
 //   tokushi-msg-tags   →  Record<accountId, TagStore>
+
+import { setMessageFlagged, setMessagePinned } from '$lib/utils/tauri';
 
 export type FlagState = 'flagged' | 'done' | null;
 
@@ -152,12 +154,18 @@ class MessageFlagsStore {
   // ── public mutations ──────────────────────────────────────────────────────
 
   togglePin(accountId: string, folder: string, uid: number) {
-    const key   = makeKey(accountId, folder, uid);
-    const flags = this.getOrEmpty(key);
-    this.set(key, { ...flags, isPinned: !flags.isPinned });
+    const key     = makeKey(accountId, folder, uid);
+    const flags   = this.getOrEmpty(key);
+    const newVal  = !flags.isPinned;
+    this.set(key, { ...flags, isPinned: newVal });
+    // Fire-and-forget IMAP write; errors are logged, not surfaced
+    setMessagePinned(accountId, folder, uid, newVal).catch(e =>
+      console.error('[messageFlags] IMAP pin failed:', e)
+    );
   }
 
-  /** Cycles: null → 'flagged' → 'done' → null */
+  /** Cycles: null → 'flagged' → 'done' → null
+   *  'flagged' and null are synced to IMAP \Flagged; 'done' is local-only. */
   cycleFlag(accountId: string, folder: string, uid: number) {
     const key   = makeKey(accountId, folder, uid);
     const flags = this.getOrEmpty(key);
@@ -165,6 +173,47 @@ class MessageFlagsStore {
       flags.flagState === null      ? 'flagged' :
       flags.flagState === 'flagged' ? 'done'    : null;
     this.set(key, { ...flags, flagState: next });
+
+    // Sync to IMAP for flagged ↔ null transitions; 'done' stays local-only
+    if (next === 'flagged' || (next === null && flags.flagState === 'flagged')) {
+      setMessageFlagged(accountId, folder, uid, next === 'flagged').catch(e =>
+        console.error('[messageFlags] IMAP flag failed:', e)
+      );
+    }
+  }
+
+  /**
+   * Called by the messages store after an IMAP refresh.
+   * IMAP is authoritative for \Flagged and $Pinned:
+   *  - \Flagged → updates flagState only when local state is 'flagged' or null
+   *    (never clears a local 'done' state — done is always local-only)
+   *  - $Pinned → always wins; replaces local pin state
+   */
+  syncFromImap(
+    accountId: string, folder: string, uid: number,
+    isFlagged: boolean, isPinnedImap: boolean,
+  ) {
+    const key   = makeKey(accountId, folder, uid);
+    const flags = this.getOrEmpty(key);
+    let changed = false;
+    let next    = { ...flags };
+
+    // Reconcile flag state (never touch 'done')
+    if (isFlagged && flags.flagState === null) {
+      next = { ...next, flagState: 'flagged' };
+      changed = true;
+    } else if (!isFlagged && flags.flagState === 'flagged') {
+      next = { ...next, flagState: null };
+      changed = true;
+    }
+
+    // Pin state: IMAP always wins
+    if (isPinnedImap !== flags.isPinned) {
+      next = { ...next, isPinned: isPinnedImap };
+      changed = true;
+    }
+
+    if (changed) this.set(key, next);
   }
 
   addTag(accountId: string, folder: string, uid: number, tag: string) {

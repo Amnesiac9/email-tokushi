@@ -10,7 +10,7 @@ use std::{collections::HashMap, sync::Arc};
 use tauri::Manager;
 use tokio::sync::Mutex;
 
-use commands::{auth_commands, draft_commands, imap_commands, smtp_commands};
+use commands::{auth_commands, draft_commands, flag_commands, imap_commands, smtp_commands};
 use state::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -78,6 +78,8 @@ pub fn run() {
             draft_commands::save_draft,
             draft_commands::delete_draft,
             draft_commands::load_drafts,
+            flag_commands::set_message_flagged,
+            flag_commands::set_message_pinned,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");

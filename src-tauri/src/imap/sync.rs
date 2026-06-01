@@ -139,6 +139,19 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
         .flags()
         .any(|f| matches!(f, async_imap::types::Flag::Seen));
 
+    let is_flagged = fetch
+        .flags()
+        .any(|f| matches!(f, async_imap::types::Flag::Flagged));
+
+    // Exchange Online stores pinned messages with the `$Pinned` keyword.
+    let is_pinned = fetch.flags().any(|f| {
+        if let async_imap::types::Flag::Custom(name) = f {
+            name.eq_ignore_ascii_case("$Pinned")
+        } else {
+            false
+        }
+    });
+
     let preview = fetch
         .text()
         .map(|b| String::from_utf8_lossy(b).chars().take(160).collect::<String>())
@@ -155,6 +168,8 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
         is_read,
         has_attachments: false,
         preview,
+        is_flagged,
+        is_pinned,
     })
 }
 
@@ -601,6 +616,41 @@ fn parse_date(bytes: &[u8]) -> String {
         return dt.to_rfc3339();
     }
     s.into_owned()
+}
+
+// ── Flag / pin STORE ──────────────────────────────────────────────────────────
+
+/// Set or unset a single IMAP flag on a message using UID STORE.
+///
+/// `flag` examples:
+///   - `"\\Flagged"`   — standard flag (maps to Outlook "Flag for follow-up")
+///   - `"$Pinned"`     — Exchange Online keyword (Outlook pinned messages)
+///
+/// The folder must already be known; this function SELECTs it first.
+/// Non-fatal errors are logged and propagated so callers can decide whether to
+/// surface them to the user.
+pub async fn store_message_flag(
+    session: &mut ImapSession,
+    folder: &str,
+    uid: u32,
+    flag: &str,
+    add: bool,
+) -> Result<()> {
+    session.select(folder).await?;
+
+    let op    = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
+    let query = format!("{} ({})", op, flag);
+
+    match session.uid_store(&uid.to_string(), &query).await {
+        Ok(stream) => { stream.for_each(|_| async {}).await; }
+        Err(e)     => return Err(anyhow::anyhow!("UID STORE failed: {}", e)),
+    }
+
+    eprintln!(
+        "[store_message_flag] uid={} flag={} add={} → ok",
+        uid, flag, add
+    );
+    Ok(())
 }
 
 // ── Draft APPEND / UPSERT ─────────────────────────────────────────────────────
