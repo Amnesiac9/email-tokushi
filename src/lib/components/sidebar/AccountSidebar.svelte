@@ -1,31 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
-  import Modal from '$lib/components/ui/Modal.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import { startOAuth, removeAccount } from '$lib/utils/tauri';
+  import { startOAuth } from '$lib/utils/tauri';
 
-  let oauthLoading    = $state(false);
-  let oauthError      = $state<string | null>(null);
-  let confirmRemoveId = $state<string | null>(null);
-  let removeLoading   = $state(false);
-
-  async function doRemoveAccount() {
-    if (!confirmRemoveId) return;
-    removeLoading = true;
-    try {
-      await removeAccount(confirmRemoveId);
-      accountStore.removeAccount(confirmRemoveId);
-      delete expanded[confirmRemoveId];
-    } finally {
-      removeLoading   = false;
-      confirmRemoveId = null;
-    }
-  }
+  let oauthLoading = $state(false);
+  let oauthError   = $state<string | null>(null);
 
   function openNewEmail() {
     const accountId = accountStore.activeAccountId ?? settingsStore.defaultAccountId;
@@ -41,7 +25,6 @@
       expanded[accountId] = false;
     } else {
       expanded[accountId] = true;
-      // Lazy-load folders on first expand
       if (!folderStore.folderCache[accountId]) {
         folderStore.load(accountId);
       }
@@ -63,10 +46,6 @@
     }
   }
 
-  // Auto-expand the active account and load its folders when it first appears.
-  // untrack() prevents reading `expanded` from becoming a dependency of this
-  // effect — otherwise collapsing an account (setting expanded[id] = false)
-  // would immediately re-trigger the effect and re-expand it.
   $effect(() => {
     const id = accountStore.activeAccountId;
     if (!id) return;
@@ -113,7 +92,6 @@
     {@const folders    = folderStore.folderCache[account.id] ?? []}
 
     <div class="account-section">
-      <!-- Collapsible account header -->
       <div class="account-header-row">
         <button
           class="account-header"
@@ -121,7 +99,6 @@
           onclick={() => toggleAccount(account.id)}
           title={account.email}
         >
-          <!-- Avatar circle with first letter -->
           <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
           <span class="acct-email">{account.email}</span>
           <svg
@@ -133,17 +110,16 @@
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
+        <!-- Account settings gear — replaces trash icon -->
         <button
-          class="acct-remove-btn"
-          title="Remove account"
-          onclick={(e) => { e.stopPropagation(); confirmRemoveId = account.id; }}
-          aria-label="Remove account"
+          class="acct-settings-btn"
+          title="Account settings"
+          onclick={(e) => { e.stopPropagation(); uiStore.openSettings({ type: 'account', accountId: account.id }); }}
+          aria-label="Account settings"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="3 6 5 6 21 6"/>
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-            <path d="M10 11v6M14 11v6"/>
-            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
         </button>
       </div>
@@ -164,54 +140,38 @@
 
 </div>
 
-<!-- ── Remove account confirmation modal ──────────────────────────────────── -->
-{#if confirmRemoveId}
-  {@const acct = accountStore.accounts.find(a => a.id === confirmRemoveId)}
-  <Modal
-    open={true}
-    title="Remove account?"
-    onclose={() => confirmRemoveId = null}
-  >
-    {#snippet body()}
-      <p style="margin:0;color:var(--text-secondary)">
-        Remove <strong>{acct?.email ?? 'this account'}</strong>? All cached messages and drafts for this account will be deleted.
-      </p>
-    {/snippet}
-    {#snippet footer()}
-      <button
-        class="modal-btn modal-btn-secondary"
-        onclick={() => confirmRemoveId = null}
-        disabled={removeLoading}
-      >Cancel</button>
-      <button
-        class="modal-btn modal-btn-danger"
-        onclick={doRemoveAccount}
-        disabled={removeLoading}
-      >{removeLoading ? 'Removing…' : 'Remove'}</button>
-    {/snippet}
-  </Modal>
-{/if}
-
-<!-- ── Footer: add account ────────────────────────────────────────────────── -->
+<!-- ── Footer: settings + add account ─────────────────────────────────────── -->
 <div class="sidebar-footer">
   {#if oauthError}
     <p class="oauth-error">{oauthError}</p>
   {/if}
-  <button
-    class="add-account-btn"
-    onclick={addMicrosoftAccount}
-    disabled={oauthLoading}
-    type="button"
-  >
-    {#if oauthLoading}
-      <span style="opacity:0.6">Connecting…</span>
-    {:else}
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 5v14M5 12h14"/>
+  <div class="footer-actions">
+    <button
+      class="icon-btn settings-cog-btn"
+      title="Settings"
+      onclick={() => uiStore.openSettings()}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
       </svg>
-      Add account
-    {/if}
-  </button>
+    </button>
+    <button
+      class="add-account-btn"
+      onclick={addMicrosoftAccount}
+      disabled={oauthLoading}
+      type="button"
+    >
+      {#if oauthLoading}
+        <span style="opacity:0.6">Connecting…</span>
+      {:else}
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 5v14M5 12h14"/>
+        </svg>
+        Add account
+      {/if}
+    </button>
+  </div>
 </div>
 
 <style>
@@ -302,7 +262,7 @@
   }
   .account-header:hover { background: var(--bg-overlay); }
 
-  .acct-remove-btn {
+  .acct-settings-btn {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -318,12 +278,12 @@
     opacity: 0;
     transition: opacity 80ms, background 80ms, color 80ms;
   }
-  .account-header-row:hover .acct-remove-btn {
+  .account-header-row:hover .acct-settings-btn {
     opacity: 1;
   }
-  .acct-remove-btn:hover {
-    background: rgba(220, 60, 60, 0.12);
-    color: var(--color-error);
+  .acct-settings-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
   }
 
   .acct-avatar {
@@ -387,8 +347,28 @@
     word-break: break-word;
   }
 
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .settings-cog-btn {
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    border: 1px solid var(--border-muted);
+  }
+
+  .settings-cog-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    border-color: var(--border-muted);
+  }
+
   .add-account-btn {
-    width: 100%;
+    flex: 1;
     padding: 7px 10px;
     border-radius: 6px;
     border: 1px solid var(--border-muted);

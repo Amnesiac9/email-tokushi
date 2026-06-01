@@ -1,4 +1,5 @@
 import { sendReply, saveDraft, deleteDraft, loadDrafts, type DraftRow } from '$lib/utils/tauri';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -92,6 +93,11 @@ class DraftStore {
   /** Open a blank new-email compose pane. */
   openNew(accountId: string) {
     const id = crypto.randomUUID();
+    const acctSettings = settingsStore.getAccountSettings(accountId);
+    const useHtml = settingsStore.general.defaultFormat === 'html';
+    const sig = acctSettings.signature && (acctSettings.signatureMode === 'new' || acctSettings.signatureMode === 'all')
+      ? acctSettings.signature
+      : '';
     const draft: Draft = {
       id,
       accountId,
@@ -99,10 +105,10 @@ class DraftStore {
       folderName:            null,
       toAddress:             '',
       subject:               '',
-      bodyHtml:              '',
+      bodyHtml:              sig ? `<p><br></p>${sig}` : '',
       bodyText:              '',
       inReplyTo:             null,
-      isHtmlCapable:         true,
+      isHtmlCapable:         useHtml,
       plainTextWarningShown: false,
       savedAt:               null,
       isDirty:               false,
@@ -138,6 +144,13 @@ class DraftStore {
     const id = crypto.randomUUID();
     const cleanSubject = msg.subject.replace(/^(Re:\s*)+/i, '').trim();
 
+    const acctSettings  = settingsStore.getAccountSettings(accountId);
+    const replyFormat   = settingsStore.general.replyFormat;
+    const effectiveHtml = replyFormat === 'html' ? true : isHtmlCapable;
+    const sig = acctSettings.signature && acctSettings.signatureMode === 'all'
+      ? acctSettings.signature
+      : '';
+
     const draft: Draft = {
       id,
       accountId,
@@ -145,10 +158,10 @@ class DraftStore {
       folderName:            folder,
       toAddress:             msg.from_address,
       subject:               `Re: ${cleanSubject}`,
-      bodyHtml:              '',
+      bodyHtml:              sig ? `<p><br></p>${sig}` : '',
       bodyText:              '',
       inReplyTo,
-      isHtmlCapable,
+      isHtmlCapable:         effectiveHtml,
       plainTextWarningShown: false,
       savedAt:               null,
       isDirty:               false,
@@ -205,10 +218,11 @@ class DraftStore {
     const existing = this.autoSaveTimers.get(id);
     if (existing) clearTimeout(existing);
 
+    const intervalMs = (settingsStore.general.autoSaveInterval ?? 30) * 1000;
     const timer = setTimeout(() => {
       this.autoSaveTimers.delete(id);
       this.persistDraft(id).catch(e => console.error('[draftStore] auto-save failed:', e));
-    }, 1500);
+    }, intervalMs);
 
     this.autoSaveTimers.set(id, timer);
   }

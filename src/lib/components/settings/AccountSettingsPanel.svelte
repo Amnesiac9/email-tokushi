@@ -1,0 +1,404 @@
+<script lang="ts">
+  import { onMount, onDestroy } from 'svelte';
+  import { Editor } from '@tiptap/core';
+  import StarterKit from '@tiptap/starter-kit';
+  import Image from '@tiptap/extension-image';
+  import Link from '@tiptap/extension-link';
+  import Placeholder from '@tiptap/extension-placeholder';
+  import Underline from '@tiptap/extension-underline';
+  import Modal from '$lib/components/ui/Modal.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import { removeAccount } from '$lib/utils/tauri';
+
+  let { accountId }: { accountId: string } = $props();
+
+  const account      = $derived(accountStore.accounts.find(a => a.id === accountId));
+  const acctSettings = $derived(settingsStore.getAccountSettings(accountId));
+
+  // ── Signature editor ────────────────────────────────────────────────────────
+  let editorEl   = $state<HTMLDivElement | null>(null);
+  let editor     = $state<Editor | null>(null);
+  let isBold      = $state(false);
+  let isItalic    = $state(false);
+  let isUnderline = $state(false);
+  let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function refreshStates() {
+    if (!editor) return;
+    isBold      = editor.isActive('bold');
+    isItalic    = editor.isActive('italic');
+    isUnderline = editor.isActive('underline');
+  }
+
+  function mountEditor() {
+    if (!editorEl) return;
+    editor?.destroy();
+    editor = new Editor({
+      element: editorEl,
+      extensions: [
+        StarterKit,
+        Underline,
+        Image.configure({ inline: true, allowBase64: true }),
+        Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
+        Placeholder.configure({ placeholder: 'Write your signature…' }),
+      ],
+      content: acctSettings.signature || '',
+      editable: true,
+      onUpdate({ editor: e }) {
+        settingsStore.setAccountSettings(accountId, { signature: e.getHTML() });
+      },
+      onSelectionUpdate() { refreshStates(); },
+      onTransaction()     { refreshStates(); },
+    });
+  }
+
+  onMount(() => {
+    mountEditor();
+  });
+
+  onDestroy(() => {
+    editor?.destroy();
+    editor = null;
+    if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer);
+  });
+
+  // Re-mount editor when switching between accounts (accountId change)
+  $effect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+    accountId; // subscribe to changes
+    if (editor && editorEl) {
+      editor.commands.setContent(settingsStore.getAccountSettings(accountId).signature || '');
+    }
+  });
+
+  function cmd(action: () => void) {
+    return (e: MouseEvent) => { e.preventDefault(); action(); };
+  }
+
+  function addLink() {
+    if (!editor) return;
+    const prev = editor.getAttributes('link').href as string | undefined;
+    const url  = window.prompt('Enter URL', prev ?? 'https://');
+    if (!url) return;
+    if (url.trim() === '') editor.chain().focus().unsetLink().run();
+    else editor.chain().focus().setLink({ href: url }).run();
+  }
+
+  // ── Image paste / drop ──────────────────────────────────────────────────────
+
+  function fileToBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload  = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function insertImageFile(file: File) {
+    if (!editor || !file.type.startsWith('image/')) return;
+    const src = await fileToBase64(file);
+    editor.chain().focus().setImage({ src }).run();
+  }
+
+  function onEditorPaste(e: ClipboardEvent) {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgItem = items.find(i => i.type.startsWith('image/'));
+    if (!imgItem) return;
+    e.preventDefault();
+    imgItem.getAsFile() && insertImageFile(imgItem.getAsFile()!);
+  }
+
+  function onEditorDrop(e: DragEvent) {
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    const img = files.find(f => f.type.startsWith('image/'));
+    if (!img) return;
+    e.preventDefault();
+    insertImageFile(img);
+  }
+
+  // ── Delete account ──────────────────────────────────────────────────────────
+  let confirmDelete  = $state(false);
+  let deleteLoading  = $state(false);
+
+  async function doDeleteAccount() {
+    deleteLoading = true;
+    try {
+      await removeAccount(accountId);
+      accountStore.removeAccount(accountId);
+      uiStore.navigateSettings({ type: 'general', category: 'accounts' });
+    } finally {
+      deleteLoading = false;
+      confirmDelete = false;
+    }
+  }
+</script>
+
+<div class="panel">
+  {#if account}
+    <div class="acct-heading">
+      <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
+      <div>
+        <h2 class="panel-title" style="margin-bottom:2px">{account.email}</h2>
+        <span class="acct-sub">Account settings</span>
+      </div>
+    </div>
+
+    <!-- ── Signature ───────────────────────────────────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Signature</h3>
+
+      <div class="setting-row sig-mode-row">
+        <div class="setting-info">
+          <span class="setting-label">Use signature in</span>
+          <span class="setting-desc">Choose when to automatically insert your signature.</span>
+        </div>
+        <div class="setting-control">
+          <select
+            class="select-input"
+            value={acctSettings.signatureMode}
+            onchange={(e) => settingsStore.setAccountSettings(accountId, { signatureMode: (e.target as HTMLSelectElement).value as 'new' | 'all' })}
+          >
+            <option value="new">New emails only</option>
+            <option value="all">New emails and replies</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Signature editor -->
+      <div class="sig-editor-wrap">
+        <div class="sig-toolbar">
+          <button class="tb-btn" class:active={isBold}      onmousedown={cmd(() => editor?.chain().focus().toggleBold().run())}      title="Bold"><strong>B</strong></button>
+          <button class="tb-btn" class:active={isItalic}    onmousedown={cmd(() => editor?.chain().focus().toggleItalic().run())}    title="Italic"><em>I</em></button>
+          <button class="tb-btn" class:active={isUnderline} onmousedown={cmd(() => editor?.chain().focus().toggleUnderline().run())} title="Underline"><span style="text-decoration:underline">U</span></button>
+          <div class="tb-sep"></div>
+          <button class="tb-btn" onmousedown={cmd(addLink)} title="Insert link">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </button>
+          <button class="tb-btn" onmousedown={cmd(async () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'image/*';
+            input.onchange = async () => { if (input.files?.[0]) await insertImageFile(input.files[0]); };
+            input.click();
+          })} title="Insert image">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </button>
+          <span class="tb-hint">Paste or drag images to embed</span>
+        </div>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="sig-editor"
+          bind:this={editorEl}
+          onpaste={onEditorPaste}
+          ondrop={onEditorDrop}
+          ondragover={(e) => e.preventDefault()}
+        ></div>
+      </div>
+    </section>
+
+    <!-- ── Danger zone ─────────────────────────────────────────────────────── -->
+    <section class="setting-group danger-zone">
+      <h3 class="group-title danger-title">Danger zone</h3>
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Remove account</span>
+          <span class="setting-desc">Permanently remove this account and all its cached data from Tokushi.</span>
+        </div>
+        <div class="setting-control">
+          <button class="danger-btn" onclick={() => confirmDelete = true}>
+            Remove account
+          </button>
+        </div>
+      </div>
+    </section>
+  {:else}
+    <p class="not-found">Account not found.</p>
+  {/if}
+</div>
+
+<!-- ── Remove confirmation modal ────────────────────────────────────────────── -->
+{#if confirmDelete && account}
+  <Modal
+    open={true}
+    title="Remove account?"
+    onclose={() => confirmDelete = false}
+  >
+    {#snippet body()}
+      <p style="margin:0;color:var(--text-secondary)">
+        Remove <strong>{account.email}</strong>? All cached messages and drafts for this account will be deleted.
+      </p>
+    {/snippet}
+    {#snippet footer()}
+      <button
+        class="modal-btn modal-btn-secondary"
+        onclick={() => confirmDelete = false}
+        disabled={deleteLoading}
+      >Cancel</button>
+      <button
+        class="modal-btn modal-btn-danger"
+        onclick={doDeleteAccount}
+        disabled={deleteLoading}
+      >{deleteLoading ? 'Removing…' : 'Remove'}</button>
+    {/snippet}
+  </Modal>
+{/if}
+
+<style>
+  @import './settings-shared.css';
+
+  .acct-heading {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 28px;
+  }
+
+  .acct-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-size: 16px;
+    font-weight: var(--weight-semibold);
+    flex-shrink: 0;
+  }
+
+  .acct-sub {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+
+  .sig-mode-row {
+    margin-bottom: 12px;
+  }
+
+  /* Signature editor */
+  .sig-editor-wrap {
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-inset);
+    margin-top: 4px;
+  }
+
+  .sig-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+  }
+
+  .tb-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--border-subtle);
+    margin: 0 3px;
+  }
+
+  .tb-hint {
+    margin-left: auto;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
+  :global(.sig-toolbar .tb-btn) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 7px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    cursor: pointer;
+    line-height: 1;
+    min-width: 24px;
+    transition: background 80ms, color 80ms, border-color 80ms;
+  }
+
+  :global(.sig-toolbar .tb-btn:hover) {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+  }
+
+  :global(.sig-toolbar .tb-btn.active) {
+    background: var(--accent-dim);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+
+  .sig-editor {
+    min-height: 140px;
+    max-height: 300px;
+    overflow-y: auto;
+    padding: 10px 14px;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-relaxed);
+    caret-color: var(--accent);
+  }
+
+  :global(.sig-editor .ProseMirror) {
+    outline: none;
+    min-height: 80px;
+  }
+
+  :global(.sig-editor .ProseMirror p.is-editor-empty:first-child::before) {
+    content: attr(data-placeholder);
+    float: left;
+    color: var(--text-tertiary);
+    pointer-events: none;
+    height: 0;
+  }
+
+  :global(.sig-editor .ProseMirror a)  { color: var(--accent); text-decoration: underline; }
+  :global(.sig-editor .ProseMirror img) { max-width: 100%; height: auto; border-radius: 3px; }
+
+  /* Danger zone */
+  .danger-zone {
+    border-top: 1px solid rgba(212, 97, 78, 0.2);
+    padding-top: 8px;
+    margin-top: 8px;
+  }
+
+  .danger-title { color: var(--color-error) !important; }
+
+  .danger-btn {
+    padding: 6px 14px;
+    border-radius: 5px;
+    background: rgba(212, 97, 78, 0.1);
+    border: 1px solid rgba(212, 97, 78, 0.35);
+    color: var(--color-error);
+    font-size: var(--text-sm);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    transition: background 80ms, color 80ms;
+    white-space: nowrap;
+  }
+
+  .danger-btn:hover {
+    background: var(--color-error);
+    color: #fff;
+    border-color: var(--color-error);
+  }
+
+  .not-found {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    padding: 32px 40px;
+  }
+</style>

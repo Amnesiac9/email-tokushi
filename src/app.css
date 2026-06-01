@@ -200,13 +200,19 @@ html, body {
 .msg-item {
   display: grid;
   grid-template-columns: 10px 1fr auto;
-  grid-template-rows: auto auto;
+  grid-template-rows: auto auto auto;
   gap: 2px 8px;
   padding: 10px 14px 10px 12px;
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
   transition: background 80ms;
   position: relative;
+}
+
+.msg-item.compact {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  gap: 1px 8px;
 }
 
 .msg-item:hover    { background: var(--bg-overlay); }
@@ -263,8 +269,10 @@ html, body {
   font-size: var(--text-xs);
   color: var(--text-tertiary);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--preview-lines, 2);
+  white-space: normal;
 }
 
 /* ─── Message viewer ─────────────────────────────────────────────────── */
@@ -384,6 +392,54 @@ html, body {
   background-size: 800px 100%;
   animation: shimmer 1.4s infinite;
   border-radius: 3px;
+}
+
+/* ─── Settings toggle switch (used across settings panels) ──────────── */
+.settings-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.settings-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.settings-toggle-track {
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  background: var(--bg-overlay);
+  border: 1px solid var(--border-muted);
+  border-radius: 10px;
+  position: relative;
+  transition: background 150ms, border-color 150ms;
+}
+
+.settings-toggle-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  background: var(--text-tertiary);
+  border-radius: 50%;
+  transition: transform 150ms, background 150ms;
+}
+
+.settings-toggle input:checked + .settings-toggle-track {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+}
+
+.settings-toggle input:checked + .settings-toggle-track::after {
+  transform: translateX(16px);
+  background: var(--accent);
 }
 
 /* ─── Tailwind theme bridge ──────────────────────────────────────────── */

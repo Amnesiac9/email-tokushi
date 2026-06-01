@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { MessageMeta } from '$lib/utils/tauri';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import TagPopover from './TagPopover.svelte';
 
   let {
@@ -61,6 +62,16 @@
   function formatDate(iso: string): string {
     const d = new Date(iso);
     const now = new Date();
+
+    if (settingsStore.general.dateFormat === 'absolute') {
+      if (d.toDateString() === now.toDateString()) {
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      }
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
+        ' at ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    // relative
     if (d.toDateString() === now.toDateString()) {
       return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
@@ -91,6 +102,8 @@
   class:selected
   class:unread={!message.is_read}
   class:pinned={isPinned}
+  class:compact={settingsStore.general.compactList}
+  style:--preview-lines={settingsStore.general.previewLines}
   role="button"
   tabindex="0"
   {onclick}

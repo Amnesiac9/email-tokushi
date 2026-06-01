@@ -1,5 +1,6 @@
 import type { MessageMeta, MessageBody } from '$lib/utils/tauri';
 import { getMessages, getMessagesCached, getMessageBody, getMessageImages } from '$lib/utils/tauri';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 class MessageStore {
   messages       = $state<MessageMeta[]>([]);
@@ -9,6 +10,8 @@ class MessageStore {
   loading        = $state(false);
   bodyLoading    = $state(false);
   bodyError      = $state<string | null>(null);
+
+  private markReadTimer: ReturnType<typeof setTimeout> | null = null;
 
   selectedMessage = $derived(
     this.messages.find(m => m.uid === this.selectedUid)
@@ -61,11 +64,26 @@ class MessageStore {
   }
 
   async select(accountId: string, uid: number, folder: string) {
+    // Cancel any pending mark-as-read from previous selection
+    if (this.markReadTimer) { clearTimeout(this.markReadTimer); this.markReadTimer = null; }
+
     this.selectedUid    = uid;
     this.selectedBody   = null;
     this.selectedImages = {};
     this.bodyError      = null;
     this.bodyLoading    = true;
+
+    // Schedule mark-as-read based on settings
+    const delay = settingsStore.general.markReadAfter;
+    if (delay > 0) {
+      this.markReadTimer = setTimeout(() => {
+        this.markReadTimer = null;
+        const msg = this.messages.find(m => m.uid === uid);
+        if (msg && !msg.is_read && this.selectedUid === uid) {
+          msg.is_read = true;
+        }
+      }, delay * 1000);
+    }
 
     try {
       this.selectedBody = await getMessageBody(accountId, uid, folder);
@@ -109,6 +127,7 @@ class MessageStore {
   }
 
   clear() {
+    if (this.markReadTimer) { clearTimeout(this.markReadTimer); this.markReadTimer = null; }
     this.messages      = [];
     this.selectedUid   = null;
     this.selectedBody  = null;

@@ -1,8 +1,15 @@
+export type SettingsNav =
+  | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'accounts' }
+  | { type: 'account'; accountId: string };
+
 class UIStore {
   sidebarWidth = $state(220);
   listWidth = $state(320);
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);
+
+  settingsOpen = $state(false);
+  settingsNav  = $state<SettingsNav>({ type: 'general', category: 'reading' });
 
   resizeSidebar(delta: number) {
     this.sidebarWidth = Math.max(180, Math.min(300, this.sidebarWidth + delta));
@@ -18,6 +25,19 @@ class UIStore {
 
   toggleList() {
     this.listCollapsed = !this.listCollapsed;
+  }
+
+  openSettings(nav?: SettingsNav) {
+    if (nav) this.settingsNav = nav;
+    this.settingsOpen = true;
+  }
+
+  closeSettings() {
+    this.settingsOpen = false;
+  }
+
+  navigateSettings(nav: SettingsNav) {
+    this.settingsNav = nav;
   }
 }
 

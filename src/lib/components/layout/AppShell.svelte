@@ -3,6 +3,7 @@
   import AccountSidebar from '../sidebar/AccountSidebar.svelte';
   import MessageList from '../message-list/MessageList.svelte';
   import MessageViewer from '../viewer/MessageViewer.svelte';
+  import SettingsPage from '../settings/SettingsPage.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -43,6 +44,10 @@
   <main class="pane pane-viewer">
     <MessageViewer />
   </main>
+
+  {#if uiStore.settingsOpen}
+    <SettingsPage />
+  {/if}
 
   <!-- Floating expand handle — only visible when the sidebar is collapsed -->
   {#if uiStore.sidebarCollapsed}
