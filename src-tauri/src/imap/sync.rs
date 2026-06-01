@@ -1,5 +1,6 @@
 use anyhow::Result;
 use futures::StreamExt;
+use mailparse::MailHeaderMap;
 use crate::types::{Folder, MessageMeta, MessageBody};
 use super::client::ImapSession;
 
@@ -154,7 +155,7 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
 
     let preview = fetch
         .text()
-        .map(|b| String::from_utf8_lossy(b).chars().take(160).collect::<String>())
+        .map(|b| extract_preview_from_text_section(b))
         .unwrap_or_default();
 
     let uid = fetch.uid.unwrap_or(fetch.message);
@@ -208,294 +209,189 @@ pub async fn download_raw_body(
 /// Parse downloaded MIME bytes into an HTML/text body **and** a map of
 /// Content-ID → data-URI for any inline images.
 ///
-/// The `MessageBody.html` field is returned with `cid:` references *intact*
-/// (not substituted) so the body can be cached and transmitted over IPC cheaply.
-/// The caller is responsible for caching the CID map separately.
+/// Both artifacts are extracted in a single `mailparse` call so the raw bytes
+/// are only traversed once.  `MessageBody.html` is returned with `cid:`
+/// references *intact*; the caller is responsible for caching the CID map.
 pub fn parse_body_with_images(
     raw: &[u8],
 ) -> Result<(MessageBody, std::collections::HashMap<String, String>)> {
-    let body = parse_body_from_raw(raw)?;
-    let cid_map = extract_cid_images(raw);
-    Ok((body, cid_map))
-}
+    let parsed = mailparse::parse_mail(raw)
+        .map_err(|e| anyhow::anyhow!("MIME parse error: {}", e))?;
 
-/// Extract inline images from raw MIME bytes without modifying the HTML.
-/// Returns a map of normalised content-id (lower-case, no angle brackets) → data-URI.
-pub fn extract_cid_images(raw: &[u8]) -> std::collections::HashMap<String, String> {
-    let raw_str = String::from_utf8_lossy(raw);
-    let (headers, body) = split_headers_body(raw_str.as_ref());
-    let content_type = header_value(headers, "content-type");
-
-    if !content_type.contains("multipart/") {
-        return std::collections::HashMap::new();
-    }
-
-    let result = collect_multipart_parts(headers, body);
-    result
-        .cid_parts
-        .into_iter()
-        .map(|p| (p.content_id_lower, p.data_uri))
-        .collect()
-}
-
-// ── MIME body parser ──────────────────────────────────────────────────────────
-
-fn parse_body_from_raw(raw: &[u8]) -> Result<MessageBody> {
-    let raw_str = String::from_utf8_lossy(raw);
-
-    // Split off the top-level headers from the body
-    let (headers, body) = split_headers_body(raw_str.as_ref());
-
-    let content_type = header_value(headers, "content-type");
-    let transfer_encoding = header_value(headers, "content-transfer-encoding");
-
+    let (html, text) = extract_body_parts(&parsed);
     eprintln!(
-        "[parse_body_from_raw] raw={} headers={} body={} ct={:?} cte={:?}",
-        raw.len(),
-        headers.len(),
-        body.len(),
-        &content_type[..content_type.len().min(80)],
-        &transfer_encoding[..transfer_encoding.len().min(40)],
+        "[parse_body_with_images] ct={:?} html={} text={}",
+        parsed.ctype.mimetype,
+        html.as_deref().map(|s| s.len()).unwrap_or(0),
+        text.as_deref().map(|s| s.len()).unwrap_or(0),
     );
 
-    if content_type.contains("text/html") {
-        let html = decode_body(body, &transfer_encoding);
-        eprintln!("[parse_body_from_raw] branch=text/html decoded_len={}", html.len());
-        Ok(MessageBody { html: Some(html), text: None })
-    } else if content_type.contains("multipart/") {
-        let result = collect_multipart_parts(headers, body);
-        eprintln!(
-            "[parse_body_from_raw] branch=multipart html={} text={} cid_parts={}",
-            result.html.as_deref().map(|s| s.len()).unwrap_or(0),
-            result.text.as_deref().map(|s| s.len()).unwrap_or(0),
-            result.cid_parts.len(),
-        );
-        // cid: refs are left intact — the caller retrieves the image map separately
-        Ok(MessageBody { html: result.html, text: result.text })
-    } else {
-        // text/plain or anything else
-        let text = decode_body(body, &transfer_encoding);
-        eprintln!("[parse_body_from_raw] branch=else decoded_len={}", text.len());
-        Ok(MessageBody { html: None, text: Some(text) })
-    }
+    let mut cid_map = std::collections::HashMap::new();
+    collect_cid_images_recursive(&parsed, &mut cid_map);
+
+    Ok((MessageBody { html, text }, cid_map))
 }
 
-/// Split a raw RFC 2822 / MIME message into its headers block and body.
-/// Returns (headers, body) — both as `&str` slices of the input.
-fn split_headers_body(raw: &str) -> (&str, &str) {
-    if let Some(pos) = raw.find("\r\n\r\n") {
-        (&raw[..pos], &raw[pos + 4..])
-    } else if let Some(pos) = raw.find("\n\n") {
-        (&raw[..pos], &raw[pos + 2..])
-    } else {
-        ("", raw)
-    }
-}
+// ── mailparse-based MIME body extractor ───────────────────────────────────────
 
-/// Return the *lowercased* value of the first header named `name`.
+/// Recursively walk a parsed MIME tree and return the best (html, text) body.
 ///
-/// Handles MIME header folding: a line that starts with whitespace is a
-/// continuation of the previous header and is joined with a space.
-fn header_value(headers: &str, name: &str) -> String {
-    header_value_inner(headers, name, true)
+/// Strategy:
+/// - multipart/* → recurse into subparts, keep the first html and first text found
+/// - message/rfc822 → recurse into the embedded message (forwarded emails)
+/// - text/html   → use as html
+/// - text/plain  → use as text (fallback only — html is always preferred)
+/// - anything else (images, attachments) → skip
+fn extract_body_parts(mail: &mailparse::ParsedMail) -> (Option<String>, Option<String>) {
+    let ct = mail.ctype.mimetype.to_ascii_lowercase();
+
+    if ct.starts_with("multipart/") {
+        let mut html: Option<String> = None;
+        let mut text: Option<String> = None;
+
+        for part in &mail.subparts {
+            let (sub_html, sub_text) = extract_body_parts(part);
+            if html.is_none() { html = sub_html; }
+            if text.is_none() { text = sub_text; }
+            if html.is_some() && text.is_some() { break; }
+        }
+
+        (html, text)
+
+    } else if ct == "message/rfc822" || ct == "message/global" {
+        // Embedded forwarded message — recurse into first subpart
+        mail.subparts.first().map(extract_body_parts).unwrap_or_default()
+
+    } else if ct == "text/html" {
+        let body = mail.get_body().unwrap_or_default();
+        (Some(body), None)
+
+    } else if ct == "text/plain" {
+        let body = mail.get_body().unwrap_or_default();
+        (None, Some(body))
+
+    } else {
+        (None, None)
+    }
 }
 
-/// Same as `header_value` but preserves the original case of the value.
-/// Use this when the value is case-sensitive (e.g. MIME boundary strings).
-fn header_value_raw(headers: &str, name: &str) -> String {
-    header_value_inner(headers, name, false)
+/// Recursively collect all inline images (those with a Content-ID header)
+/// and build a content-id → data-URI map for the `src` substitution step.
+fn collect_cid_images_recursive(
+    part: &mailparse::ParsedMail,
+    map: &mut std::collections::HashMap<String, String>,
+) {
+    let ct = part.ctype.mimetype.to_ascii_lowercase();
+
+    if ct.starts_with("multipart/") || ct.starts_with("message/") {
+        for sub in &part.subparts {
+            collect_cid_images_recursive(sub, map);
+        }
+        return;
+    }
+
+    if !ct.starts_with("image/") {
+        return;
+    }
+
+    let cid_raw = part.headers.get_first_value("Content-ID").unwrap_or_default();
+    if cid_raw.trim().is_empty() {
+        return;
+    }
+
+    let cid_key = cid_raw.trim()
+        .trim_matches('<')
+        .trim_matches('>')
+        .to_ascii_lowercase();
+
+    if let Ok(bytes) = part.get_body_raw() {
+        use base64::Engine;
+        let b64      = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mime_type = ct.split(';').next().unwrap_or("image/jpeg").trim();
+        let data_uri = format!("data:{};base64,{}", mime_type, b64);
+        eprintln!("[collect_cid_images_recursive] cid={:?} mime={} b64_len={}", cid_key, mime_type, b64.len());
+        map.insert(cid_key, data_uri);
+    }
 }
 
-fn header_value_inner(headers: &str, name: &str, lowercase_value: bool) -> String {
-    let lower_name = name.to_lowercase();
-    let mut current_value = String::new();
-    let mut in_target = false;
+// ── Preview extractor ─────────────────────────────────────────────────────────
 
-    for line in headers.lines() {
-        // Continuation line (folded header)
-        if line.starts_with(' ') || line.starts_with('\t') {
-            if in_target {
-                current_value.push(' ');
-                current_value.push_str(line.trim());
+/// Build a short plain-text preview from raw `BODY[TEXT]` bytes.
+///
+/// For simple (non-multipart) messages, `BODY[TEXT]` is the HTML or plain-text
+/// body — easy.  For multipart messages it's the raw MIME body starting with a
+/// boundary marker (`--...`), which is not user-readable.  In that case we skip
+/// past boundary and header lines to reach the first content line.
+fn extract_preview_from_text_section(raw: &[u8]) -> String {
+    const MAX: usize = 160;
+
+    let text = String::from_utf8_lossy(raw);
+    let trimmed = text.trim_start_matches(['\r', '\n'].as_slice());
+
+    if !trimmed.starts_with("--") {
+        // Not a MIME body — strip HTML tags and normalise whitespace.
+        return strip_html_for_preview(trimmed, MAX);
+    }
+
+    // Multipart MIME body: skip past boundary lines and per-part headers until
+    // we hit the first blank line that signals the start of an actual part body.
+    let mut past_headers = false;
+    let mut result = String::new();
+
+    'outer: for line in trimmed.lines() {
+        let l = line.trim();
+
+        if l.starts_with("--") {
+            // A new boundary (or closing boundary) — reset header-skip mode.
+            // If we already collected content, stop here.
+            if !result.is_empty() { break; }
+            past_headers = false;
+            continue;
+        }
+
+        if !past_headers {
+            if l.is_empty() {
+                past_headers = true;
             }
             continue;
         }
 
-        // New header line
-        if let Some(colon) = line.find(':') {
-            let this_name = line[..colon].trim().to_lowercase();
-            in_target = this_name == lower_name;
-            if in_target {
-                let raw = line[colon + 1..].trim();
-                current_value = if lowercase_value {
-                    raw.to_lowercase()
-                } else {
-                    raw.to_string()
-                };
-            }
+        // We are inside a part body.
+        // Skip HTML tags; treat everything else as potential preview text.
+        let plain = strip_html_for_preview(l, MAX);
+        if plain.is_empty() { continue; }
+
+        if !result.is_empty() { result.push(' '); }
+        result.push_str(&plain);
+
+        if result.len() >= MAX { break 'outer; }
+    }
+
+    result.chars().take(MAX).collect()
+}
+
+/// Very fast, heuristic HTML-tag stripper for preview generation.
+/// Does not need to be perfect — just readable.
+fn strip_html_for_preview(html: &str, max: usize) -> String {
+    let mut out = String::with_capacity(html.len().min(max * 2));
+    let mut in_tag = false;
+
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => { in_tag = false; out.push(' '); }
+            _ if !in_tag => out.push(c),
+            _ => {}
         }
+        if out.len() > max * 2 { break; } // rough cap before whitespace collapse
     }
 
-    current_value
+    // Collapse whitespace and trim
+    let collapsed: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(max).collect()
 }
 
-/// Decode a body string according to its Content-Transfer-Encoding.
-fn decode_body(body: &str, transfer_encoding: &str) -> String {
-    if transfer_encoding.contains("base64") {
-        decode_base64(body)
-    } else if transfer_encoding.contains("quoted-printable") {
-        decode_quoted_printable(body)
-    } else {
-        body.to_string()
-    }
-}
-
-// ── Multipart extractor ───────────────────────────────────────────────────────
-
-/// An inline image that was found in a multipart body.
-struct CidPart {
-    /// Content-ID with angle brackets stripped and lowercased for lookup.
-    content_id_lower: String,
-    /// Complete data URI ready to drop into an `src` attribute.
-    data_uri: String,
-}
-
-/// Accumulated result from walking a multipart tree.
-#[derive(Default)]
-struct ExtractResult {
-    html: Option<String>,
-    text: Option<String>,
-    cid_parts: Vec<CidPart>,
-}
-
-/// Recursively walk a multipart body, collecting the best HTML part, the best
-/// plain-text part, and any inline images that carry a Content-ID header.
-fn collect_multipart_parts(headers: &str, body: &str) -> ExtractResult {
-    let mut result = ExtractResult::default();
-
-    let boundary = match find_boundary(headers) {
-        Some(b) => b,
-        None => {
-            eprintln!("[collect_multipart_parts] no boundary found, body_len={}", body.len());
-            result.text = Some(body.to_string());
-            return result;
-        }
-    };
-
-    let delimiter = format!("--{}", boundary);
-    eprintln!(
-        "[collect_multipart_parts] boundary={:?} body_len={}",
-        boundary, body.len()
-    );
-
-    let mut part_idx = 0usize;
-
-    for raw_part in body.split(delimiter.as_str()) {
-        // Strip leading '--' (end-of-multipart marker) and surrounding whitespace
-        let part = raw_part.trim_start_matches('-').trim();
-        if part.is_empty() { continue; }
-
-        let (part_headers, part_body) = split_headers_body(part);
-        if part_headers.is_empty() { continue; }
-
-        let ct  = header_value(part_headers, "content-type");
-        let cte = header_value(part_headers, "content-transfer-encoding");
-        eprintln!(
-            "[collect_multipart_parts] part[{}] ct={:?} cte={:?} body_len={}",
-            part_idx,
-            &ct[..ct.len().min(60)],
-            cte,
-            part_body.len()
-        );
-        part_idx += 1;
-
-        if ct.contains("multipart/") {
-            // Nested multipart: recurse and merge
-            let nested = collect_multipart_parts(part_headers, part_body);
-            if result.html.is_none() { result.html = nested.html; }
-            if result.text.is_none() { result.text = nested.text; }
-            result.cid_parts.extend(nested.cid_parts);
-
-        } else if ct.contains("text/html") && result.html.is_none() {
-            result.html = Some(decode_body(part_body, &cte));
-
-        } else if ct.contains("text/plain") && result.text.is_none() {
-            result.text = Some(decode_body(part_body, &cte));
-
-        } else if ct.starts_with("image/") {
-            // Inline image — only useful if it carries a Content-ID we can match
-            // against cid: references in the HTML.
-            let cid_raw = header_value_raw(part_headers, "content-id");
-            if !cid_raw.trim().is_empty() {
-                let content_id_lower = cid_raw.trim()
-                    .trim_matches('<')
-                    .trim_matches('>')
-                    .to_lowercase();
-
-                // Extract the base MIME type (drop any parameters like ; name=...)
-                let mime_type = ct.split(';').next().unwrap_or("image/jpeg").trim();
-
-                let b64 = get_image_base64(part_body, &cte);
-                if !b64.is_empty() {
-                    let data_uri = format!("data:{};base64,{}", mime_type, b64);
-                    eprintln!(
-                        "[collect_multipart_parts]   cid image: id={:?} mime={} b64_len={}",
-                        content_id_lower, mime_type, b64.len()
-                    );
-                    result.cid_parts.push(CidPart { content_id_lower, data_uri });
-                }
-            }
-        }
-        // Other parts (non-image attachments, etc.) are silently ignored.
-    }
-
-    result
-}
-
-/// Extract the raw base64 payload suitable for a data URI.
-///
-/// - If the part is already base64-encoded we just strip whitespace.
-/// - If it's quoted-printable (unusual for binary data) we decode to bytes
-///   then re-encode.
-/// - Otherwise we treat the raw text bytes as the payload.
-fn get_image_base64(body: &str, transfer_encoding: &str) -> String {
-    use base64::Engine;
-    if transfer_encoding.contains("base64") {
-        // Strip line-wrapping whitespace; the characters themselves are valid b64
-        body.chars().filter(|c| !c.is_whitespace()).collect()
-    } else if transfer_encoding.contains("quoted-printable") {
-        let bytes = decode_qp_to_bytes(body);
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
-    } else {
-        // 7bit / 8bit / binary
-        base64::engine::general_purpose::STANDARD.encode(body.as_bytes())
-    }
-}
-
-/// Extract the boundary value from a Content-Type header block.
-///
-/// Boundary values are **case-sensitive** (RFC 2046 §5.1.1), so we use
-/// `header_value_raw` to avoid lowercasing them.  The `boundary=` parameter
-/// key itself is matched case-insensitively.
-fn find_boundary(headers: &str) -> Option<String> {
-    // Get the raw (original-case) Content-Type value so boundary casing is preserved.
-    let ct_raw = header_value_raw(headers, "content-type");
-
-    for param in ct_raw.split(';') {
-        let param = param.trim();
-        // Case-insensitive match for the parameter key
-        if param.to_lowercase().starts_with("boundary=") {
-            let val_part = &param["boundary=".len()..];
-            let val = val_part.trim().trim_matches('"').trim_matches('\'');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
-}
-
-// ── Transfer encoding decoders ────────────────────────────────────────────────
+// ── Transfer encoding decoders (used by decode_mime_text only) ────────────────
 
 fn decode_base64(input: &str) -> String {
     use base64::Engine;
