@@ -14,7 +14,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { removeAccount, clearMessageCache } from '$lib/utils/tauri';
+  import { removeAccount, clearMessageCache, requestGraphConsent } from '$lib/utils/tauri';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -182,6 +182,28 @@
     }
   }
 
+  // ── Graph re-consent ────────────────────────────────────────────────────────
+  let graphConsentLoading = $state(false);
+  let graphConsentDone    = $state(false);
+  let graphConsentError   = $state<string | null>(null);
+  let graphConsentTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function doGrantGraphConsent() {
+    graphConsentLoading = true;
+    graphConsentError   = null;
+    try {
+      await requestGraphConsent(accountId);
+      graphConsentDone = true;
+      if (graphConsentTimer) clearTimeout(graphConsentTimer);
+      graphConsentTimer = setTimeout(() => { graphConsentDone = false; graphConsentTimer = null; }, 4000);
+    } catch (e) {
+      graphConsentError = String(e);
+      console.error('Graph consent failed:', e);
+    } finally {
+      graphConsentLoading = false;
+    }
+  }
+
   // ── Delete account ──────────────────────────────────────────────────────────
   let confirmDelete  = $state(false);
   let deleteLoading  = $state(false);
@@ -284,6 +306,39 @@
     <!-- ── Maintenance ───────────────────────────────────────────────────────── -->
     <section class="setting-group">
       <h3 class="group-title">Maintenance</h3>
+
+      <!-- Grant Graph / Outlook sync permissions -->
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Grant Outlook sync permissions</span>
+          <span class="setting-desc">
+            Authorizes Tokushi to read and update mail flags via Microsoft Graph.
+            Required for "Mark Complete" to sync with new Outlook on Windows.
+            Opens a browser sign-in tab — no password needed if you're already signed in.
+          </span>
+          {#if graphConsentError}
+            <span class="setting-error">{graphConsentError}</span>
+          {/if}
+        </div>
+        <div class="setting-control">
+          <button
+            class="action-btn"
+            class:done={graphConsentDone}
+            onclick={doGrantGraphConsent}
+            disabled={graphConsentLoading}
+          >
+            {#if graphConsentLoading}
+              Waiting…
+            {:else if graphConsentDone}
+              ✓ Granted
+            {:else}
+              Grant access
+            {/if}
+          </button>
+        </div>
+      </div>
+
+      <!-- Clear message cache -->
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Clear message cache</span>
@@ -599,6 +654,14 @@
     background: var(--color-error);
     color: #fff;
     border-color: var(--color-error);
+  }
+
+  .setting-error {
+    display: block;
+    margin-top: 5px;
+    font-size: var(--text-xs);
+    color: var(--color-error);
+    line-height: var(--leading-snug);
   }
 
   .not-found {

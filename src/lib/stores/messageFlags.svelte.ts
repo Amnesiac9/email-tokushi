@@ -4,7 +4,7 @@
 //   tokushi-msg-flags  →  Record<"accountId/folder/uid", MessageFlags>
 //   tokushi-msg-tags   →  Record<accountId, TagStore>
 
-import { setMessageFlagged, setMessagePinned } from '$lib/utils/tauri';
+import { setMessageFlagged, setMessagePinned, setMessageCompleted } from '$lib/utils/tauri';
 
 export type FlagState = 'flagged' | 'done' | null;
 
@@ -165,7 +165,13 @@ class MessageFlagsStore {
   }
 
   /** Cycles: null → 'flagged' → 'done' → null
-   *  'flagged' and null are synced to IMAP \Flagged; 'done' is local-only. */
+   *
+   * IMAP write-back for each transition (Exchange Online only, but the app
+   * is Outlook-only so this always applies):
+   *   null     → flagged  : add \Flagged
+   *   flagged  → done     : remove \Flagged + add $FollowUpComplete (one command)
+   *   done     → null     : remove $FollowUpComplete
+   */
   cycleFlag(accountId: string, folder: string, uid: number) {
     const key   = makeKey(accountId, folder, uid);
     const flags = this.getOrEmpty(key);
@@ -174,36 +180,58 @@ class MessageFlagsStore {
       flags.flagState === 'flagged' ? 'done'    : null;
     this.set(key, { ...flags, flagState: next });
 
-    // Sync to IMAP for flagged ↔ null transitions; 'done' stays local-only
-    if (next === 'flagged' || (next === null && flags.flagState === 'flagged')) {
-      setMessageFlagged(accountId, folder, uid, next === 'flagged').catch(e =>
-        console.error('[messageFlags] IMAP flag failed:', e)
+    if (next === 'flagged') {
+      // null → flagged: set \Flagged
+      setMessageFlagged(accountId, folder, uid, true).catch(e =>
+        console.error('[messageFlags] IMAP \Flagged failed:', e)
       );
+    } else if (next === 'done') {
+      // flagged → done: remove \Flagged + add $FollowUpComplete atomically
+      setMessageCompleted(accountId, folder, uid, true).catch(e =>
+        console.error('[messageFlags] IMAP $FollowUpComplete failed:', e)
+      );
+    } else {
+      // done → null OR flagged → null (shouldn't happen directly but handle it)
+      if (flags.flagState === 'done') {
+        setMessageCompleted(accountId, folder, uid, false).catch(e =>
+          console.error('[messageFlags] IMAP $FollowUpComplete remove failed:', e)
+        );
+      } else {
+        setMessageFlagged(accountId, folder, uid, false).catch(e =>
+          console.error('[messageFlags] IMAP \Flagged remove failed:', e)
+        );
+      }
     }
   }
 
   /**
    * Called by the messages store after an IMAP refresh.
-   * IMAP is authoritative for \Flagged and $Pinned:
-   *  - \Flagged → updates flagState only when local state is 'flagged' or null
-   *    (never clears a local 'done' state — done is always local-only)
+   * IMAP is authoritative for all three server-side states:
+   *
+   *  - $FollowUpComplete → always maps to 'done'; takes precedence over \Flagged
+   *  - \Flagged (without $FollowUpComplete) → maps to 'flagged'
+   *  - neither → maps to null
    *  - $Pinned → always wins; replaces local pin state
+   *
+   * This means 'done' is no longer local-only — Exchange Online can clear it
+   * (e.g. if the user unflagged in Outlook on another device).
    */
   syncFromImap(
     accountId: string, folder: string, uid: number,
-    isFlagged: boolean, isPinnedImap: boolean,
+    isFlagged: boolean, isPinnedImap: boolean, isCompleted: boolean,
   ) {
     const key   = makeKey(accountId, folder, uid);
     const flags = this.getOrEmpty(key);
     let changed = false;
     let next    = { ...flags };
 
-    // Reconcile flag state (never touch 'done')
-    if (isFlagged && flags.flagState === null) {
-      next = { ...next, flagState: 'flagged' };
-      changed = true;
-    } else if (!isFlagged && flags.flagState === 'flagged') {
-      next = { ...next, flagState: null };
+    // Determine the authoritative flag state from IMAP
+    const serverState: FlagState =
+      isCompleted ? 'done'    :
+      isFlagged   ? 'flagged' : null;
+
+    if (serverState !== flags.flagState) {
+      next = { ...next, flagState: serverState };
       changed = true;
     }
 

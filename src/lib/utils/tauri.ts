@@ -25,6 +25,10 @@ export interface MessageMeta {
   is_flagged: boolean;
   /** IMAP `$Pinned` keyword — mirrors Outlook pinned messages (Exchange Online). */
   is_pinned: boolean;
+  /** IMAP `$FollowUpComplete` keyword — mirrors Outlook "Mark as Complete" (Exchange Online). */
+  is_completed: boolean;
+  /** RFC 2822 Message-ID header value — used for Microsoft Graph API lookups. */
+  internet_message_id: string | null;
 }
 
 export interface MessageBody {
@@ -32,9 +36,13 @@ export interface MessageBody {
   text: string | null;
 }
 
-export const startOAuth       = ()                                                                     => invoke<Account>('start_oauth');
-export const listAccounts     = ()                                                                     => invoke<Account[]>('list_accounts');
-export const removeAccount    = (accountId: string)                                                    => invoke<void>('remove_account', { accountId });
+export const startOAuth            = ()                   => invoke<Account>('start_oauth');
+export const listAccounts          = ()                   => invoke<Account[]>('list_accounts');
+export const removeAccount         = (accountId: string)  => invoke<void>('remove_account', { accountId });
+/** Re-run OAuth consent for an existing account to grant Microsoft Graph scopes.
+ *  Opens a browser tab; resolves when the user completes consent and the new
+ *  tokens are stored.  Rejects on timeout or user cancel. */
+export const requestGraphConsent   = (accountId: string)  => invoke<void>('request_graph_consent', { accountId });
 export const getFolders       = (accountId: string)                                                    => invoke<Folder[]>('get_folders', { accountId });
 export const getMessages      = (accountId: string, folder: string, offset: number, limit: number)    => invoke<MessageMeta[]>('get_messages', { accountId, folder, offset, limit });
 /** Returns the locally-cached message list without connecting to IMAP. */
@@ -132,6 +140,15 @@ export const setMessageFlagged = (
 export const setMessagePinned = (
   accountId: string, folder: string, uid: number, pinned: boolean,
 ) => invoke<void>('set_message_pinned', { accountId, folder, uid, pinned });
+
+/**
+ * Mark or unmark a message as follow-up complete via Exchange Online's
+ * `$FollowUpComplete` IMAP keyword (Outlook "Mark as Complete").
+ * When completing, the backend also removes `\Flagged` in one atomic call.
+ */
+export const setMessageCompleted = (
+  accountId: string, folder: string, uid: number, completed: boolean,
+) => invoke<void>('set_message_completed', { accountId, folder, uid, completed });
 
 // ── Cache management ──────────────────────────────────────────────────────────
 

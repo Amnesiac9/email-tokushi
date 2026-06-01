@@ -28,6 +28,11 @@ pub struct MessageMeta {
     pub is_flagged: bool,
     /// IMAP `$Pinned` keyword — mirrors Outlook pinned messages (Exchange Online).
     pub is_pinned: bool,
+    /// IMAP `$FollowUpComplete` keyword — mirrors Outlook "Mark as Complete" (Exchange Online).
+    pub is_completed: bool,
+    /// RFC 2822 Message-ID header value (e.g. `<ABC@outlook.com>`).
+    /// Used to look up the message via Microsoft Graph API.
+    pub internet_message_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

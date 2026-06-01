@@ -153,10 +153,27 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
         }
     });
 
+    // Exchange Online marks a completed follow-up with `$FollowUpComplete`.
+    // When set, Outlook shows a grey checkmark instead of an orange flag.
+    let is_completed = fetch.flags().any(|f| {
+        if let async_imap::types::Flag::Custom(name) = f {
+            name.eq_ignore_ascii_case("$FollowUpComplete")
+        } else {
+            false
+        }
+    });
+
     let preview = fetch
         .text()
         .map(|b| extract_preview_from_text_section(b))
         .unwrap_or_default();
+
+    // RFC 2822 Message-ID (e.g. "<ABC123@outlook.com>") — used for Graph API lookups.
+    let internet_message_id = envelope
+        .message_id
+        .as_ref()
+        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let uid = fetch.uid.unwrap_or(fetch.message);
 
@@ -171,6 +188,8 @@ fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
         preview,
         is_flagged,
         is_pinned,
+        is_completed,
+        internet_message_id,
     })
 }
 

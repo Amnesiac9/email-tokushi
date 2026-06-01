@@ -88,8 +88,9 @@ pub async fn cache_messages(
         sqlx::query(
             "INSERT INTO messages
                 (account_id, folder_name, uid, subject, from_address, from_name,
-                 date_received, is_read, has_attachments, preview, is_flagged, is_pinned)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 date_received, is_read, has_attachments, preview,
+                 is_flagged, is_pinned, is_completed, internet_message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id, folder_name, uid) DO UPDATE SET
                 subject=excluded.subject,
                 from_address=excluded.from_address,
@@ -98,7 +99,9 @@ pub async fn cache_messages(
                 is_read=excluded.is_read,
                 preview=excluded.preview,
                 is_flagged=excluded.is_flagged,
-                is_pinned=excluded.is_pinned",
+                is_pinned=excluded.is_pinned,
+                is_completed=excluded.is_completed,
+                internet_message_id=COALESCE(excluded.internet_message_id, internet_message_id)",
         )
         .bind(account_id)
         .bind(folder_name)
@@ -112,6 +115,8 @@ pub async fn cache_messages(
         .bind(&msg.preview)
         .bind(msg.is_flagged)
         .bind(msg.is_pinned)
+        .bind(msg.is_completed)
+        .bind(&msg.internet_message_id)
         .execute(pool)
         .await?;
     }
@@ -137,9 +142,12 @@ pub async fn get_cached_messages(
         Option<String>,
         bool,
         bool,
+        bool,
+        Option<String>,
     )> = sqlx::query_as(
         "SELECT uid, subject, from_address, from_name, date_received,
-                is_read, has_attachments, preview, is_flagged, is_pinned
+                is_read, has_attachments, preview, is_flagged, is_pinned, is_completed,
+                internet_message_id
          FROM messages
          WHERE account_id = ? AND folder_name = ?
          ORDER BY date_received DESC
@@ -155,7 +163,8 @@ pub async fn get_cached_messages(
     Ok(rows
         .into_iter()
         .map(|(uid, subject, from_address, from_name, date,
-               is_read, has_attachments, preview, is_flagged, is_pinned)| {
+               is_read, has_attachments, preview, is_flagged, is_pinned,
+               is_completed, internet_message_id)| {
             MessageMeta {
                 uid: uid as u32,
                 subject: subject.unwrap_or_default(),
@@ -167,6 +176,8 @@ pub async fn get_cached_messages(
                 preview: preview.unwrap_or_default(),
                 is_flagged,
                 is_pinned,
+                is_completed,
+                internet_message_id,
             }
         })
         .collect())
@@ -206,6 +217,57 @@ pub async fn update_message_pinned(
          WHERE account_id = ? AND folder_name = ? AND uid = ?",
     )
     .bind(is_pinned)
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Retrieve the stored RFC 2822 Message-ID for a message so it can be looked
+/// up via Microsoft Graph API without an extra IMAP round-trip.
+pub async fn get_internet_message_id(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+) -> Result<Option<String>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT internet_message_id FROM messages
+         WHERE account_id = ? AND folder_name = ? AND uid = ?",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|(v,)| v))
+}
+
+/// Mark a message as completed (Exchange Online `$FollowUpComplete`).
+///
+/// When completing we also clear `is_flagged` in the cache because Exchange
+/// removes `\Flagged` when "Mark as Complete" is applied — the two states are
+/// mutually exclusive in Outlook's UI.
+pub async fn update_message_completed(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    is_completed: bool,
+) -> Result<()> {
+    if is_completed {
+        sqlx::query(
+            "UPDATE messages SET is_completed = 1, is_flagged = 0
+             WHERE account_id = ? AND folder_name = ? AND uid = ?",
+        )
+    } else {
+        sqlx::query(
+            "UPDATE messages SET is_completed = 0
+             WHERE account_id = ? AND folder_name = ? AND uid = ?",
+        )
+    }
     .bind(account_id)
     .bind(folder_name)
     .bind(uid as i64)

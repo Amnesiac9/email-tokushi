@@ -45,7 +45,7 @@ class MessageStore {
       // made in other clients are reflected here after a refresh.
       for (const msg of fresh) {
         messageFlagsStore.syncFromImap(
-          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned,
+          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned, msg.is_completed,
         );
       }
 

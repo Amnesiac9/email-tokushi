@@ -1,6 +1,7 @@
 mod auth;
 mod commands;
 mod db;
+mod graph;
 mod imap;
 mod smtp;
 mod state;
@@ -49,6 +50,7 @@ pub fn run() {
                 db,
                 imap_sessions: Arc::new(Mutex::new(HashMap::new())),
                 pending_oauth: Arc::new(Mutex::new(None)),
+                pending_graph: Arc::new(Mutex::new(None)),
             });
 
             // Register custom URI scheme in dev mode (production uses OS registration)
@@ -69,6 +71,7 @@ pub fn run() {
             auth_commands::start_oauth,
             auth_commands::list_accounts,
             auth_commands::remove_account,
+            auth_commands::request_graph_consent,
             imap_commands::get_folders,
             imap_commands::get_messages,
             imap_commands::get_messages_cached,
@@ -81,6 +84,7 @@ pub fn run() {
             draft_commands::load_drafts,
             flag_commands::set_message_flagged,
             flag_commands::set_message_pinned,
+            flag_commands::set_message_completed,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");
@@ -114,26 +118,55 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
     }
 
     let app_state = app.state::<AppState>();
-    let pending_arc = app_state.pending_oauth.clone();
+    let pending_oauth_arc = app_state.pending_oauth.clone();
+    let pending_graph_arc = app_state.pending_graph.clone();
 
     tauri::async_runtime::spawn(async move {
-        let mut guard = pending_arc.lock().await;
-        let Some(pending) = guard.take() else { return };
+        // Route by state prefix: "graph:..." → Graph consent flow; otherwise → new account OAuth.
+        let is_graph = state_param.as_deref()
+            .map(|s| s.starts_with("graph:"))
+            .unwrap_or(false);
 
-        let result = if let Some(err) = error {
-            Err(anyhow::anyhow!(
-                "{}: {}",
-                err,
-                error_description.unwrap_or_default()
-            ))
-        } else if state_param.as_deref() != Some(&pending.expected_state) {
-            Err(anyhow::anyhow!("OAuth state mismatch — possible CSRF"))
-        } else if let Some(c) = code {
-            Ok(c)
+        if is_graph {
+            let mut guard = pending_graph_arc.lock().await;
+            let Some(pending) = guard.take() else {
+                eprintln!("[deep-link] Graph consent callback but no pending_graph waiter");
+                return;
+            };
+
+            let result = if let Some(err) = error {
+                Err(anyhow::anyhow!("{}: {}", err, error_description.unwrap_or_default()))
+            } else if state_param.as_deref() != Some(&pending.expected_state) {
+                Err(anyhow::anyhow!("OAuth state mismatch — possible CSRF"))
+            } else if let Some(c) = code {
+                Ok(c)
+            } else {
+                Err(anyhow::anyhow!("No code in callback"))
+            };
+
+            let _ = pending.tx.send(result);
         } else {
-            Err(anyhow::anyhow!("No code in callback"))
-        };
+            let mut guard = pending_oauth_arc.lock().await;
+            let Some(pending) = guard.take() else {
+                eprintln!("[deep-link] OAuth callback but no pending_oauth waiter");
+                return;
+            };
 
-        let _ = pending.tx.send(result);
+            let result = if let Some(err) = error {
+                Err(anyhow::anyhow!(
+                    "{}: {}",
+                    err,
+                    error_description.unwrap_or_default()
+                ))
+            } else if state_param.as_deref() != Some(&pending.expected_state) {
+                Err(anyhow::anyhow!("OAuth state mismatch — possible CSRF"))
+            } else if let Some(c) = code {
+                Ok(c)
+            } else {
+                Err(anyhow::anyhow!("No code in callback"))
+            };
+
+            let _ = pending.tx.send(result);
+        }
     });
 }
