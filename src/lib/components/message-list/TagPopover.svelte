@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+  import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
 
   let {
     accountId,
@@ -15,40 +15,45 @@
     onclose:    () => void;
   } = $props();
 
-  let query   = $state('');
-  let inputEl = $state<HTMLInputElement | null>(null);
+  let query         = $state('');
+  let selectedColor = $state(TAG_COLOR_PRESETS[0]);
+  let inputEl       = $state<HTMLInputElement | null>(null);
 
-  // Position the popover below the anchor button
-  const rect = anchorEl.getBoundingClientRect();
-  const top  = rect.bottom + 4;
-  // Align right edge of popover with right edge of anchor
+  // Position the popover below the anchor button (fixed so it escapes scroll clip)
+  const rect  = anchorEl.getBoundingClientRect();
+  const top   = rect.bottom + 4;
   const right = window.innerWidth - rect.right;
 
   const appliedTags = $derived(messageFlagsStore.getFlags(accountId, folderName, uid).tags);
+  const tagDefs     = $derived(messageFlagsStore.getTagDefs(accountId));
   const recentTags  = $derived(messageFlagsStore.getRecentTags(accountId));
-  const allTags     = $derived(messageFlagsStore.getAllTags(accountId));
 
-  // Filtered list: union of recent + all, searched by query
-  const filteredTags = $derived.by(() => {
-    const pool = [...new Set([...recentTags, ...allTags])];
-    if (!query.trim()) return pool;
-    return pool.filter(t => t.toLowerCase().includes(query.toLowerCase().trim()));
+  // Filtered list: recents first, then rest, all searched by query
+  const filteredDefs = $derived.by(() => {
+    const recentSet = new Set(recentTags);
+    const sorted = [
+      ...tagDefs.filter(d => recentSet.has(d.name)),
+      ...tagDefs.filter(d => !recentSet.has(d.name)),
+    ];
+    const q = query.toLowerCase().trim();
+    return q ? sorted.filter(d => d.name.toLowerCase().includes(q)) : sorted;
   });
 
   const showCreate = $derived(
     query.trim().length > 0 &&
-    !allTags.some(t => t.toLowerCase() === query.trim().toLowerCase())
+    !tagDefs.some(d => d.name.toLowerCase() === query.trim().toLowerCase())
   );
 
-  function toggleTag(tag: string) {
-    messageFlagsStore.toggleTag(accountId, folderName, uid, tag);
+  function toggleTag(name: string) {
+    messageFlagsStore.toggleTag(accountId, folderName, uid, name);
   }
 
   function createTag() {
     const name = query.trim();
     if (!name) return;
-    messageFlagsStore.createAndAddTag(accountId, folderName, uid, name);
-    query = '';
+    messageFlagsStore.createAndAddTag(accountId, folderName, uid, name, selectedColor);
+    query         = '';
+    selectedColor = TAG_COLOR_PRESETS[0];
     inputEl?.focus();
   }
 
@@ -56,8 +61,8 @@
     if (e.key === 'Escape') { onclose(); return; }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (filteredTags.length > 0) {
-        toggleTag(filteredTags[0]);
+      if (filteredDefs.length > 0 && !showCreate) {
+        toggleTag(filteredDefs[0].name);
         query = '';
       } else if (showCreate) {
         createTag();
@@ -72,7 +77,6 @@
   }
 
   $effect(() => {
-    // Autofocus input and register click-outside handler
     requestAnimationFrame(() => inputEl?.focus());
     document.addEventListener('mousedown', onClickOutside, true);
     return () => document.removeEventListener('mousedown', onClickOutside, true);
@@ -85,7 +89,7 @@
   style="top:{top}px; right:{right}px"
   onkeydown={onKeydown}
 >
-  <!-- Search / create input -->
+  <!-- Search input -->
   <div class="tag-search-row">
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--text-tertiary)">
       <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
@@ -100,18 +104,18 @@
   </div>
 
   <!-- Tag list -->
-  {#if filteredTags.length > 0}
+  {#if filteredDefs.length > 0}
     <div class="tag-list">
-      {#each filteredTags as tag (tag)}
-        {@const applied = appliedTags.includes(tag)}
+      {#each filteredDefs as def (def.name)}
+        {@const applied = appliedTags.includes(def.name)}
         <button
           class="tag-option"
           class:applied
-          onclick={() => toggleTag(tag)}
+          onclick={() => toggleTag(def.name)}
           type="button"
         >
-          <span class="tag-dot" class:visible={applied}></span>
-          <span class="tag-label">{tag}</span>
+          <span class="tag-color-dot" style="background:{def.color}; box-shadow: 0 0 0 1px {def.color}44"></span>
+          <span class="tag-label">{def.name}</span>
           {#if applied}
             <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"/>
@@ -121,14 +125,39 @@
       {/each}
     </div>
   {:else if !showCreate}
-    <p class="tag-empty">No tags yet</p>
+    <p class="tag-empty">No tags yet — type a name to create one</p>
   {/if}
 
   <!-- Create new tag -->
   {#if showCreate}
-    <div class="tag-create-row">
+    <div class="tag-create-section">
+      <!-- Color picker row -->
+      <div class="color-picker-row">
+        <span class="color-picker-label">Color</span>
+        <div class="color-swatches">
+          {#each TAG_COLOR_PRESETS as color (color)}
+            <button
+              class="color-swatch"
+              class:selected={selectedColor === color}
+              style="background: {color}"
+              onclick={(e) => { e.stopPropagation(); selectedColor = color; }}
+              type="button"
+              title={color}
+            >
+              {#if selectedColor === color}
+                <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Create button -->
       <button class="tag-create-btn" onclick={createTag} type="button">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <span class="tag-color-dot" style="background:{selectedColor}; box-shadow: 0 0 0 1px {selectedColor}44"></span>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
         </svg>
         Create <span class="tag-create-name">"{query.trim()}"</span>
@@ -141,7 +170,7 @@
   .tag-popover {
     position: fixed;
     z-index: 500;
-    width: 210px;
+    width: 220px;
     background: var(--bg-overlay);
     border: 1px solid var(--border-muted);
     border-radius: 6px;
@@ -151,6 +180,7 @@
     flex-direction: column;
   }
 
+  /* ── Search ── */
   .tag-search-row {
     display: flex;
     align-items: center;
@@ -174,6 +204,7 @@
     color: var(--text-tertiary);
   }
 
+  /* ── Tag list ── */
   .tag-list {
     overflow-y: auto;
     max-height: 180px;
@@ -205,18 +236,12 @@
     color: var(--text-primary);
   }
 
-  .tag-dot {
-    width: 6px;
-    height: 6px;
+  .tag-color-dot {
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    border: 1px solid var(--border-muted);
     flex-shrink: 0;
-    transition: background 80ms, border-color 80ms;
-  }
-
-  .tag-dot.visible {
-    background: var(--accent);
-    border-color: var(--accent-border);
+    display: inline-block;
   }
 
   .tag-label {
@@ -227,7 +252,7 @@
   }
 
   .tag-check {
-    color: var(--accent);
+    color: var(--text-tertiary);
     flex-shrink: 0;
   }
 
@@ -238,9 +263,52 @@
     margin: 0;
   }
 
-  .tag-create-row {
+  /* ── Create section ── */
+  .tag-create-section {
     border-top: 1px solid var(--border-subtle);
-    padding: 3px 0;
+    padding: 6px 0 3px;
+  }
+
+  .color-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 10px 6px;
+  }
+
+  .color-picker-label {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+
+  .color-swatches {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .color-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 80ms, box-shadow 80ms;
+    flex-shrink: 0;
+  }
+
+  .color-swatch:hover {
+    transform: scale(1.2);
+  }
+
+  .color-swatch.selected {
+    box-shadow: 0 0 0 2px var(--bg-overlay), 0 0 0 3px currentColor;
+    outline: none;
   }
 
   .tag-create-btn {
@@ -265,7 +333,7 @@
   }
 
   .tag-create-btn svg {
-    color: var(--accent);
+    color: var(--text-tertiary);
     flex-shrink: 0;
   }
 

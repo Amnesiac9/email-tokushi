@@ -20,14 +20,43 @@
   } = $props();
 
   // ── Derived per-message flag state ────────────────────────────────────────
-  const flags        = $derived(messageFlagsStore.getFlags(accountId, folderName, message.uid));
-  const isPinned     = $derived(flags.isPinned);
-  const flagState    = $derived(flags.flagState);
-  const hasTags      = $derived(flags.tags.length > 0);
+  const flags     = $derived(messageFlagsStore.getFlags(accountId, folderName, message.uid));
+  const isPinned  = $derived(flags.isPinned);
+  const flagState = $derived(flags.flagState);
+  const hasTags   = $derived(flags.tags.length > 0);
 
-  // ── Tag popover state ─────────────────────────────────────────────────────
+  // Tag defs for the applied tags (for tooltip + icon colour)
+  const appliedTagDefs = $derived(
+    flags.tags.map(name => ({
+      name,
+      color: messageFlagsStore.getTagColor(accountId, name),
+    }))
+  );
+
+  // Latest tag = last in the array (most recently added)
+  const latestTagDef  = $derived(appliedTagDefs.at(-1));
+  const multipleTagDefs = $derived(appliedTagDefs.length > 1 ? appliedTagDefs : []);
+
+  // ── Tag popover / tooltip state ───────────────────────────────────────────
   let showTagPopover  = $state(false);
+  let showTagTooltip  = $state(false);
   let tagBtnEl        = $state<HTMLButtonElement | null>(null);
+
+  // Fixed position for the tag tooltip (so it escapes the scroll container)
+  let tooltipPos = $state<{ top: number; right: number } | null>(null);
+
+  function onTagBtnEnter() {
+    if (showTagPopover || !hasTags) return;
+    const rect = tagBtnEl?.getBoundingClientRect();
+    if (!rect) return;
+    tooltipPos = { top: rect.top - 4, right: window.innerWidth - rect.right };
+    showTagTooltip = true;
+  }
+
+  function onTagBtnLeave() {
+    showTagTooltip = false;
+    tooltipPos     = null;
+  }
 
   function formatDate(iso: string): string {
     const d = new Date(iso);
@@ -52,6 +81,7 @@
 
   function onTagBtn(e: MouseEvent) {
     e.stopPropagation();
+    showTagTooltip = false;
     showTagPopover = !showTagPopover;
   }
 </script>
@@ -69,7 +99,6 @@
   <!-- Unread dot / pin icon -->
   <span class="msg-unread-dot" class:pin-indicator={isPinned}>
     {#if isPinned}
-      <!-- Pin icon -->
       <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" stroke="none">
         <path d="M16 2a1 1 0 0 1 .707.293l5 5A1 1 0 0 1 21 9h-1v5l2 3H2l2-3V9H3a1 1 0 0 1-.707-1.707l5-5A1 1 0 0 1 8 2h8zm-1 1H9L4.414 7.586 5 8h1v6.5L4.5 17h15L18 14.5V8h1l.586-.414L16 3z"/>
       </svg>
@@ -80,6 +109,7 @@
 
   <!-- Time group: actions + draft badge + time -->
   <div class="msg-time-group">
+
     <!-- Pin button -->
     <button
       class="msg-action-btn"
@@ -94,19 +124,38 @@
       </svg>
     </button>
 
-    <!-- Tag button -->
+    <!-- Tag button — hover shows tag panel, click opens popover -->
     <button
       bind:this={tagBtnEl}
       class="msg-action-btn"
       class:has-tags={hasTags}
-      title="Add tag"
+      class:multi-tags={multipleTagDefs.length > 0}
+      title={hasTags ? undefined : 'Add tag'}
       onclick={onTagBtn}
+      onmouseenter={onTagBtnEnter}
+      onmouseleave={onTagBtnLeave}
       type="button"
     >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg
+        width={multipleTagDefs.length > 0 ? 10 : 12}
+        height={multipleTagDefs.length > 0 ? 10 : 12}
+        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round"
+        style={latestTagDef ? `color:${latestTagDef.color}` : undefined}
+      >
         <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l7.29-7.29a1 1 0 0 0 0-1.41Z"/>
         <path d="M7 7h.01"/>
       </svg>
+      {#if multipleTagDefs.length > 0}
+        <span class="tag-dots-row">
+          {#each appliedTagDefs.slice(0, 4) as def (def.name)}
+            <span class="tag-dot-tiny" style="background:{def.color}"></span>
+          {/each}
+          {#if appliedTagDefs.length > 4}
+            <span class="tag-dot-overflow">+</span>
+          {/if}
+        </span>
+      {/if}
     </button>
 
     <!-- Flag button -->
@@ -119,12 +168,10 @@
       type="button"
     >
       {#if flagState === 'done'}
-        <!-- Checkmark for "done" -->
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="20 6 9 17 4 12"/>
         </svg>
       {:else}
-        <!-- Bookmark/flag icon -->
         <svg width="12" height="12" viewBox="0 0 24 24" fill={flagState === 'flagged' ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
         </svg>
@@ -147,7 +194,7 @@
   <span class="msg-preview">{message.preview}</span>
 </div>
 
-<!-- Tag popover rendered outside the grid flow via fixed positioning -->
+<!-- Tag popover (opens on click) -->
 {#if showTagPopover && tagBtnEl}
   <TagPopover
     {accountId}
@@ -156,6 +203,21 @@
     anchorEl={tagBtnEl}
     onclose={() => (showTagPopover = false)}
   />
+{/if}
+
+<!-- Tag hover tooltip (shows applied tags on hover; pointer-events:none) -->
+{#if showTagTooltip && hasTags && tooltipPos}
+  <div
+    class="tag-hover-panel"
+    style="top:{tooltipPos.top}px; right:{tooltipPos.right}px"
+  >
+    {#each appliedTagDefs as def (def.name)}
+      <span class="tag-hover-pill">
+        <span class="tag-hover-dot" style="background:{def.color}"></span>
+        {def.name}
+      </span>
+    {/each}
+  </div>
 {/if}
 
 <style>
@@ -204,7 +266,6 @@
     transition: color 80ms;
   }
 
-  /* Show on row hover */
   .msg-item:hover .msg-action-btn {
     opacity: 1;
   }
@@ -215,38 +276,50 @@
   }
 
   /* Active / state-based always-visible */
-  .msg-action-btn.pin-active {
-    opacity: 1;
-  }
-  .msg-action-btn.pin-active svg {
-    color: var(--accent);
-  }
-  .msg-action-btn.pin-active:hover svg {
-    color: var(--accent-hover);
+  .msg-action-btn.pin-active            { opacity: 1; }
+  .msg-action-btn.pin-active svg        { color: var(--accent); }
+  .msg-action-btn.pin-active:hover svg  { color: var(--accent-hover); }
+
+  .msg-action-btn.flag-flagged          { opacity: 1; }
+  .msg-action-btn.flag-flagged svg      { color: var(--color-warning); }
+
+  .msg-action-btn.flag-done             { opacity: 1; }
+  .msg-action-btn.flag-done svg         { color: var(--color-success); }
+
+  .msg-action-btn.has-tags              { opacity: 1; }
+  /* icon color comes from inline style when tagged; only set fallback here */
+  .msg-action-btn.has-tags svg          { /* color set inline via latestTagDef.color */ }
+
+  /* Multi-tag layout: column to stack icon above dots */
+  .msg-action-btn.multi-tags {
+    flex-direction: column;
+    gap: 2px;
+    height: auto;
+    min-height: 18px;
+    padding-block: 2px;
   }
 
-  .msg-action-btn.flag-flagged {
-    opacity: 1;
-  }
-  .msg-action-btn.flag-flagged svg {
-    color: var(--color-warning);
-  }
-
-  .msg-action-btn.flag-done {
-    opacity: 1;
-  }
-  .msg-action-btn.flag-done svg {
-    color: var(--color-success);
+  .tag-dots-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
   }
 
-  .msg-action-btn.has-tags {
-    opacity: 1;
-  }
-  .msg-action-btn.has-tags svg {
-    color: var(--accent);
+  .tag-dot-tiny {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-block;
   }
 
-  /* ── Draft badge (unchanged) ── */
+  .tag-dot-overflow {
+    font-size: 7px;
+    line-height: 1;
+    color: var(--text-tertiary);
+  }
+
+  /* ── Time group ── */
   .msg-time-group {
     grid-column: 3;
     grid-row: 1;
@@ -256,6 +329,7 @@
     white-space: nowrap;
   }
 
+  /* ── Draft badge ── */
   .msg-draft-badge {
     display: inline-flex;
     align-items: center;
@@ -269,5 +343,39 @@
     line-height: 1.3;
     font-weight: var(--weight-medium);
     margin-left: 2px;
+  }
+
+  /* ── Tag hover tooltip ── */
+  .tag-hover-panel {
+    position: fixed;
+    z-index: 400;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-muted);
+    border-radius: 5px;
+    padding: 5px 8px;
+    box-shadow: var(--shadow-md);
+    pointer-events: none;
+    /* Slide upward from the fixed position */
+    transform: translateY(-100%);
+  }
+
+  .tag-hover-pill {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .tag-hover-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-block;
   }
 </style>

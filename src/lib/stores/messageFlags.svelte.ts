@@ -12,13 +12,30 @@ export interface MessageFlags {
   tags:      string[];
 }
 
-interface TagStore {
-  all:    string[];   // every tag ever created for this account
-  recent: string[];   // most recently used (capped at 8)
+export interface TagDef {
+  name:  string;
+  color: string;
 }
 
-const FLAGS_KEY = 'tokushi-msg-flags';
-const TAGS_KEY  = 'tokushi-msg-tags';
+/** 8 muted colours that read well on the dark theme. */
+export const TAG_COLOR_PRESETS: string[] = [
+  '#c8a882', // warm beige (accent)
+  '#7ba7cc', // cornflower blue
+  '#6aa876', // sage green
+  '#c99a4b', // amber
+  '#d4614e', // coral red
+  '#9b7eb8', // muted lavender
+  '#7ab8b0', // soft teal
+  '#b87a9a', // dusty rose
+];
+
+interface TagStore {
+  defs:   TagDef[];   // every tag ever created for this account (with color)
+  recent: string[];   // most recently used names (capped at 8)
+}
+
+const FLAGS_KEY  = 'tokushi-msg-flags';
+const TAGS_KEY   = 'tokushi-msg-tags';
 const RECENT_CAP = 8;
 
 function makeKey(accountId: string, folder: string, uid: number): string {
@@ -29,10 +46,23 @@ function emptyFlags(): MessageFlags {
   return { isPinned: false, flagState: null, tags: [] };
 }
 
+/** Migrate old {all: string[]} shape → new {defs: TagDef[]} shape. */
+function migrateTagStore(raw: Record<string, unknown>): TagStore {
+  if (Array.isArray(raw['defs'])) {
+    return { defs: raw['defs'] as TagDef[], recent: (raw['recent'] as string[]) ?? [] };
+  }
+  // old format: { all: string[], recent: string[] }
+  const oldAll = Array.isArray(raw['all']) ? (raw['all'] as string[]) : [];
+  return {
+    defs:   oldAll.map((name, i) => ({ name, color: TAG_COLOR_PRESETS[i % TAG_COLOR_PRESETS.length] })),
+    recent: (raw['recent'] as string[]) ?? [],
+  };
+}
+
 function loadFlags(): Record<string, MessageFlags> {
   try {
     const raw = localStorage.getItem(FLAGS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    return raw ? (JSON.parse(raw) as Record<string, MessageFlags>) : {};
   } catch {
     return {};
   }
@@ -41,15 +71,21 @@ function loadFlags(): Record<string, MessageFlags> {
 function loadTagStores(): Record<string, TagStore> {
   try {
     const raw = localStorage.getItem(TAGS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+    const result: Record<string, TagStore> = {};
+    for (const [aid, store] of Object.entries(parsed)) {
+      result[aid] = migrateTagStore(store);
+    }
+    return result;
   } catch {
     return {};
   }
 }
 
 class MessageFlagsStore {
-  private _flags      = $state<Record<string, MessageFlags>>(loadFlags());
-  private _tagStores  = $state<Record<string, TagStore>>(loadTagStores());
+  private _flags     = $state<Record<string, MessageFlags>>(loadFlags());
+  private _tagStores = $state<Record<string, TagStore>>(loadTagStores());
 
   // ── private helpers ───────────────────────────────────────────────────────
 
@@ -63,7 +99,7 @@ class MessageFlagsStore {
 
   private ensureTagStore(accountId: string): TagStore {
     if (!this._tagStores[accountId]) {
-      this._tagStores[accountId] = { all: [], recent: [] };
+      this._tagStores[accountId] = { defs: [], recent: [] };
     }
     return this._tagStores[accountId];
   }
@@ -73,7 +109,6 @@ class MessageFlagsStore {
   }
 
   private set(key: string, flags: MessageFlags) {
-    // Remove the entry entirely if it holds no state (keeps localStorage lean)
     if (!flags.isPinned && flags.flagState === null && flags.tags.length === 0) {
       const copy = { ...this._flags };
       delete copy[key];
@@ -94,12 +129,24 @@ class MessageFlagsStore {
     return this.getOrEmpty(makeKey(accountId, folder, uid)).isPinned;
   }
 
-  getRecentTags(accountId: string): string[] {
-    return this._tagStores[accountId]?.recent ?? [];
+  /** Tag names only — for filtering/searching in the popover. */
+  getAllTags(accountId: string): string[] {
+    return (this._tagStores[accountId]?.defs ?? []).map(d => d.name);
   }
 
-  getAllTags(accountId: string): string[] {
-    return this._tagStores[accountId]?.all ?? [];
+  /** Full tag definitions including color. */
+  getTagDefs(accountId: string): TagDef[] {
+    return this._tagStores[accountId]?.defs ?? [];
+  }
+
+  /** Returns the color stored for a tag, or the first preset as fallback. */
+  getTagColor(accountId: string, name: string): string {
+    const def = (this._tagStores[accountId]?.defs ?? []).find(d => d.name === name);
+    return def?.color ?? TAG_COLOR_PRESETS[0];
+  }
+
+  getRecentTags(accountId: string): string[] {
+    return this._tagStores[accountId]?.recent ?? [];
   }
 
   // ── public mutations ──────────────────────────────────────────────────────
@@ -115,8 +162,8 @@ class MessageFlagsStore {
     const key   = makeKey(accountId, folder, uid);
     const flags = this.getOrEmpty(key);
     const next: FlagState =
-      flags.flagState === null     ? 'flagged' :
-      flags.flagState === 'flagged' ? 'done'   : null;
+      flags.flagState === null      ? 'flagged' :
+      flags.flagState === 'flagged' ? 'done'    : null;
     this.set(key, { ...flags, flagState: next });
   }
 
@@ -143,15 +190,15 @@ class MessageFlagsStore {
     }
   }
 
-  /** Create a brand-new tag for an account and immediately apply it. */
-  createAndAddTag(accountId: string, folder: string, uid: number, name: string) {
+  /** Create a brand-new tag (with color) and immediately apply it. */
+  createAndAddTag(accountId: string, folder: string, uid: number, name: string, color: string) {
     const trimmed = name.trim();
     if (!trimmed) return;
     const store = this.ensureTagStore(accountId);
-    if (!store.all.includes(trimmed)) {
+    if (!store.defs.some(d => d.name === trimmed)) {
       this._tagStores = {
         ...this._tagStores,
-        [accountId]: { ...store, all: [...store.all, trimmed] },
+        [accountId]: { ...store, defs: [...store.defs, { name: trimmed, color }] },
       };
       this.saveTagStores();
     }
@@ -159,7 +206,7 @@ class MessageFlagsStore {
   }
 
   private _touchRecent(accountId: string, tag: string) {
-    const store = this.ensureTagStore(accountId);
+    const store  = this.ensureTagStore(accountId);
     const recent = [tag, ...store.recent.filter(t => t !== tag)].slice(0, RECENT_CAP);
     this._tagStores = {
       ...this._tagStores,
