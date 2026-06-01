@@ -234,3 +234,18 @@ pub async fn get_message_images(
         .await
         .map_err(|e| e.to_string())
 }
+
+// ── clear_message_cache ───────────────────────────────────────────────────────
+
+/// Wipe all cached message bodies, previews, and inline images for an account.
+/// Message metadata (subject, sender, date, read state) is preserved so the
+/// folder list stays populated.  The next body open re-fetches from IMAP.
+#[tauri::command]
+pub async fn clear_message_cache(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    queries::clear_message_cache(&state.db, &account_id)
+        .await
+        .map_err(|e| e.to_string())
+}

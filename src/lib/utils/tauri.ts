@@ -132,3 +132,13 @@ export const setMessageFlagged = (
 export const setMessagePinned = (
   accountId: string, folder: string, uid: number, pinned: boolean,
 ) => invoke<void>('set_message_pinned', { accountId, folder, uid, pinned });
+
+// ── Cache management ──────────────────────────────────────────────────────────
+
+/**
+ * Wipe all cached message bodies, previews, and inline images for an account.
+ * Message metadata (subject, sender, date, read state) is preserved.
+ * The next body open will re-fetch and re-parse from IMAP.
+ */
+export const clearMessageCache = (accountId: string) =>
+  invoke<void>('clear_message_cache', { accountId });

@@ -14,7 +14,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { removeAccount } from '$lib/utils/tauri';
+  import { removeAccount, clearMessageCache } from '$lib/utils/tauri';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -163,6 +163,25 @@
     insertImageFile(img);
   }
 
+  // ── Clear cache ─────────────────────────────────────────────────────────────
+  let clearCacheLoading  = $state(false);
+  let clearCacheDone     = $state(false);
+  let clearCacheTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function doClearCache() {
+    clearCacheLoading = true;
+    try {
+      await clearMessageCache(accountId);
+      clearCacheDone = true;
+      if (clearCacheTimer) clearTimeout(clearCacheTimer);
+      clearCacheTimer = setTimeout(() => { clearCacheDone = false; clearCacheTimer = null; }, 2500);
+    } catch (e) {
+      console.error('Failed to clear cache:', e);
+    } finally {
+      clearCacheLoading = false;
+    }
+  }
+
   // ── Delete account ──────────────────────────────────────────────────────────
   let confirmDelete  = $state(false);
   let deleteLoading  = $state(false);
@@ -259,6 +278,33 @@
           ondrop={onEditorDrop}
           ondragover={(e) => e.preventDefault()}
         ></div>
+      </div>
+    </section>
+
+    <!-- ── Maintenance ───────────────────────────────────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Maintenance</h3>
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Clear message cache</span>
+          <span class="setting-desc">Wipe cached email bodies and previews. Message list stays intact; bodies are re-fetched from the server on next open.</span>
+        </div>
+        <div class="setting-control">
+          <button
+            class="action-btn"
+            class:done={clearCacheDone}
+            onclick={doClearCache}
+            disabled={clearCacheLoading}
+          >
+            {#if clearCacheLoading}
+              Clearing…
+            {:else if clearCacheDone}
+              ✓ Cleared
+            {:else}
+              Clear cache
+            {/if}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -504,6 +550,37 @@
   }
 
   .danger-title { color: var(--color-error) !important; }
+
+  .action-btn {
+    padding: 6px 14px;
+    border-radius: 5px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-muted);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    transition: background 80ms, color 80ms, border-color 80ms;
+    white-space: nowrap;
+    min-width: 96px;
+  }
+
+  .action-btn:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+  }
+
+  .action-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .action-btn.done {
+    color: var(--color-success);
+    border-color: rgba(106, 168, 118, 0.4);
+    background: rgba(106, 168, 118, 0.08);
+  }
 
   .danger-btn {
     padding: 6px 14px;

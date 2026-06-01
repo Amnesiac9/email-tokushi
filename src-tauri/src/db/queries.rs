@@ -488,6 +488,32 @@ pub async fn outbox_get_pending(pool: &SqlitePool, account_id: &str) -> Result<V
         .collect())
 }
 
+/// Clear cached message bodies, previews, and inline images for an account.
+///
+/// Message *metadata* (UID, subject, sender, date, read/flagged state) is kept
+/// so the folder list continues to show messages immediately.  Only the parsed
+/// content is cleared so that the next `get_message_body` call re-parses from
+/// IMAP and the next `get_messages` call re-builds previews.
+pub async fn clear_message_cache(pool: &SqlitePool, account_id: &str) -> Result<()> {
+    // Null out parsed content; keep metadata
+    sqlx::query(
+        "UPDATE messages
+         SET body_html = NULL, body_text = NULL, preview = NULL
+         WHERE account_id = ?",
+    )
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+
+    // Purge inline images (they are re-populated on next body fetch)
+    sqlx::query("DELETE FROM message_images WHERE account_id = ?")
+        .bind(account_id)
+        .execute(pool)
+        .await?;
+
+    Ok(())
+}
+
 /// Return a cached body, or `None` if it has never been fetched.
 pub async fn get_cached_body(
     pool: &SqlitePool,

@@ -74,6 +74,7 @@ pub fn run() {
             imap_commands::get_messages_cached,
             imap_commands::get_message_body,
             imap_commands::get_message_images,
+            imap_commands::clear_message_cache,
             smtp_commands::send_reply,
             draft_commands::save_draft,
             draft_commands::delete_draft,
