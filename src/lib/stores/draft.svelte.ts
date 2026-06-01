@@ -40,10 +40,13 @@ function prepareHtmlForSending(html: string): string {
     if (!p.style.padding) p.style.padding = '0';
   });
 
-  // Wrap content in a div with a safe email-default font. Any element-level
-  // font-family set by the user overrides this, so explicit choices are preserved.
+  // Wrap content in a div with the app's default font stack. Reading the CSS
+  // variable means the fallback matches what the user sees in the editor.
+  // Any element-level font-family set by the user still overrides this.
+  const fontSans = getComputedStyle(document.documentElement)
+    .getPropertyValue('--font-sans').trim() || 'Arial, sans-serif';
   const wrapper = doc.createElement('div');
-  wrapper.style.cssText = 'font-family: Arial, sans-serif; font-size: 14px; line-height: 1.4;';
+  wrapper.style.cssText = `font-family: ${fontSans}; font-size: 14px; line-height: 1.4;`;
   while (doc.body.firstChild) wrapper.appendChild(doc.body.firstChild);
   doc.body.appendChild(wrapper);
 
