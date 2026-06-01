@@ -19,6 +19,37 @@ export interface Draft {
   isDirty:               boolean;
 }
 
+// ── HTML pre-processing for outbound email ────────────────────────────────────
+
+/**
+ * Massage TipTap HTML into Outlook-safe email HTML:
+ *  1. Zero out <p> margins inline — Outlook's Word rendering engine adds its
+ *     own paragraph spacing on top of whatever CSS margins exist, causing
+ *     double-spacing between signature lines.
+ *  2. Wrap body content in a div with a concrete font-family fallback.
+ *     TipTap only inlines font-family when the user explicitly picks one;
+ *     otherwise paragraphs inherit the editor's CSS variable (var(--font-sans))
+ *     which email clients don't understand, so Outlook falls back to Calibri.
+ */
+function prepareHtmlForSending(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+
+  // Reset paragraph spacing so Outlook doesn't double-space signature lines.
+  doc.querySelectorAll('p').forEach(p => {
+    if (!p.style.margin)  p.style.margin  = '0';
+    if (!p.style.padding) p.style.padding = '0';
+  });
+
+  // Wrap content in a div with a safe email-default font. Any element-level
+  // font-family set by the user overrides this, so explicit choices are preserved.
+  const wrapper = doc.createElement('div');
+  wrapper.style.cssText = 'font-family: Arial, sans-serif; font-size: 14px; line-height: 1.4;';
+  while (doc.body.firstChild) wrapper.appendChild(doc.body.firstChild);
+  doc.body.appendChild(wrapper);
+
+  return doc.body.innerHTML;
+}
+
 // ── Store ─────────────────────────────────────────────────────────────────────
 
 class DraftStore {
@@ -363,7 +394,7 @@ class DraftStore {
         accountId,
         toAddress: draft.toAddress,
         subject:   draft.subject,
-        bodyHtml:  draft.isHtmlCapable && draft.bodyHtml ? draft.bodyHtml : null,
+        bodyHtml:  draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
         bodyText:  draft.bodyText || '(no content)',
         inReplyTo: draft.inReplyTo,
         draftId:   draft.id,
