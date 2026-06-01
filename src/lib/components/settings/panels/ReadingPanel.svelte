@@ -2,9 +2,10 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
 
   const markReadOptions = [
-    { value: 0,  label: 'Never' },
-    { value: 2,  label: 'After 2 seconds' },
-    { value: 5,  label: 'After 5 seconds' },
+    { value:  0, label: 'Instantly' },
+    { value:  2, label: 'After 2 seconds' },
+    { value:  5, label: 'After 5 seconds' },
+    { value: -1, label: 'Never' },
   ];
 
   const previewOptions = [

@@ -27,7 +27,7 @@ interface StorageShape {
 const DEFAULTS: StorageShape = {
   defaultAccountId: null,
   general: {
-    markReadAfter:        0,
+    markReadAfter:        0,  // 0 = instantly, >0 = seconds delay, -1 = never
     previewLines:         2,
     defaultFormat:        'html',
     replyFormat:          'same',

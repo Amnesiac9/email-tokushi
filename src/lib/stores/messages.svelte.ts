@@ -73,9 +73,12 @@ class MessageStore {
     this.bodyError      = null;
     this.bodyLoading    = true;
 
-    // Schedule mark-as-read based on settings
+    // Mark as read based on settings (0 = instantly, >0 = delay in seconds, -1 = never)
     const delay = settingsStore.general.markReadAfter;
-    if (delay > 0) {
+    if (delay === 0) {
+      const msg = this.messages.find(m => m.uid === uid);
+      if (msg && !msg.is_read) msg.is_read = true;
+    } else if (delay > 0) {
       this.markReadTimer = setTimeout(() => {
         this.markReadTimer = null;
         const msg = this.messages.find(m => m.uid === uid);
