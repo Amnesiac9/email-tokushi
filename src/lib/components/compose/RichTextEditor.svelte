@@ -5,6 +5,7 @@
   import { TextStyle } from '@tiptap/extension-text-style';
   import Color from '@tiptap/extension-color';
   import FontFamily from '@tiptap/extension-font-family';
+  import Image from '@tiptap/extension-image';
   import Link from '@tiptap/extension-link';
   import Placeholder from '@tiptap/extension-placeholder';
   import Underline from '@tiptap/extension-underline';
@@ -73,6 +74,7 @@
         TextStyle,
         Color,
         FontFamily,
+        Image.configure({ inline: true, allowBase64: true }),
         Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
         Placeholder.configure({ placeholder }),
       ],

@@ -144,7 +144,9 @@
   $effect(() => {
     const uid    = messageStore.selectedUid;
     const active = draftStore.activeDraft;
-    if (uid !== null && active && active.replyToUid !== uid) {
+    // Only auto-background reply drafts when navigating away from their message.
+    // New-email drafts (replyToUid === null) are never backgrounded automatically.
+    if (uid !== null && active && active.replyToUid !== null && active.replyToUid !== uid) {
       draftStore.backgroundActive();
     }
   });
