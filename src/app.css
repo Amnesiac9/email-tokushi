@@ -164,6 +164,27 @@ html, body {
 }
 
 /* ─── Message list ───────────────────────────────────────────────────── */
+
+/* Pin section dividers */
+.pin-section-divider {
+  padding: 4px 14px 3px 12px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.pin-section-divider--rest {
+  border-top: 1px solid var(--border-subtle);
+}
+
 .message-list-header {
   padding: 12px 14px 10px;
   border-bottom: 1px solid var(--border-subtle);

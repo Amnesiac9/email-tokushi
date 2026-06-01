@@ -1,17 +1,33 @@
 <script lang="ts">
   import type { MessageMeta } from '$lib/utils/tauri';
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+  import TagPopover from './TagPopover.svelte';
 
   let {
     message,
-    selected  = false,
-    hasDraft  = false,
+    selected    = false,
+    hasDraft    = false,
+    accountId,
+    folderName,
     onclick,
   }: {
-    message:   MessageMeta;
-    selected?: boolean;
-    hasDraft?: boolean;
-    onclick?:  () => void;
+    message:    MessageMeta;
+    selected?:  boolean;
+    hasDraft?:  boolean;
+    accountId:  string;
+    folderName: string;
+    onclick?:   () => void;
   } = $props();
+
+  // ── Derived per-message flag state ────────────────────────────────────────
+  const flags        = $derived(messageFlagsStore.getFlags(accountId, folderName, message.uid));
+  const isPinned     = $derived(flags.isPinned);
+  const flagState    = $derived(flags.flagState);
+  const hasTags      = $derived(flags.tags.length > 0);
+
+  // ── Tag popover state ─────────────────────────────────────────────────────
+  let showTagPopover  = $state(false);
+  let tagBtnEl        = $state<HTMLButtonElement | null>(null);
 
   function formatDate(iso: string): string {
     const d = new Date(iso);
@@ -23,22 +39,99 @@
     if (diffDays < 7) return d.toLocaleDateString([], { weekday: 'short' });
     return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
+
+  function onPin(e: MouseEvent) {
+    e.stopPropagation();
+    messageFlagsStore.togglePin(accountId, folderName, message.uid);
+  }
+
+  function onFlag(e: MouseEvent) {
+    e.stopPropagation();
+    messageFlagsStore.cycleFlag(accountId, folderName, message.uid);
+  }
+
+  function onTagBtn(e: MouseEvent) {
+    e.stopPropagation();
+    showTagPopover = !showTagPopover;
+  }
 </script>
 
 <div
   class="msg-item"
   class:selected
   class:unread={!message.is_read}
+  class:pinned={isPinned}
   role="button"
   tabindex="0"
   {onclick}
   onkeydown={(e) => e.key === 'Enter' && onclick?.()}
 >
-  <span class="msg-unread-dot"></span>
+  <!-- Unread dot / pin icon -->
+  <span class="msg-unread-dot" class:pin-indicator={isPinned}>
+    {#if isPinned}
+      <!-- Pin icon -->
+      <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+        <path d="M16 2a1 1 0 0 1 .707.293l5 5A1 1 0 0 1 21 9h-1v5l2 3H2l2-3V9H3a1 1 0 0 1-.707-1.707l5-5A1 1 0 0 1 8 2h8zm-1 1H9L4.414 7.586 5 8h1v6.5L4.5 17h15L18 14.5V8h1l.586-.414L16 3z"/>
+      </svg>
+    {/if}
+  </span>
+
   <span class="msg-sender">{message.from_name || message.from_address}</span>
+
+  <!-- Time group: actions + draft badge + time -->
   <div class="msg-time-group">
+    <!-- Pin button -->
+    <button
+      class="msg-action-btn"
+      class:pin-active={isPinned}
+      title={isPinned ? 'Unpin' : 'Pin to top'}
+      onclick={onPin}
+      type="button"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="17" x2="12" y2="22"/>
+        <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+      </svg>
+    </button>
+
+    <!-- Tag button -->
+    <button
+      bind:this={tagBtnEl}
+      class="msg-action-btn"
+      class:has-tags={hasTags}
+      title="Add tag"
+      onclick={onTagBtn}
+      type="button"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l7.29-7.29a1 1 0 0 0 0-1.41Z"/>
+        <path d="M7 7h.01"/>
+      </svg>
+    </button>
+
+    <!-- Flag button -->
+    <button
+      class="msg-action-btn"
+      class:flag-flagged={flagState === 'flagged'}
+      class:flag-done={flagState === 'done'}
+      title={flagState === null ? 'Flag' : flagState === 'flagged' ? 'Mark done' : 'Unflag'}
+      onclick={onFlag}
+      type="button"
+    >
+      {#if flagState === 'done'}
+        <!-- Checkmark for "done" -->
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"/>
+        </svg>
+      {:else}
+        <!-- Bookmark/flag icon -->
+        <svg width="12" height="12" viewBox="0 0 24 24" fill={flagState === 'flagged' ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+        </svg>
+      {/if}
+    </button>
+
     {#if hasDraft}
-      <!-- Draft-in-progress indicator -->
       <span class="msg-draft-badge" title="Draft reply in progress">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -49,17 +142,117 @@
     {/if}
     <span class="msg-time">{formatDate(message.date)}</span>
   </div>
+
   <span class="msg-subject">{message.subject || '(no subject)'}</span>
   <span class="msg-preview">{message.preview}</span>
 </div>
 
+<!-- Tag popover rendered outside the grid flow via fixed positioning -->
+{#if showTagPopover && tagBtnEl}
+  <TagPopover
+    {accountId}
+    {folderName}
+    uid={message.uid}
+    anchorEl={tagBtnEl}
+    onclose={() => (showTagPopover = false)}
+  />
+{/if}
+
 <style>
+  /* ── Pinned state ── */
+  .msg-item.pinned {
+    background: color-mix(in srgb, var(--accent-dim) 60%, transparent);
+  }
+  .msg-item.pinned:hover {
+    background: color-mix(in srgb, var(--accent-dim) 80%, var(--bg-overlay));
+  }
+  .msg-item.pinned.selected {
+    background: var(--accent-dim);
+  }
+
+  /* Pin icon in unread-dot slot */
+  .msg-unread-dot.pin-indicator {
+    opacity: 1 !important;
+    background: none;
+    color: var(--accent);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    width: 10px;
+    height: 10px;
+    margin-top: 4px;
+  }
+
+  /* ── Action buttons ── */
+  .msg-action-btn {
+    background: none;
+    border: none;
+    padding: 2px;
+    cursor: pointer;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 80ms;
+  }
+
+  .msg-action-btn svg {
+    color: var(--text-tertiary);
+    transition: color 80ms;
+  }
+
+  /* Show on row hover */
+  .msg-item:hover .msg-action-btn {
+    opacity: 1;
+  }
+
+  /* Icon-only hover — no button background */
+  .msg-action-btn:hover svg {
+    color: var(--text-secondary);
+  }
+
+  /* Active / state-based always-visible */
+  .msg-action-btn.pin-active {
+    opacity: 1;
+  }
+  .msg-action-btn.pin-active svg {
+    color: var(--accent);
+  }
+  .msg-action-btn.pin-active:hover svg {
+    color: var(--accent-hover);
+  }
+
+  .msg-action-btn.flag-flagged {
+    opacity: 1;
+  }
+  .msg-action-btn.flag-flagged svg {
+    color: var(--color-warning);
+  }
+
+  .msg-action-btn.flag-done {
+    opacity: 1;
+  }
+  .msg-action-btn.flag-done svg {
+    color: var(--color-success);
+  }
+
+  .msg-action-btn.has-tags {
+    opacity: 1;
+  }
+  .msg-action-btn.has-tags svg {
+    color: var(--accent);
+  }
+
+  /* ── Draft badge (unchanged) ── */
   .msg-time-group {
     grid-column: 3;
     grid-row: 1;
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 3px;
     white-space: nowrap;
   }
 
@@ -75,5 +268,6 @@
     padding: 1px 5px;
     line-height: 1.3;
     font-weight: var(--weight-medium);
+    margin-left: 2px;
   }
 </style>

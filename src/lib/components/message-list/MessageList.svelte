@@ -5,15 +5,13 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 
   function selectMessage(uid: number) {
     const aid = accountStore.activeAccountId;
     if (!aid) return;
 
     // ── Drafts folder: open composer instead of raw email viewer ──────────────
-    // When the user clicks a message inside the Drafts folder, check whether we
-    // have a matching local draft.  If so, navigate to the original email and
-    // open the compose pane — the viewer shows the email being replied to.
     if (folderStore.isDraftsFolder) {
       const msg = messageStore.messages.find(m => m.uid === uid);
       if (msg) {
@@ -22,14 +20,10 @@
         );
         if (matchingDraft) {
           if (matchingDraft.replyToUid !== null && matchingDraft.folderName) {
-            // Switch to the original email's folder and select it.
-            // messageStore.select sets selectedUid synchronously, then fetches
-            // the body async — compose opens immediately.
             folderStore.setActive(matchingDraft.folderName);
             messageStore.load(aid, matchingDraft.folderName);
             messageStore.select(aid, matchingDraft.replyToUid, matchingDraft.folderName);
           }
-          // Open the draft in the compose pane.
           draftStore.restoreDraft(matchingDraft.id);
           return;
         }
@@ -38,6 +32,17 @@
 
     messageStore.select(aid, uid, folderStore.activeFolder);
   }
+
+  // ── Pinned-first sort ─────────────────────────────────────────────────────
+  const aid    = $derived(accountStore.activeAccountId ?? '');
+  const folder = $derived(folderStore.activeFolder ?? '');
+
+  const pinnedMessages   = $derived(
+    messageStore.messages.filter(m => messageFlagsStore.isPinned(aid, folder, m.uid))
+  );
+  const unpinnedMessages = $derived(
+    messageStore.messages.filter(m => !messageFlagsStore.isPinned(aid, folder, m.uid))
+  );
 </script>
 
 <div class="message-list-header">
@@ -61,13 +66,41 @@
       <span>No messages</span>
     </div>
   {:else}
-    {#each messageStore.messages as message (message.uid)}
+    <!-- Pinned section -->
+    {#if pinnedMessages.length > 0}
+      <div class="pin-section-divider">
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="12" y1="17" x2="12" y2="22"/>
+          <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+        </svg>
+        Pinned
+      </div>
+      {#each pinnedMessages as message (message.uid)}
+        <MessageListItem
+          {message}
+          accountId={aid}
+          folderName={folder}
+          selected={messageStore.selectedUid === message.uid}
+          hasDraft={draftStore.drafts.some(
+            d => d.replyToUid === message.uid && d.accountId === aid
+          )}
+          onclick={() => selectMessage(message.uid)}
+        />
+      {/each}
+    {/if}
+
+    <!-- Regular (unpinned) section -->
+    {#if pinnedMessages.length > 0 && unpinnedMessages.length > 0}
+      <div class="pin-section-divider pin-section-divider--rest">All</div>
+    {/if}
+    {#each unpinnedMessages as message (message.uid)}
       <MessageListItem
         {message}
+        accountId={aid}
+        folderName={folder}
         selected={messageStore.selectedUid === message.uid}
         hasDraft={draftStore.drafts.some(
-          d => d.replyToUid === message.uid &&
-               d.accountId === accountStore.activeAccountId
+          d => d.replyToUid === message.uid && d.accountId === aid
         )}
         onclick={() => selectMessage(message.uid)}
       />
