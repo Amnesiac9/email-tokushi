@@ -15,6 +15,7 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { removeAccount, clearMessageCache, requestGraphConsent } from '$lib/utils/tauri';
+  import { syncStore } from '$lib/stores/sync.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -300,6 +301,59 @@
           ondrop={onEditorDrop}
           ondragover={(e) => e.preventDefault()}
         ></div>
+      </div>
+    </section>
+
+    <!-- ── Sync ──────────────────────────────────────────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Sync</h3>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Sync lookback</span>
+          <span class="setting-desc">How far back to fetch emails on first sync.</span>
+        </div>
+        <div class="setting-control">
+          <select
+            class="select-input"
+            value={syncStore.settings[accountId]?.sync_lookback ?? '3_months'}
+            onchange={(e) => syncStore.updateSettings(
+              accountId,
+              (e.target as HTMLSelectElement).value,
+              syncStore.settings[accountId]?.sync_mode ?? '30_min',
+            )}
+          >
+            <option value="1_month">Last month</option>
+            <option value="3_months">Last 3 months</option>
+            <option value="6_months">Last 6 months</option>
+            <option value="1_year">Last year</option>
+            <option value="all">All time</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Check for new mail</span>
+          <span class="setting-desc">How often to check for new messages in the background.</span>
+        </div>
+        <div class="setting-control">
+          <select
+            class="select-input"
+            value={syncStore.settings[accountId]?.sync_mode ?? '30_min'}
+            onchange={(e) => syncStore.updateSettings(
+              accountId,
+              syncStore.settings[accountId]?.sync_lookback ?? '3_months',
+              (e.target as HTMLSelectElement).value,
+            )}
+          >
+            <option value="instant">Every 30 seconds</option>
+            <option value="10_min">Every 10 minutes</option>
+            <option value="30_min">Every 30 minutes</option>
+            <option value="1_hour">Hourly</option>
+            <option value="1_day">Daily</option>
+          </select>
+        </div>
       </div>
     </section>
 

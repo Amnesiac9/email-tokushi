@@ -150,6 +150,34 @@ export const setMessageCompleted = (
   accountId: string, folder: string, uid: number, completed: boolean,
 ) => invoke<void>('set_message_completed', { accountId, folder, uid, completed });
 
+// ── Sync ──────────────────────────────────────────────────────────────────────
+
+export interface SyncSettings {
+  account_id:    string;
+  sync_lookback: string;  // '1_month' | '3_months' | '6_months' | '1_year' | 'all'
+  sync_mode:     string;  // 'instant' | '10_min' | '30_min' | '1_hour' | '1_day'
+}
+
+export interface SyncStatusPayload {
+  account_id:     string;
+  status:         'idle' | 'syncing' | 'error';
+  folder:         string | null;
+  last_synced_at: string | null;
+  error:          string | null;
+}
+
+export const getSyncSettings = (accountId: string) =>
+  invoke<SyncSettings>('get_sync_settings_cmd', { accountId });
+
+export const updateSyncSettings = (accountId: string, lookback: string, mode: string) =>
+  invoke<void>('update_sync_settings', { accountId, lookback, mode });
+
+export const triggerSync = (accountId: string) =>
+  invoke<void>('trigger_sync', { accountId });
+
+export const getSyncStatus = (accountId: string) =>
+  invoke<SyncStatusPayload>('get_sync_status', { accountId });
+
 // ── Cache management ──────────────────────────────────────────────────────────
 
 /**

@@ -60,6 +60,11 @@ pub async fn start_oauth(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Start background sync for the new account
+    if let Err(e) = state.sync_manager.start_account(&account.id).await {
+        eprintln!("[sync] failed to start new account {}: {}", account.id, e);
+    }
+
     Ok(account)
 }
 
@@ -147,6 +152,8 @@ pub async fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
+    // Cancel background sync before removing the account from the DB
+    state.sync_manager.stop_account(&account_id).await;
     keyring::delete_tokens(&account_id).await.ok();
     queries::delete_account(&state.db, &account_id)
         .await

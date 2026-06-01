@@ -7,13 +7,28 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
+  import { messageStore } from '$lib/stores/messages.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { syncStore } from '$lib/stores/sync.svelte';
   import { onMount } from 'svelte';
 
   onMount(async () => {
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
       settingsStore.init(accountStore.accounts[0].id);
+      const ids = accountStore.accounts.map(a => a.id);
+      await syncStore.init(ids);
+
+      // Auto-refresh message list when background sync finds new messages
+      syncStore.onNewMessages(({ account_id, folder_name }) => {
+        if (
+          accountStore.activeAccountId === account_id &&
+          folderStore.activeFolder === folder_name
+        ) {
+          messageStore.load(account_id, folder_name);
+        }
+      });
     }
   });
 

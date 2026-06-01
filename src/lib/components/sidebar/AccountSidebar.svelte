@@ -7,6 +7,7 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { startOAuth } from '$lib/utils/tauri';
+  import { syncStore } from '$lib/stores/sync.svelte';
 
   let oauthLoading = $state(false);
   let oauthError   = $state<string | null>(null);
@@ -39,6 +40,7 @@
       accountStore.addAccount(account);
       expanded[account.id] = true;
       await folderStore.load(account.id);
+      await syncStore.addAccount(account.id);
     } catch (e) {
       oauthError = String(e);
     } finally {
@@ -110,6 +112,34 @@
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
+        <!-- Sync spinner: visible while syncing -->
+        {#if syncStore.isSyncing(account.id)}
+          <span class="acct-sync-spinner" title="Syncing…" aria-label="Syncing">
+            <svg class="spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <path d="M21 12a9 9 0 1 1-9-9"/>
+            </svg>
+          </span>
+        {:else if syncStore.hasError(account.id)}
+          <!-- Error dot: visible when last sync failed -->
+          <span class="acct-sync-error" title={syncStore.getError(account.id) ?? 'Sync error'} aria-label="Sync error">●</span>
+        {/if}
+
+        <!-- Manual sync button: visible on hover when not already syncing -->
+        <button
+          class="acct-sync-btn"
+          class:hidden={syncStore.isSyncing(account.id)}
+          title="Sync now"
+          aria-label="Sync now"
+          disabled={syncStore.isSyncing(account.id)}
+          onclick={(e) => { e.stopPropagation(); syncStore.triggerSync(account.id); }}
+        >
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"/>
+            <polyline points="1 20 1 14 7 14"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+          </svg>
+        </button>
+
         <!-- Account settings gear — replaces trash icon -->
         <button
           class="acct-settings-btn"
@@ -285,6 +315,62 @@
     background: var(--bg-overlay);
     color: var(--text-secondary);
   }
+
+  /* Sync spinner */
+  .acct-sync-spinner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+
+  .spin {
+    animation: spin 1s linear infinite;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+
+  /* Error dot */
+  .acct-sync-error {
+    font-size: 8px;
+    color: var(--color-error);
+    flex-shrink: 0;
+    line-height: 1;
+    cursor: default;
+  }
+
+  /* Manual sync button */
+  .acct-sync-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    opacity: 0;
+    transition: opacity 80ms, background 80ms, color 80ms;
+  }
+  .acct-sync-btn.hidden { visibility: hidden; }
+  .account-header-row:hover .acct-sync-btn:not(.hidden) {
+    opacity: 1;
+  }
+  .acct-sync-btn:hover:not(:disabled) {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+  }
+  .acct-sync-btn:disabled { cursor: default; }
 
   .acct-avatar {
     display: inline-flex;

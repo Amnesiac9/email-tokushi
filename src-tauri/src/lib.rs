@@ -5,14 +5,16 @@ mod graph;
 mod imap;
 mod smtp;
 mod state;
+mod sync;
 pub mod types;
 
 use std::{collections::HashMap, sync::Arc};
 use tauri::Manager;
 use tokio::sync::Mutex;
 
-use commands::{auth_commands, draft_commands, flag_commands, imap_commands, smtp_commands};
+use commands::{auth_commands, draft_commands, flag_commands, imap_commands, smtp_commands, sync_commands};
 use state::AppState;
+use sync::SyncManager;
 use tauri_plugin_deep_link::DeepLinkExt;
 
 pub fn run() {
@@ -46,11 +48,21 @@ pub fn run() {
             let db = tauri::async_runtime::block_on(db::create_pool(&app_data_dir))
                 .expect("failed to initialise database");
 
+            let sync_manager = Arc::new(SyncManager::new(db.clone(), app.handle().clone()));
+
             app.manage(AppState {
                 db,
                 imap_sessions: Arc::new(Mutex::new(HashMap::new())),
                 pending_oauth: Arc::new(Mutex::new(None)),
                 pending_graph: Arc::new(Mutex::new(None)),
+                sync_manager:  sync_manager.clone(),
+            });
+
+            // Bootstrap background sync for all accounts (non-blocking)
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = sync_manager.start_all().await {
+                    eprintln!("[sync] start_all failed: {}", e);
+                }
             });
 
             // Register custom URI scheme in dev mode (production uses OS registration)
@@ -85,6 +97,10 @@ pub fn run() {
             flag_commands::set_message_flagged,
             flag_commands::set_message_pinned,
             flag_commands::set_message_completed,
+            sync_commands::get_sync_settings_cmd,
+            sync_commands::update_sync_settings,
+            sync_commands::trigger_sync,
+            sync_commands::get_sync_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");

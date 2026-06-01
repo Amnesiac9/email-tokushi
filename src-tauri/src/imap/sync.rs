@@ -96,7 +96,7 @@ pub async fn fetch_message_list(
     Ok(messages)
 }
 
-fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
+pub(crate) fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<MessageMeta> {
     let envelope = fetch.envelope()?;
 
     let subject = envelope
