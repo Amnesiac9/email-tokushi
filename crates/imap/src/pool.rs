@@ -21,11 +21,15 @@ use crate::conn::ImapSession;
 pub type BoxFut<'s, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 's>>;
 
 const HEALTH_CHECK_AFTER: Duration = Duration::from_secs(60);
+/// Reconnect sessions older than this, so a session whose view of the
+/// mailbox has gone stale can't linger for hours.
+const MAX_AGE: Duration = Duration::from_secs(20 * 60);
 const NOOP_TIMEOUT: Duration = Duration::from_secs(5);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Conn {
     session:   ImapSession,
+    created:   Instant,
     last_used: Instant,
 }
 
@@ -45,6 +49,11 @@ impl ConnSlot {
         F: Future<Output = Result<ImapSession>>,
     {
         let mut guard = self.0.clone().lock_owned().await;
+        if guard.as_ref().is_some_and(|c| c.created.elapsed() >= MAX_AGE) {
+            if let Some(mut old) = guard.take() {
+                let _ = tokio::time::timeout(LOGOUT_TIMEOUT, old.session.logout()).await;
+            }
+        }
         if let Some(conn) = guard.as_mut() {
             if conn.last_used.elapsed() >= HEALTH_CHECK_AFTER {
                 match tokio::time::timeout(NOOP_TIMEOUT, conn.session.noop()).await {
@@ -57,7 +66,8 @@ impl ConnSlot {
             }
         }
         if guard.is_none() {
-            *guard = Some(Conn { session: connect().await?, last_used: Instant::now() });
+            let now = Instant::now();
+            *guard = Some(Conn { session: connect().await?, created: now, last_used: now });
         }
         Ok(Lease { guard, ok: false })
     }

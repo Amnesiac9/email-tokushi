@@ -105,13 +105,23 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
         }
         other => anyhow::Error::new(other).context(format!("SELECT {folder_id}")),
     })?;
-    let validity = mailbox.uid_validity.unwrap_or(0);
+    // Every SELECT must report UIDVALIDITY.  Without it this session's view
+    // can't be trusted (seen with a new Zoho account: OK replies carrying no
+    // data, so folders looked empty).  A network error drops the connection
+    // instead of recording the folder as empty.
+    let Some(validity) = mailbox.uid_validity else {
+        return Err(anyhow::anyhow!(MailError::Network(format!(
+            "The server didn't describe folder '{folder_id}'; will retry on a new connection"
+        ))));
+    };
     let uid_next = mailbox.uid_next;
     let window = Window::from_since(req.since);
 
-    let mut cursor: Option<Cursor> = req.cursor.and_then(|c| serde_json::from_value(c).ok());
+    // Cursors with UIDVALIDITY 0 were saved from such empty replies: start over.
+    let mut cursor: Option<Cursor> =
+        req.cursor.and_then(|c| serde_json::from_value::<Cursor>(c).ok()).filter(|c| c.uid_validity != 0);
     if let Some(c) = &cursor {
-        if c.uid_validity != 0 && c.uid_validity != validity {
+        if c.uid_validity != validity {
             tracing::info!(folder = %folder_id, old = c.uid_validity, new = validity, "UIDVALIDITY changed; resyncing folder");
             sink.reset().await?;
             cursor = None;
