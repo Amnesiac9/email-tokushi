@@ -25,3 +25,5 @@ next phase's task list. Update its status table when a phase lands.
 - App data: `~/.local/share/com.tokushi.mail/tokushi.db`; tokens and passwords
   in the system keyring under the service `tokushi-mail`.
 - Commit directly to `main` for now (no PRs until the app is stable).
+- No Claude attribution in commits or PRs: no `Co-Authored-By: Claude`
+  trailer, no "Generated with Claude Code" line.
