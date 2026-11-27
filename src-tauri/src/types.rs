@@ -66,3 +66,12 @@ pub struct OutboxRow {
     pub error_msg:  Option<String>,
     pub created_at: String,
 }
+
+/// Local tags applied to one message, in the order they were applied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageTags {
+    pub account_id:  String,
+    pub folder_name: String,
+    pub uid:         u32,
+    pub tags:        Vec<String>,
+}

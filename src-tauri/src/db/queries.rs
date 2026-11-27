@@ -2,7 +2,7 @@ use anyhow::Result;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use crate::sync::reconcile::{Flags, ReconcilePlan};
-use crate::types::{Account, DraftRow, Folder, MessageBody, MessageMeta, OutboxRow};
+use crate::types::{Account, DraftRow, Folder, MessageBody, MessageMeta, MessageTags, OutboxRow};
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
 
@@ -93,6 +93,7 @@ pub async fn replace_folders(pool: &SqlitePool, account_id: &str, folders: &[Fol
             "DELETE FROM messages       WHERE account_id = ? AND folder_name = ?",
             "DELETE FROM message_images WHERE account_id = ? AND folder_name = ?",
             "DELETE FROM sync_state     WHERE account_id = ? AND folder_name = ?",
+            "DELETE FROM message_tags   WHERE account_id = ? AND folder_name = ?",
         ] {
             sqlx::query(sql).bind(account_id).bind(&name).execute(&mut *tx).await?;
         }
@@ -269,6 +270,7 @@ pub async fn apply_reconcile(
         for sql in [
             "DELETE FROM messages       WHERE account_id = ? AND folder_name = ? AND uid = ?",
             "DELETE FROM message_images WHERE account_id = ? AND folder_name = ? AND uid = ?",
+            "DELETE FROM message_tags   WHERE account_id = ? AND folder_name = ? AND uid = ?",
         ] {
             sqlx::query(sql)
                 .bind(account_id)
@@ -494,6 +496,89 @@ pub async fn get_cached_images(
     .await?;
 
     Ok(rows.into_iter().collect())
+}
+
+// ── Preferences ──────────────────────────────────────────────────────────────
+
+pub async fn get_all_prefs(pool: &SqlitePool) -> Result<HashMap<String, serde_json::Value>> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM app_prefs")
+        .fetch_all(pool)
+        .await?;
+    let mut out = HashMap::with_capacity(rows.len());
+    for (key, value) in rows {
+        match serde_json::from_str(&value) {
+            Ok(v) => { out.insert(key, v); }
+            Err(e) => tracing::warn!(key, error = %e, "ignoring unparseable preference"),
+        }
+    }
+    Ok(out)
+}
+
+pub async fn set_pref(pool: &SqlitePool, key: &str, value: &serde_json::Value) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO app_prefs (key, value, updated_at)
+         VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(serde_json::to_string(value)?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// ── Message tags ─────────────────────────────────────────────────────────────
+
+pub async fn list_message_tags(pool: &SqlitePool) -> Result<Vec<MessageTags>> {
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT account_id, folder_name, uid, tag FROM message_tags
+         ORDER BY account_id, folder_name, uid, position",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut out: Vec<MessageTags> = Vec::new();
+    for (account_id, folder_name, uid, tag) in rows {
+        let uid = uid as u32;
+        match out.last_mut() {
+            Some(last) if last.account_id == account_id && last.folder_name == folder_name && last.uid == uid => {
+                last.tags.push(tag);
+            }
+            _ => out.push(MessageTags { account_id, folder_name, uid, tags: vec![tag] }),
+        }
+    }
+    Ok(out)
+}
+
+pub async fn set_message_tags(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    tags: &[String],
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM message_tags WHERE account_id = ? AND folder_name = ? AND uid = ?")
+        .bind(account_id)
+        .bind(folder_name)
+        .bind(uid as i64)
+        .execute(&mut *tx)
+        .await?;
+    for (position, tag) in tags.iter().enumerate() {
+        sqlx::query(
+            "INSERT OR IGNORE INTO message_tags (account_id, folder_name, uid, tag, position)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(account_id)
+        .bind(folder_name)
+        .bind(uid as i64)
+        .bind(tag)
+        .bind(position as i64)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 // ── Drafts ───────────────────────────────────────────────────────────────────
@@ -802,6 +887,40 @@ mod tests {
         let names: Vec<_> = get_cached_folders(&pool, "a").await.unwrap().into_iter().map(|f| f.name).collect();
         assert_eq!(names, vec!["INBOX", "New"]);
         assert_eq!(count_messages(&pool, "a", "Old").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn prefs_round_trip_and_overwrite() {
+        let pool = test_pool().await;
+        set_pref(&pool, "settings", &serde_json::json!({ "a": 1 })).await.unwrap();
+        set_pref(&pool, "settings", &serde_json::json!({ "a": 2 })).await.unwrap();
+        let prefs = get_all_prefs(&pool).await.unwrap();
+        assert_eq!(prefs.len(), 1);
+        assert_eq!(prefs["settings"], serde_json::json!({ "a": 2 }));
+    }
+
+    #[tokio::test]
+    async fn message_tags_keep_order_and_follow_message_deletion() {
+        let pool = test_pool().await;
+        seed_account(&pool).await;
+        let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        set_message_tags(&pool, "a", "INBOX", 7, &tags(&["work", "urgent"])).await.unwrap();
+        set_message_tags(&pool, "a", "INBOX", 8, &tags(&["home"])).await.unwrap();
+        set_message_tags(&pool, "a", "INBOX", 8, &tags(&["home", "bills"])).await.unwrap();
+
+        let rows = list_message_tags(&pool).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].tags, tags(&["work", "urgent"]));
+        assert_eq!(rows[1].tags, tags(&["home", "bills"]));
+
+        let plan = ReconcilePlan { deleted: vec![7], updated: vec![] };
+        apply_reconcile(&pool, "a", "INBOX", &plan).await.unwrap();
+        let rows = list_message_tags(&pool).await.unwrap();
+        assert_eq!(rows.iter().map(|r| r.uid).collect::<Vec<_>>(), vec![8]);
+
+        set_message_tags(&pool, "a", "INBOX", 8, &[]).await.unwrap();
+        assert!(list_message_tags(&pool).await.unwrap().is_empty());
     }
 
     #[tokio::test]

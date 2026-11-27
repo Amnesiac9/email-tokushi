@@ -1,8 +1,7 @@
-const STORAGE_KEY = 'tokushi_settings';
-const LEGACY_KEY  = 'tokushi_default_account';
+import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
 
 export interface GeneralSettings {
-  markReadAfter:         number;   // seconds; 0 = never
+  markReadAfter:         number;   // seconds; 0 = instantly, -1 = never
   previewLines:          number;   // 1 | 2 | 3
   defaultFormat:         'html' | 'plaintext';
   replyFormat:           'same' | 'html';
@@ -41,28 +40,12 @@ const DEFAULTS: StorageShape = {
 };
 
 function load(): StorageShape {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StorageShape>;
-      return {
-        defaultAccountId: parsed.defaultAccountId ?? null,
-        general: { ...DEFAULTS.general, ...(parsed.general ?? {}) },
-        accounts: parsed.accounts ?? {},
-      };
-    }
-  } catch {
-    // corrupt storage — reset
-  }
-
-  // Migrate from legacy key
-  const legacy = localStorage.getItem(LEGACY_KEY);
-  if (legacy) {
-    localStorage.removeItem(LEGACY_KEY);
-    return { ...DEFAULTS, defaultAccountId: legacy };
-  }
-
-  return { ...DEFAULTS };
+  const stored = readPref<Partial<StorageShape>>(PREF_SETTINGS);
+  return {
+    defaultAccountId: stored?.defaultAccountId ?? null,
+    general:          { ...DEFAULTS.general, ...(stored?.general ?? {}) },
+    accounts:         stored?.accounts ?? {},
+  };
 }
 
 class SettingsStore {
@@ -70,11 +53,18 @@ class SettingsStore {
   general          = $state<GeneralSettings>({ ...DEFAULTS.general });
   private _accounts = $state<Record<string, AccountSettings>>({});
 
-  init(firstAccountId: string) {
+  /** Load saved settings.  Call once after `loadPersistedState()`. */
+  hydrate() {
     const data = load();
-    this.defaultAccountId = data.defaultAccountId ?? firstAccountId;
+    this.defaultAccountId = data.defaultAccountId;
     this.general          = data.general;
     this._accounts        = data.accounts;
+  }
+
+  /** Default to the first account if none has been chosen yet. */
+  init(firstAccountId: string) {
+    if (this.defaultAccountId) return;
+    this.defaultAccountId = firstAccountId;
     this._save();
   }
 
@@ -112,7 +102,7 @@ class SettingsStore {
       general:          this.general,
       accounts:         this._accounts,
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    writePref(PREF_SETTINGS, data);
   }
 }
 

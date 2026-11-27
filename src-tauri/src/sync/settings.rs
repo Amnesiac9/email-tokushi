@@ -215,6 +215,7 @@ pub async fn reset_sync_state_for_folder(
         "DELETE FROM messages       WHERE account_id = ? AND folder_name = ?",
         "DELETE FROM message_images WHERE account_id = ? AND folder_name = ?",
         "DELETE FROM sync_state     WHERE account_id = ? AND folder_name = ?",
+        "DELETE FROM message_tags   WHERE account_id = ? AND folder_name = ?",
     ] {
         sqlx::query(sql).bind(account_id).bind(folder_name).execute(&mut *tx).await?;
     }

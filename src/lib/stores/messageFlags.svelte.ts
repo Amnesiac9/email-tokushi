@@ -1,10 +1,11 @@
 // ── Per-message flags, pins, and tags ────────────────────────────────────────
-// Local state is in localStorage; IMAP flag/pin writes go to the server too.
-// Keys:
-//   tokushi-msg-flags  →  Record<"accountId/folder/uid", MessageFlags>
-//   tokushi-msg-tags   →  Record<accountId, TagStore>
+// Flag / pin state mirrors the server: it is seeded from every message list
+// the UI loads (which comes from the SQLite cache or IMAP) and writes go to
+// IMAP.  Tags are local-only and persisted in SQLite (`message_tags`), as are
+// tag definitions (`tag_defs` pref).
 
 import { setMessageFlagged, setMessagePinned, setMessageCompleted } from '$lib/utils/tauri';
+import { PREF_TAG_DEFS, initialMessageTags, readPref, writeMessageTags, writePref } from '$lib/stores/persist';
 
 export type FlagState = 'flagged' | 'done' | null;
 
@@ -36,8 +37,6 @@ interface TagStore {
   recent: string[];   // most recently used names (capped at 8)
 }
 
-const FLAGS_KEY  = 'tokushi-msg-flags';
-const TAGS_KEY   = 'tokushi-msg-tags';
 const RECENT_CAP = 8;
 
 function makeKey(accountId: string, folder: string, uid: number): string {
@@ -61,42 +60,33 @@ function migrateTagStore(raw: Record<string, unknown>): TagStore {
   };
 }
 
-function loadFlags(): Record<string, MessageFlags> {
-  try {
-    const raw = localStorage.getItem(FLAGS_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, MessageFlags>) : {};
-  } catch {
-    return {};
-  }
-}
-
 function loadTagStores(): Record<string, TagStore> {
-  try {
-    const raw = localStorage.getItem(TAGS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Record<string, unknown>>;
-    const result: Record<string, TagStore> = {};
-    for (const [aid, store] of Object.entries(parsed)) {
-      result[aid] = migrateTagStore(store);
-    }
-    return result;
-  } catch {
-    return {};
+  const stored = readPref<Record<string, Record<string, unknown>>>(PREF_TAG_DEFS) ?? {};
+  const result: Record<string, TagStore> = {};
+  for (const [aid, store] of Object.entries(stored)) {
+    result[aid] = migrateTagStore(store);
   }
+  return result;
 }
 
 class MessageFlagsStore {
-  private _flags     = $state<Record<string, MessageFlags>>(loadFlags());
-  private _tagStores = $state<Record<string, TagStore>>(loadTagStores());
+  private _flags     = $state<Record<string, MessageFlags>>({});
+  private _tagStores = $state<Record<string, TagStore>>({});
+
+  /** Load saved tags.  Call once after `loadPersistedState()`. */
+  hydrate() {
+    const flags: Record<string, MessageFlags> = {};
+    for (const row of initialMessageTags()) {
+      flags[makeKey(row.account_id, row.folder_name, row.uid)] = { ...emptyFlags(), tags: [...row.tags] };
+    }
+    this._flags     = flags;
+    this._tagStores = loadTagStores();
+  }
 
   // ── private helpers ───────────────────────────────────────────────────────
 
-  private saveFlags() {
-    localStorage.setItem(FLAGS_KEY, JSON.stringify(this._flags));
-  }
-
   private saveTagStores() {
-    localStorage.setItem(TAGS_KEY, JSON.stringify(this._tagStores));
+    writePref(PREF_TAG_DEFS, this._tagStores);
   }
 
   private ensureTagStore(accountId: string): TagStore {
@@ -118,7 +108,12 @@ class MessageFlagsStore {
     } else {
       this._flags = { ...this._flags, [key]: flags };
     }
-    this.saveFlags();
+  }
+
+  private setTags(accountId: string, folder: string, uid: number, tags: string[]) {
+    const key = makeKey(accountId, folder, uid);
+    this.set(key, { ...this.getOrEmpty(key), tags });
+    writeMessageTags(accountId, folder, uid, tags);
   }
 
   // ── public read ───────────────────────────────────────────────────────────
@@ -245,17 +240,15 @@ class MessageFlagsStore {
   }
 
   addTag(accountId: string, folder: string, uid: number, tag: string) {
-    const key   = makeKey(accountId, folder, uid);
-    const flags = this.getOrEmpty(key);
+    const flags = this.getFlags(accountId, folder, uid);
     if (flags.tags.includes(tag)) return;
-    this.set(key, { ...flags, tags: [...flags.tags, tag] });
+    this.setTags(accountId, folder, uid, [...flags.tags, tag]);
     this._touchRecent(accountId, tag);
   }
 
   removeTag(accountId: string, folder: string, uid: number, tag: string) {
-    const key   = makeKey(accountId, folder, uid);
-    const flags = this.getOrEmpty(key);
-    this.set(key, { ...flags, tags: flags.tags.filter(t => t !== tag) });
+    const flags = this.getFlags(accountId, folder, uid);
+    this.setTags(accountId, folder, uid, flags.tags.filter(t => t !== tag));
   }
 
   toggleTag(accountId: string, folder: string, uid: number, tag: string) {

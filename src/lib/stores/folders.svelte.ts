@@ -1,5 +1,6 @@
 import type { Folder } from '$lib/utils/tauri';
 import { getFolders } from '$lib/utils/tauri';
+import { PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -10,25 +11,6 @@ interface AccountFolderPrefs {
 }
 
 type AllPrefs = Record<string, AccountFolderPrefs>;
-
-// ── localStorage helpers ───────────────────────────────────────────────────────
-
-const PREFS_KEY = 'tokushi-folder-prefs';
-
-function loadPrefsFromStorage(): AllPrefs {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    return raw ? (JSON.parse(raw) as AllPrefs) : {};
-  } catch {
-    return {};
-  }
-}
-
-function savePrefsToStorage(prefs: AllPrefs): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch { /* storage unavailable */ }
-}
 
 // ── Store ──────────────────────────────────────────────────────────────────────
 
@@ -44,7 +26,12 @@ class FolderStore {
   folderLoadingCache = $state<Record<string, boolean>>({});
 
   // ── Per-account sidebar prefs (favorites, ordering, expanded state) ────────
-  private _prefs = $state<AllPrefs>(loadPrefsFromStorage());
+  private _prefs = $state<AllPrefs>({});
+
+  /** Load saved sidebar prefs.  Call once after `loadPersistedState()`. */
+  hydrate() {
+    this._prefs = readPref<AllPrefs>(PREF_FOLDER_PREFS) ?? {};
+  }
 
   // ── Derived ───────────────────────────────────────────────────────────────
   /** True when the currently active folder is the Drafts mailbox. */
@@ -82,7 +69,7 @@ class FolderStore {
   // ── Prefs internals ────────────────────────────────────────────────────────
 
   private _savePrefs(): void {
-    savePrefsToStorage(this._prefs);
+    writePref(PREF_FOLDER_PREFS, this._prefs);
   }
 
   private _getPrefs(accountId: string): AccountFolderPrefs {

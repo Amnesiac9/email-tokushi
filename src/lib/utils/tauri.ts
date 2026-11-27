@@ -183,6 +183,28 @@ export const triggerSync = (accountId: string) =>
 export const getSyncStatus = (accountId: string) =>
   invoke<SyncStatusPayload>('get_sync_status', { accountId });
 
+// ── Preferences & local tags (SQLite-backed) ─────────────────────────────────
+
+export interface MessageTagsRow {
+  account_id:  string;
+  folder_name: string;
+  uid:         number;
+  /** In the order applied; last = most recent. */
+  tags:        string[];
+}
+
+export const getAllPrefs = () =>
+  invoke<Record<string, unknown>>('get_all_prefs');
+
+export const setPref = (key: string, value: unknown) =>
+  invoke<void>('set_pref', { key, value });
+
+export const listMessageTags = () =>
+  invoke<MessageTagsRow[]>('list_message_tags');
+
+export const setMessageTags = (accountId: string, folder: string, uid: number, tags: string[]) =>
+  invoke<void>('set_message_tags', { accountId, folder, uid, tags });
+
 // ── Cache management ──────────────────────────────────────────────────────────
 
 /**
