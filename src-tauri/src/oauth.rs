@@ -24,14 +24,14 @@ type CodeResult = Result<String, String>;
 pub struct PendingFlows(Mutex<HashMap<String, oneshot::Sender<CodeResult>>>);
 
 /// Open the browser and wait for the authorization code.
-async fn authorize(app: &AppHandle, login_hint: Option<&str>, force_consent: bool) -> Result<(String, String), ApiError> {
+async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft::Prompt) -> Result<(String, String), ApiError> {
     let state = app.state::<AppState>();
     let pkce = pkce::generate();
     let nonce = pkce::state("ms:");
     let (tx, rx) = oneshot::channel();
     state.flows.0.lock().await.insert(nonce.clone(), tx);
 
-    let url = microsoft::authorize_url(&pkce.challenge, &nonce, login_hint, force_consent);
+    let url = microsoft::authorize_url(&pkce.challenge, &nonce, login_hint, prompt);
     if let Err(e) = app.opener().open_url(&url, None::<&str>) {
         state.flows.0.lock().await.remove(&nonce);
         return Err(ApiError::new(ErrorKind::Other, format!("Couldn't open the browser: {e}")));
@@ -48,7 +48,7 @@ async fn authorize(app: &AppHandle, login_hint: Option<&str>, force_consent: boo
 
 /// Add a Microsoft account via browser sign-in.
 pub async fn add_microsoft_account(app: &AppHandle, lookback: SyncLookback) -> Result<Account, ApiError> {
-    let (code, verifier) = authorize(app, None, false).await?;
+    let (code, verifier) = authorize(app, None, microsoft::Prompt::SelectAccount).await?;
     let (tokens, email, display_name) = microsoft::exchange_code(&code, &verifier).await?;
 
     let state = app.state::<AppState>();
@@ -80,7 +80,7 @@ pub async fn reauthorize_microsoft(app: &AppHandle, account_id: &str) -> Result<
         .find(|a| a.id == account_id)
         .ok_or_else(|| ApiError::not_found("Account not found"))?;
 
-    let (code, verifier) = authorize(app, Some(&account.email), true).await?;
+    let (code, verifier) = authorize(app, Some(&account.email), microsoft::Prompt::Consent).await?;
     let (tokens, email, _) = microsoft::exchange_code(&code, &verifier).await?;
     if !email.eq_ignore_ascii_case(&account.email) {
         return Err(ApiError::invalid(format!(

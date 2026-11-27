@@ -94,6 +94,18 @@ The detailed record of what was delivered is in **Delivered** at the end.
 - **IMAP drafts on send.** IMAP leaves the server copy of a sent draft in
   Drafts (Graph sends the draft itself). Delete it by `X-Draft-Id` after
   sending.
+- **FOLLOW-UP: Sign in with Google for Gmail** (user asked 2026-11-27).
+  Needs a Google Cloud OAuth client (Desktop app type) created in the
+  user's own Google account, publishing status "In production" (Testing
+  mode refresh tokens expire after 7 days; unverified apps show a warning
+  and are capped at 100 users). Google requires a loopback redirect
+  (`http://127.0.0.1:<port>`), not `tokushi://`, so this goes with the
+  item below. Scope `https://mail.google.com/` for IMAP/SMTP XOAUTH2.
+- **Loopback sign-in redirect for Microsoft.** Receive the code on
+  `http://localhost:<port>` and show "Signed in, you can close this tab"
+  instead of leaving the consent page up. Requires `http://localhost`
+  under Authentication → Mobile and desktop applications in the Azure app
+  registration first (switching before that breaks sign-in).
 - **Gmail OAuth (phase 6).** Needs a Google Cloud OAuth client. Gmail mail
   scopes are "restricted": public use requires Google verification plus an
   annual security assessment. Unverified apps in "Testing" mode get refresh

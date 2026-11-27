@@ -64,9 +64,19 @@ struct TokenError {
     error_description: String,
 }
 
-/// Browser URL for sign-in.  `login_hint` + `force_consent` re-authorise an
-/// existing account (e.g. to grant newly added scopes).
-pub fn authorize_url(challenge: &str, state: &str, login_hint: Option<&str>, force_consent: bool) -> String {
+/// How the sign-in page should behave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompt {
+    /// Adding an account: always show the account picker, so a browser
+    /// already signed in to one account can add another.
+    SelectAccount,
+    /// Signing in again to an account (expired session or new scopes).
+    Consent,
+}
+
+/// Browser URL for sign-in.  `login_hint` pre-fills the account when signing
+/// in again.
+pub fn authorize_url(challenge: &str, state: &str, login_hint: Option<&str>, prompt: Prompt) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).expect("valid endpoint");
     {
         let mut q = url.query_pairs_mut();
@@ -76,12 +86,16 @@ pub fn authorize_url(challenge: &str, state: &str, login_hint: Option<&str>, for
             .append_pair("scope", &format!("{OIDC_SCOPES} {GRAPH_SCOPES}"))
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256")
-            .append_pair("state", state);
+            .append_pair("state", state)
+            .append_pair(
+                "prompt",
+                match prompt {
+                    Prompt::SelectAccount => "select_account",
+                    Prompt::Consent => "consent",
+                },
+            );
         if let Some(hint) = login_hint {
             q.append_pair("login_hint", hint);
-        }
-        if force_consent {
-            q.append_pair("prompt", "consent");
         }
     }
     url.to_string()
@@ -250,9 +264,11 @@ mod tests {
 
     #[test]
     fn authorize_url_has_pkce_and_hint() {
-        let url = authorize_url("chal", "st", Some("me@corp.com"), true);
+        let url = authorize_url("chal", "st", Some("me@corp.com"), Prompt::Consent);
         assert!(url.contains("code_challenge=chal") && url.contains("state=st"));
         assert!(url.contains("login_hint=me%40corp.com") && url.contains("prompt=consent"));
+        let add = authorize_url("chal", "st", None, Prompt::SelectAccount);
+        assert!(add.contains("prompt=select_account") && !add.contains("login_hint"));
     }
 
     #[tokio::test]

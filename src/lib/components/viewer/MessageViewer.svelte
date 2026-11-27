@@ -59,17 +59,33 @@
       .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');
   }
 
+  // The email frame gets keyboard focus while the pointer is over it (so it
+  // scrolls without a click); this passes app shortcuts back to the app.
+  const KEY_BRIDGE = `(function () {
+    document.addEventListener('keydown', function (e) {
+      var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
+      var app = e.key === 'Delete' || e.key === 'Escape'
+        || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f'));
+      if (!app) return;
+      e.preventDefault();
+      parent.postMessage({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } }, '*');
+    }, true);
+  })();`;
+
+  function script(id: string, code: string): string {
+    return `<scr\x69pt id="${id}">${code}<\/scr\x69pt>`;
+  }
+
   function headInject(dark: boolean): string {
     if (dark) {
-      const scriptOpen  = '<scr\x69pt id="__tokushi_dark_reader">';
-      const scriptClose = '<\/scr\x69pt>';
       return [
         '<meta name="color-scheme" content="dark">',
         `<style id="__tokushi_reset">${LAYOUT_RESET}</style>`,
         '<style id="__tokushi_dark_base">',
         '  html, body { background: #1a1c1e !important; color: #e8e3dc !important; }',
         '</style>',
-        scriptOpen + darkReaderScript + scriptClose,
+        script('__tokushi_dark_reader', darkReaderScript),
+        script('__tokushi_keys', KEY_BRIDGE),
       ].join('\n');
     } else {
       return [
@@ -78,12 +94,14 @@
         `  :root { color-scheme: light !important; }`,
         LAYOUT_RESET,
         '</style>',
+        script('__tokushi_keys', KEY_BRIDGE),
       ].join('\n');
     }
   }
 
   function preprocessHtml(raw: string, dark: boolean): string {
-    const clean = dark ? sanitizeEmailHtml(raw) : raw;
+    // Emails never get to run their own scripts (only ours are injected).
+    const clean = sanitizeEmailHtml(raw);
     const inject = headInject(dark);
     if (/<head(\s[^>]*)?>/.test(clean)) {
       return clean.replace(/<head(\s[^>]*)?>/i, (m) => m + inject);
