@@ -7,6 +7,7 @@ mod loopback;
 mod events;
 mod oauth;
 mod providers;
+mod tray;
 
 use std::sync::Arc;
 
@@ -76,6 +77,9 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_message_tags,
             list_tag_definitions,
             create_tag_definition,
+            set_window_behavior,
+            window_support,
+            quit_app,
         ])
         .typ::<CoreEvent>()
         .typ::<ApiError>()
@@ -120,11 +124,12 @@ pub fn run() {
             if let Some(url) = argv.iter().find(|a| a.starts_with("tokushi://")) {
                 oauth::handle_deep_link(app, url);
             }
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
-            }
+            // Also how a window hidden in the tray comes back when there's no tray to click.
+            tray::show_main(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .manage(tray::WindowBehavior::default())
+        .on_window_event(tray::on_window_event)
         .invoke_handler(specta.invoke_handler())
         .setup(move |app| {
             specta.mount_events(app);
@@ -148,6 +153,7 @@ pub fn run() {
             ));
             app.manage(AppState { service: service.clone(), flows: Default::default() });
             tauri::async_runtime::spawn(async move { service.start().await });
+            tray::setup(app);
 
             // Dev builds register the URL scheme at runtime; installers do it at install time.
             #[cfg(debug_assertions)]

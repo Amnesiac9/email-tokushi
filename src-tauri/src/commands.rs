@@ -12,7 +12,7 @@ use tokushi_core::types::{
 };
 use tokushi_core::ApiError;
 
-use crate::{files, oauth, AppState};
+use crate::{files, oauth, tray, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -397,4 +397,28 @@ pub async fn open_link(app: AppHandle, url: String) -> Res<()> {
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|e| ApiError::new(tokushi_core::ErrorKind::Other, format!("Couldn't open the browser: {e}")))
+}
+
+// ── Window and tray ──────────────────────────────────────────────────────────
+
+/// Whether closing / minimizing the window hides it in the tray (Tokushi
+/// keeps running and syncing) instead of quitting / minimizing.
+#[tauri::command]
+#[specta::specta]
+pub fn set_window_behavior(behavior: State<'_, tray::WindowBehavior>, close_to_tray: bool, minimize_to_tray: bool) {
+    behavior.set(close_to_tray, minimize_to_tray);
+}
+
+/// What the desktop supports (tray icon; being told about minimizing).
+#[tauri::command]
+#[specta::specta]
+pub fn window_support(app: AppHandle) -> tray::WindowSupport {
+    tray::support(&app)
+}
+
+/// Quit, even when closing the window would only hide it.
+#[tauri::command]
+#[specta::specta]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
 }

@@ -16,7 +16,7 @@ tokushi-imap = { workspace = true }
 tokushi-auth = { workspace = true }
 tokushi-graph = { workspace = true }
 
-tauri                        = { version = "2", features = [] }
+tauri                        = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener          = "2"
 tauri-plugin-deep-link       = "2"
 tauri-plugin-single-instance = "2"

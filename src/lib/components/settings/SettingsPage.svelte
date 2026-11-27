@@ -5,6 +5,7 @@
   import ComposingPanel from './panels/ComposingPanel.svelte';
   import NotificationsPanel from './panels/NotificationsPanel.svelte';
   import AppearancePanel from './panels/AppearancePanel.svelte';
+  import WindowPanel from './panels/WindowPanel.svelte';
   import AccountsPanel from './panels/AccountsPanel.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
 
@@ -50,6 +51,8 @@
           <NotificationsPanel />
         {:else if nav.category === 'appearance'}
           <AppearancePanel />
+        {:else if nav.category === 'window'}
+          <WindowPanel />
         {:else if nav.category === 'accounts'}
           <AccountsPanel />
         {/if}

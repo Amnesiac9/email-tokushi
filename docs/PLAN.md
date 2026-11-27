@@ -76,6 +76,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Security | Email HTML cleaned with DOMParser (scripts, handlers, frames, objects, redirects, `javascript:` URLs removed); per-frame CSP (Tokushi scripts by nonce only, no network, remote images/CSS/fonts only when allowed); remote images blocked by default (Show images / Always from sender / setting); link address shown on hover; warning when a link's text names a different site; frames sandboxed without popups | ✅ Done 2026-11-27 (tested in-app with a hostile email and a local request logger) |
 | 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (forwarding, attachments and Mark all as read tried live) |
 | Gaps | Received attachments (list, open, save to Downloads; paperclip in the list); IMAP attachment guess (`multipart/mixed`); IMAP moves keep the local row (tags survive delete / undo); IMAP drafts get `\Draft` and are removed from the server after sending or discarding; "Load older messages from the server" (beyond the sync window, kept a day); server message counts per folder; Favorites in any order across accounts (live drag reorder); Tab from To skips the Cc / Bcc buttons | ✅ Done 2026-11-27 |
+| Tray | System tray icon (Show, Check for new mail, Quit); closing the window hides it in the tray (setting, on by default); minimize to tray (setting, off; not possible on Wayland); Ctrl+Q quits; a second launch shows the window | ✅ Done 2026-11-27 |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 | 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
 
@@ -307,6 +308,16 @@ Behaviour worth knowing:
   input. Links open through `openEmailLink`: http(s) in the browser (with
   the mismatch warning in `linkGuard`), `mailto:` as a new email, anything
   else ignored.
+- **Tray** (`src-tauri/src/tray.rs`). Tauri's `tray-icon` (Linux:
+  libayatana-appindicator, a deb dependency). The frontend sends Settings →
+  Window & tray (`closeToTray`, default on; `minimizeToTray`, default off)
+  with `set_window_behavior`; `on_window_event` hides the main window on
+  close, and on minimize where it's reported (a `Resized` event with
+  `is_minimized`). GTK on Wayland is never told about minimizing (checked on
+  GNOME), so the setting is disabled there (`window_support`). Without a
+  tray icon the window closes normally. Linux trays only show the menu (no
+  click events). Tray Quit, Ctrl+Q (`quit_app`) quit; launching again shows
+  the hidden window (single-instance).
 - **WebKitGTK on Wayland.** The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
   unless it's already set: with the DMABUF renderer the window could stay
   blank (the page rendered, nothing reached the screen).

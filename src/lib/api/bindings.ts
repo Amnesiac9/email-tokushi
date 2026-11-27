@@ -104,6 +104,15 @@ export const commands = {
 	listTagDefinitions: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<TagDefinition[]>("list_tag_definitions", { accountId }, options),
 	/**  Add a tag to the account's server-side tag list (best effort). */
 	createTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_tag_definition", { accountId, tag }, options),
+	/**
+	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
+	 *  keeps running and syncing) instead of quitting / minimizing.
+	 */
+	setWindowBehavior: (closeToTray: boolean, minimizeToTray: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_behavior", { closeToTray, minimizeToTray }, options),
+	/**  What the desktop supports (tray icon; being told about minimizing). */
+	windowSupport: (options?: InvokeOptions) => __TAURI_INVOKE<WindowSupport>("window_support", undefined, options),
+	/**  Quit, even when closing the window would only hide it. */
+	quitApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit_app", undefined, options),
 };
 
 /* Constants */
@@ -424,3 +433,14 @@ export type TagDefinition = {
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  What this desktop supports, for the settings page. */
+export type WindowSupport = {
+	/**  The tray icon was created. */
+	tray: boolean,
+	/**
+	 *  The app is told when its window is minimized.  GTK on Wayland never
+	 *  is, so minimizing to the tray can't work there.
+	 */
+	minimize_detected: boolean,
+};

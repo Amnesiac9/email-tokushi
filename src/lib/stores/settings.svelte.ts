@@ -39,6 +39,10 @@ export interface GeneralSettings {
   appTheme:              AppTheme;
   emailTheme:            EmailTheme;
   listSort:              MessageSort;
+  /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
+  closeToTray:           boolean;
+  /** Minimizing the window hides it in the tray (where the desktop reports minimizing). */
+  minimizeToTray:        boolean;
 }
 
 export interface AccountSettings {
@@ -73,6 +77,8 @@ const DEFAULTS: StorageShape = {
     appTheme:             'system',
     emailTheme:           'app',
     listSort:             'newest',
+    closeToTray:          true,
+    minimizeToTray:       false,
   },
   accounts: {},
 };
