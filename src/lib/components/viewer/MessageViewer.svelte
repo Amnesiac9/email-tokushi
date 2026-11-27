@@ -1,6 +1,7 @@
 <script lang="ts">
   import MessageHeader from './MessageHeader.svelte';
   import EmailWebView from './EmailWebView.svelte';
+  import AttachmentBar from './AttachmentBar.svelte';
   import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
   import MessageActionBar from './MessageActionBar.svelte';
@@ -194,6 +195,12 @@
         <span>{replyLabel(reply)}</span>
         <button class="replied-view" onclick={() => viewReply(reply)}>View reply</button>
       </div>
+    {/if}
+
+    {#if messageStore.selectedAttachments.length > 0}
+      {#key messageStore.selectedMessage.id}
+        <AttachmentBar messageId={messageStore.selectedMessage.id} files={messageStore.selectedAttachments} />
+      {/key}
     {/if}
 
     <!-- Email view area — hidden in fullscreen compose mode -->

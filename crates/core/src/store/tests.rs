@@ -26,7 +26,7 @@ fn remote(id: &str, date: &str) -> RemoteMessage {
 }
 
 fn folder(id: &str) -> Folder {
-    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None, unread_count: None }
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None, unread_count: None, total_count: None }
 }
 
 async fn store_with_account() -> Store {
@@ -206,6 +206,52 @@ async fn prune_before_drops_old_mail_only() {
     assert_eq!(pruned, vec![PrunedFolder { folder_id: "INBOX".into(), removed: 1 }]);
     let left: Vec<_> = store.cached_flags("a", "INBOX").await.unwrap().into_iter().map(|(id, _)| id).collect();
     assert!(left.contains(&"new".to_string()) && left.contains(&"odd".to_string()) && left.len() == 2);
+}
+
+#[tokio::test]
+async fn prune_keeps_mail_loaded_on_request_until_its_time() {
+    let store = store_with_account().await;
+    store
+        .upsert_remote("a", "INBOX", &[remote("kept", "2025-01-01T00:00:00+00:00"), remote("due", "2025-01-02T00:00:00+00:00")])
+        .await
+        .unwrap();
+    store.keep_until("a", "INBOX", &["kept".into()], "2999-01-01T00:00:00Z").await.unwrap();
+    store.keep_until("a", "INBOX", &["due".into()], "2000-01-01T00:00:00Z").await.unwrap();
+    assert_eq!(store.oldest_date("a", "INBOX").await.unwrap().as_deref(), Some("2025-01-01T00:00:00+00:00"));
+    let pruned = store.prune_before("a", chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()).await.unwrap();
+    assert_eq!(pruned, vec![PrunedFolder { folder_id: "INBOX".into(), removed: 1 }]);
+    let left: Vec<_> = store.cached_flags("a", "INBOX").await.unwrap().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(left, ["kept"]);
+}
+
+#[tokio::test]
+async fn listed_attachments_decide_has_attachments() {
+    use crate::types::MessageAttachment;
+    let store = store_with_account().await;
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
+    assert_eq!(store.cached_attachments(id).await.unwrap(), None);
+
+    let file = MessageAttachment { id: "0".into(), name: "q.pdf".into(), content_type: "application/pdf".into(), size: 5 };
+    assert!(store.set_attachments(id, std::slice::from_ref(&file)).await.unwrap(), "has_attachments changed");
+    assert_eq!(store.cached_attachments(id).await.unwrap(), Some(vec![file]));
+
+    // A later sync guessing otherwise doesn't override the listed files.
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    assert!(store.message(id).await.unwrap().unwrap().summary.has_attachments);
+
+    store.clear_body_cache("a").await.unwrap();
+    assert_eq!(store.cached_attachments(id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn folder_total_is_recorded() {
+    let store = store_with_account().await;
+    store.replace_folders("a", &[folder("INBOX")]).await.unwrap();
+    assert_eq!(store.folders("a").await.unwrap()[0].total_count, None);
+    assert!(store.set_folder_total("a", "INBOX", 1234).await.unwrap());
+    assert!(!store.set_folder_total("a", "INBOX", 1234).await.unwrap(), "unchanged");
+    assert_eq!(store.folders("a").await.unwrap()[0].total_count, Some(1234));
 }
 
 #[tokio::test]

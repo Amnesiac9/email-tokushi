@@ -5,7 +5,7 @@ use anyhow::Result;
 use async_imap::types::Fetch;
 use mailparse::MailHeaderMap;
 use tokushi_core::provider::{format_addresses, FileAttachment, RemoteMessage};
-use tokushi_core::types::{Flags, MessageBody};
+use tokushi_core::types::{Flags, MessageAttachment, MessageBody};
 
 // ── Folders ──────────────────────────────────────────────────────────────────
 
@@ -142,6 +142,7 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
     let uid = fetch.uid?;
 
     let in_reply_to = envelope.in_reply_to.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+    let content_type = header_value(fetch.header().unwrap_or_default(), "Content-Type");
     let conversation_id = thread_root(
         &header_value(fetch.header().unwrap_or_default(), "References"),
         in_reply_to.as_deref().unwrap_or_default(),
@@ -155,7 +156,7 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
         from_address,
         date,
         flags,
-        has_attachments: false,
+        has_attachments: likely_has_files(&content_type),
         preview,
         internet_message_id,
         categories: None,
@@ -163,6 +164,13 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
         to: Some(envelope_list(&envelope.to)),
         cc: Some(envelope_list(&envelope.cc)),
     })
+}
+
+/// Whether a message probably carries files, from its top-level Content-Type
+/// (`multipart/mixed`).  A guess until the message is opened: then the parts
+/// themselves are listed (signed mail with files is missed until then).
+pub(crate) fn likely_has_files(content_type: &str) -> bool {
+    mailparse::parse_content_type(content_type).mimetype.eq_ignore_ascii_case("multipart/mixed")
 }
 
 fn header_value(headers: &[u8], name: &str) -> String {
@@ -192,15 +200,18 @@ pub(crate) fn thread_root(references: &str, in_reply_to: &str, message_id: Optio
 
 // ── Message body ─────────────────────────────────────────────────────────────
 
-/// Parse downloaded MIME bytes into an HTML/text body **and** a map of
-/// Content-ID → data-URI for any inline images.
-///
-/// Both artifacts are extracted in a single `mailparse` call so the raw bytes
-/// are only traversed once.  `MessageBody.html` is returned with `cid:`
-/// references *intact*; the caller is responsible for caching the CID map.
-pub fn parse_body_with_images(
-    raw: &[u8],
-) -> Result<(MessageBody, std::collections::HashMap<String, String>)> {
+/// A downloaded message, parsed once.
+pub struct ParsedMessage {
+    pub body:          MessageBody,
+    /// Content-ID (lower-case) → `data:` URI for inline images.  `cid:`
+    /// references in the HTML are left intact.
+    pub inline_images: std::collections::HashMap<String, String>,
+    /// Attached files, in [`parse_attachments`] order.
+    pub files:         Vec<FileAttachment>,
+}
+
+/// Parse downloaded MIME bytes into the body, inline images and files.
+pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
     let parsed = mailparse::parse_mail(raw)
         .map_err(|e| anyhow::anyhow!("MIME parse error: {}", e))?;
 
@@ -210,10 +221,26 @@ pub fn parse_body_with_images(
         html.as_deref().map(|s| s.len()).unwrap_or(0),
         text.as_deref().map(|s| s.len()).unwrap_or(0),);
 
-    let mut cid_map = std::collections::HashMap::new();
-    collect_cid_images_recursive(&parsed, &mut cid_map);
+    let mut inline_images = std::collections::HashMap::new();
+    collect_cid_images_recursive(&parsed, &mut inline_images);
+    let mut files = Vec::new();
+    collect_attachments(&parsed, &mut files);
 
-    Ok((MessageBody { html, text }, cid_map))
+    Ok(ParsedMessage { body: MessageBody { html, text }, inline_images, files })
+}
+
+/// The files without their data; ids are positions in `files`.
+pub fn file_list(files: &[FileAttachment]) -> Vec<MessageAttachment> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| MessageAttachment {
+            id:           i.to_string(),
+            name:         f.name.clone(),
+            content_type: f.content_type.clone(),
+            size:         f.data.len().min(u32::MAX as usize) as u32,
+        })
+        .collect()
 }
 
 // ── mailparse-based MIME body extractor ───────────────────────────────────────
@@ -328,8 +355,9 @@ fn collect_attachments(part: &mailparse::ParsedMail, out: &mut Vec<FileAttachmen
         return;
     }
     if let Ok(data) = part.get_body_raw() {
+        let fallback = if ct == "message/rfc822" { "Attached message.eml" } else { "attachment" };
         out.push(FileAttachment {
-            name: name.unwrap_or_else(|| "attachment".into()),
+            name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| fallback.into()),
             content_type: ct,
             data,
         });
@@ -629,6 +657,25 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!((files[0].name.as_str(), files[0].content_type.as_str()), ("q.pdf", "application/pdf"));
         assert_eq!(files[0].data, b"%PDF-");
+    }
+
+    #[test]
+    fn lists_files_with_positions_as_ids() {
+        let raw = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nHi\r\n--m\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--m\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\nSubject: x\r\n\r\nbody\r\n--m--\r\n";
+        let parsed = parse_message(raw).unwrap();
+        assert_eq!(parsed.body.text.as_deref().map(str::trim), Some("Hi"));
+        let list = file_list(&parsed.files);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].id.as_str(), list[0].name.as_str(), list[0].size), ("0", "a.pdf", 5));
+        assert_eq!((list[1].id.as_str(), list[1].name.as_str()), ("1", "Attached message.eml"));
+    }
+
+    #[test]
+    fn guesses_files_from_content_type() {
+        assert!(likely_has_files("multipart/mixed; boundary=\"x\""));
+        assert!(!likely_has_files("multipart/alternative; boundary=x"));
+        assert!(!likely_has_files("text/html; charset=utf-8"));
+        assert!(!likely_has_files(""));
     }
 
     #[test]

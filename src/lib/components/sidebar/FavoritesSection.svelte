@@ -1,6 +1,8 @@
 <script lang="ts">
   import FolderItem from './FolderItem.svelte';
-  import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
+  import { favoriteKey, folderStore, parseFavoriteKey, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { untrack } from 'svelte';
@@ -9,10 +11,21 @@
   import { folderMenu, unifiedMenu } from '$lib/menus';
   import type { Folder } from '$lib/api';
 
-  /** Every account's favorites, in account order. */
-  const favorites = $derived(
-    accountStore.accounts.flatMap(a => folderStore.getFavorites(a.id).map(folder => ({ account: a, folder })))
-  );
+  /**
+   * The order shown: while a folder is dragged over Favorites, with it moved
+   * to where it would land (rows slide out of its way); otherwise the saved
+   * order.
+   */
+  let preview = $state<string[] | null>(null);
+  const order = $derived(preview ?? folderStore.favoriteKeys);
+
+  /** Favorites with their accounts and folders (ones not loaded yet are skipped). */
+  const favorites = $derived(order.flatMap(key => {
+    const { accountId, folderId } = parseFavoriteKey(key);
+    const account = accountStore.accounts.find(a => a.id === accountId);
+    const folder = folderStore.getFolders(accountId).find(f => f.id === folderId);
+    return account && folder ? [{ key, account, folder }] : [];
+  }));
 
   /** All Inboxes, when there's more than one account to combine. */
   const showUnified = $derived(accountStore.accounts.length > 1 && folderStore.unifiedAccounts.length > 0);
@@ -34,10 +47,12 @@
     });
   });
 
-  // ── Drag and drop: reorder favorites within an account; folders dragged
-  //    in from an account become favorites ─────────────────────────────────
-  let dropTarget = $state<{ accountId: string; id: string; pos: 'before' | 'after' } | null>(null);
+  // ── Drag and drop: arrange Favorites freely (across accounts); folders
+  //    dragged in from an account become favorites ─────────────────────────
   let dropHeader = $state(false);
+
+  /** The dragged folder's key, if a folder is being dragged. */
+  const dragKey = $derived(folderStore.drag ? favoriteKey(folderStore.drag.accountId, folderStore.drag.folderId) : null);
 
   function startDrag(e: DragEvent, accountId: string, folderId: string) {
     folderStore.drag = { accountId, folderId, from: 'favorites' };
@@ -45,73 +60,83 @@
     e.dataTransfer!.setData('text/plain', folderId);
   }
 
-  function dragOver(e: DragEvent, accountId: string, folderId: string) {
-    // Favorites are ordered within their account.
-    if (folderStore.drag?.accountId !== accountId) return;
+  /** Move the dragged folder next to the row under the pointer. */
+  function rowDragOver(e: DragEvent, key: string) {
+    const drag = dragKey;
+    if (!drag) return;
     e.preventDefault();
     e.dataTransfer!.dropEffect = 'move';
     dropHeader = false;
+    if (key === drag) return;
+    const base = preview ?? folderStore.favoriteKeys;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    dropTarget = { accountId, id: folderId, pos: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
+    const upper = e.clientY < rect.top + rect.height / 2;
+    const from = base.indexOf(drag);
+    const to = base.indexOf(key);
+    // A row swaps once the pointer passes its middle, so the row sliding
+    // away under the pointer doesn't swap straight back.
+    if (from !== -1 && ((from < to && upper) || (from > to && !upper))) return;
+    const list = base.filter(k => k !== drag);
+    const after = from === -1 ? !upper : from < to;
+    list.splice(list.indexOf(key) + (after ? 1 : 0), 0, drag);
+    if (list.length !== base.length || list.some((k, i) => k !== base[i])) preview = list;
   }
 
-  function drop(e: DragEvent, accountId: string, targetId: string) {
-    e.preventDefault();
-    const drag = folderStore.drag;
-    if (!drag || drag.accountId !== accountId) return;
-    let insertBefore: string | null = targetId;
-    if (dropTarget?.pos === 'after') {
-      const own = folderStore.getFavorites(accountId);
-      insertBefore = own[own.findIndex(f => f.id === targetId) + 1]?.id ?? null;
-    }
-    if (!folderStore.isFavorite(accountId, drag.folderId)) folderStore.toggleFavorite(accountId, drag.folderId);
-    if (insertBefore !== drag.folderId) folderStore.reorderFavorites(accountId, drag.folderId, insertBefore);
-    dragEnd();
-  }
-
-  /** A folder dropped on the header joins Favorites at the end of its account's. */
+  /** The header puts the dragged folder first. */
   function headerDragOver(e: DragEvent) {
-    if (folderStore.drag?.from !== 'account') return;
+    const drag = dragKey;
+    if (!drag) return;
     e.preventDefault();
     e.dataTransfer!.dropEffect = 'move';
-    dropTarget = null;
     dropHeader = true;
+    const base = preview ?? folderStore.favoriteKeys;
+    if (base[0] !== drag) preview = [drag, ...base.filter(k => k !== drag)];
   }
 
-  function headerDrop(e: DragEvent) {
+  /** Gaps between rows accept the drop too (where the preview shows it). */
+  function sectionDragOver(e: DragEvent) {
+    if (dragKey && preview) e.preventDefault();
+  }
+
+  function drop(e: DragEvent) {
     e.preventDefault();
     const drag = folderStore.drag;
-    if (drag && !folderStore.isFavorite(drag.accountId, drag.folderId)) {
-      folderStore.toggleFavorite(drag.accountId, drag.folderId);
+    const arranged = preview;
+    if (drag && arranged) {
+      if (!folderStore.isFavorite(drag.accountId, drag.folderId)) folderStore.toggleFavorite(drag.accountId, drag.folderId);
+      folderStore.setFavoriteOrder(arranged);
     }
     dragEnd();
   }
 
   function dragEnd() {
     folderStore.drag = null;
-    dropTarget = null;
+    preview = null;
     dropHeader = false;
   }
 
+  /** A folder dragged in from an account and back out isn't added. */
   function sectionLeave(e: DragEvent) {
-    const related = e.relatedTarget as Node | null;
-    if (!related || !(e.currentTarget as HTMLElement).contains(related)) {
-      dropTarget = null;
-      dropHeader = false;
-    }
+    // Moving between rows fires this too (WebKit gives no relatedTarget).
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return;
+    dropHeader = false;
+    if (folderStore.drag?.from === 'account') preview = null;
   }
-
-  const isDropLine = (accountId: string, id: string, pos: 'before' | 'after') =>
-    dropTarget?.accountId === accountId && dropTarget.id === id && dropTarget.pos === pos;
 </script>
 
-<div class="favorites" role="list" ondragleave={sectionLeave}>
+<div
+  class="favorites"
+  role="list"
+  ondragover={sectionDragOver}
+  ondrop={drop}
+  ondragleave={sectionLeave}
+>
   <div
     class="section-hdr"
     class:section-drop={dropHeader}
     role="group"
     ondragover={headerDragOver}
-    ondrop={headerDrop}
   >
     <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="opacity:0.5;flex-shrink:0">
       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
@@ -131,29 +156,23 @@
     />
   {/if}
 
-  {#each favorites as { account, folder } (`${account.id}/${folder.id}`)}
-    {#if isDropLine(account.id, folder.id, 'before')}
-      <div class="drop-line"></div>
-    {/if}
-    <FolderItem
-      {folder}
-      subtext={accountStore.label(account.id)}
-      title={account.email}
-      color={folderStore.getColor(account.id, folder.id)}
-      oncontextmenu={(e) => contextMenu.open(e, folderMenu(account.id, folder))}
-      active={folderStore.isActive(account.id, folder.id)}
-      isFavorite={true}
-      isDragging={folderStore.drag?.accountId === account.id && folderStore.drag.folderId === folder.id}
-      onclick={() => openFolder(account.id, folder.id)}
-      onToggleFavorite={() => folderStore.toggleFavorite(account.id, folder.id)}
-      ondragstart={(e) => startDrag(e, account.id, folder.id)}
-      ondragover={(e) => dragOver(e, account.id, folder.id)}
-      ondrop={(e) => drop(e, account.id, folder.id)}
-      ondragend={dragEnd}
-    />
-    {#if isDropLine(account.id, folder.id, 'after')}
-      <div class="drop-line"></div>
-    {/if}
+  {#each favorites as { key, account, folder } (key)}
+    <div class="fav-row" role="listitem" animate:flip={{ duration: 180, easing: cubicOut }} ondragover={(e) => rowDragOver(e, key)}>
+      <FolderItem
+        {folder}
+        subtext={accountStore.label(account.id)}
+        title={account.email}
+        color={folderStore.getColor(account.id, folder.id)}
+        oncontextmenu={(e) => contextMenu.open(e, folderMenu(account.id, folder, { inFavorites: true }))}
+        active={folderStore.isActive(account.id, folder.id)}
+        isFavorite={true}
+        isDragging={dragKey === key}
+        onclick={() => openFolder(account.id, folder.id)}
+        onToggleFavorite={() => folderStore.toggleFavorite(account.id, folder.id)}
+        ondragstart={(e) => startDrag(e, account.id, folder.id)}
+        ondragend={dragEnd}
+      />
+    </div>
   {/each}
 
   {#if favorites.length === 0 && !showUnified}
@@ -196,11 +215,4 @@
     opacity: 0.6;
   }
 
-  .drop-line {
-    height: 2px;
-    margin: 1px 8px;
-    border-radius: 1px;
-    background: var(--accent);
-    pointer-events: none;
-  }
 </style>

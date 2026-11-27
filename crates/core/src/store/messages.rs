@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 
 use super::{now_rfc3339, Store};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{FolderRef, Flags, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
+use crate::types::{FolderRef, Flags, MessageAttachment, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
 
 const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, subject, from_name, from_address, date_received,
      is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id, conversation_id,
@@ -397,7 +397,9 @@ impl Store {
                     is_flagged = excluded.is_flagged,
                     is_pinned = excluded.is_pinned,
                     is_completed = excluded.is_completed,
-                    has_attachments = excluded.has_attachments,
+                    -- Once the files are listed (body fetched), the list is the truth.
+                    has_attachments = CASE WHEN attachments IS NOT NULL THEN attachments != '[]'
+                                           ELSE excluded.has_attachments END,
                     preview = excluded.preview,
                     internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id),
                     conversation_id = COALESCE(excluded.conversation_id, conversation_id),
@@ -566,23 +568,24 @@ impl Store {
     pub async fn prune_before(&self, account_id: &str, since: NaiveDate) -> Result<Vec<PrunedFolder>> {
         // Dates are stored as RFC 3339 UTC, so a string comparison is a time comparison.
         let cutoff = format!("{}T00:00:00+00:00", since.format("%Y-%m-%d"));
+        let now = now_rfc3339();
+        // Mail loaded from beyond the window on request stays until `keep_until`.
+        const OUTSIDE: &str = "account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'
+                               AND (keep_until IS NULL OR keep_until < ?)";
         let mut tx = self.pool.begin().await?;
-        let folders: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT folder_id, COUNT(*) FROM messages
-             WHERE account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'
-             GROUP BY folder_id",
-        )
-        .bind(account_id)
-        .bind(&cutoff)
-        .fetch_all(&mut *tx)
-        .await?;
-        sqlx::query(
-            "DELETE FROM messages WHERE account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'",
-        )
-        .bind(account_id)
-        .bind(&cutoff)
-        .execute(&mut *tx)
-        .await?;
+        let folders: Vec<(String, i64)> =
+            sqlx::query_as(&format!("SELECT folder_id, COUNT(*) FROM messages WHERE {OUTSIDE} GROUP BY folder_id"))
+                .bind(account_id)
+                .bind(&cutoff)
+                .bind(&now)
+                .fetch_all(&mut *tx)
+                .await?;
+        sqlx::query(&format!("DELETE FROM messages WHERE {OUTSIDE}"))
+            .bind(account_id)
+            .bind(&cutoff)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(folders
             .into_iter()
@@ -673,6 +676,65 @@ impl Store {
         Ok(())
     }
 
+    /// The message's attached files, if they've been listed.
+    pub async fn cached_attachments(&self, id: i64) -> Result<Option<Vec<MessageAttachment>>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as("SELECT attachments FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|(json,)| json).and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Record the message's attached files (and whether it has any).
+    /// Returns whether `has_attachments` changed.
+    pub async fn set_attachments(&self, id: i64, files: &[MessageAttachment]) -> Result<bool> {
+        let has = !files.is_empty();
+        let (before,): (bool,) = match sqlx::query_as("SELECT has_attachments FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+        {
+            Some(row) => row,
+            None => return Ok(false),
+        };
+        sqlx::query("UPDATE messages SET attachments = ?, has_attachments = ? WHERE id = ?")
+            .bind(serde_json::to_string(files)?)
+            .bind(has)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(before != has)
+    }
+
+    /// Date of the oldest cached message in a folder (RFC 3339 UTC).
+    pub async fn oldest_date(&self, account_id: &str, folder_id: &str) -> Result<Option<String>> {
+        let (date,): (Option<String>,) = sqlx::query_as(
+            "SELECT MIN(date_received) FROM messages
+             WHERE account_id = ? AND folder_id = ? AND date_received GLOB '[0-9]*'",
+        )
+        .bind(account_id)
+        .bind(folder_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(date)
+    }
+
+    /// Keep these messages through prunes until `until` (RFC 3339 UTC).
+    pub async fn keep_until(&self, account_id: &str, folder_id: &str, remote_ids: &[String], until: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for remote_id in remote_ids {
+            sqlx::query("UPDATE messages SET keep_until = ? WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                .bind(until)
+                .bind(account_id)
+                .bind(folder_id)
+                .bind(remote_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn images(&self, id: i64) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT content_id, data_uri FROM message_images WHERE message_id = ?")
@@ -691,7 +753,10 @@ impl Store {
         .bind(account_id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE messages SET body_html = NULL, body_text = NULL, preview = NULL WHERE account_id = ?")
+        sqlx::query(
+            "UPDATE messages SET body_html = NULL, body_text = NULL, preview = NULL, attachments = NULL
+             WHERE account_id = ?",
+        )
             .bind(account_id)
             .execute(&mut *tx)
             .await?;

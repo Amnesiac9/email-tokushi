@@ -27,7 +27,7 @@ impl EventSink for Recorder {
 struct FakeProvider;
 
 fn folder(id: &str, special: Option<&str>) -> Folder {
-    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into), unread_count: None }
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into), unread_count: None, total_count: None }
 }
 
 fn msg(i: u32) -> RemoteMessage {

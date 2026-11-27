@@ -51,6 +51,19 @@ export const commands = {
 	getMessageBody: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageBody>("get_message_body", { messageId }, options),
 	/**  `cid` → `data:` URI for the message's inline images (fast; cached with the body). */
 	getMessageImages: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("get_message_images", { messageId }, options),
+	/**  The message's attached files (not inline images). */
+	listMessageAttachments: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageAttachment[]>("list_message_attachments", { messageId }, options),
+	/**  Download an attached file and open it with the default app. */
+	openAttachment: (messageId: number, attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_attachment", { messageId, attachmentId }, options),
+	/**  Download an attached file to the Downloads folder; returns its path. */
+	saveAttachment: (messageId: number, attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_attachment", { messageId, attachmentId }, options),
+	/**  Show a saved file in the file manager. */
+	showInFolder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_in_folder", { path }, options),
+	/**
+	 *  Download up to `limit` messages older than the folder's cached mail
+	 *  (beyond the sync window).  Returns how many were added.
+	 */
+	loadOlderMessages: (accountId: string, folderId: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("load_older_messages", { accountId, folderId, limit }, options),
 	setMessageRead: (messageId: number, read: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_read", { messageId, read }, options),
 	setMessageFlagged: (messageId: number, flagged: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_flagged", { messageId, flagged }, options),
 	setMessagePinned: (messageId: number, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_pinned", { messageId, pinned }, options),
@@ -220,12 +233,33 @@ export type Folder = {
 	special_use: string | null,
 	/**  Unread messages (from the store; providers leave it `None`). */
 	unread_count?: number | null,
+	/**
+	 *  Messages in the folder on the server, including mail outside the
+	 *  sync window (from the store, once synced; providers leave it `None`).
+	 */
+	total_count?: number | null,
 };
 
 /**  One folder of one account (a unified inbox spans several). */
 export type FolderRef = {
 	account_id: string,
 	folder_id: string,
+};
+
+/**
+ *  A file attached to a received message.  Its data is downloaded when it's
+ *  opened or saved.
+ */
+export type MessageAttachment = {
+	/**
+	 *  The provider's id for the file within its message (Graph: attachment
+	 *  id; IMAP: position among the message's files).
+	 */
+	id: string,
+	name: string,
+	content_type: string,
+	/**  Bytes (approximate for IMAP before download: encoded size). */
+	size: number,
 };
 
 export type MessageBody = {

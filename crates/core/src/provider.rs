@@ -1,12 +1,12 @@
 //! The contract every mail backend (IMAP, Microsoft Graph, ...) implements.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 
-use crate::types::{Flags, Folder, MessageBody, TagDefinition};
+use crate::types::{Flags, Folder, MessageAttachment, MessageBody, TagDefinition};
 
 /// Identifies a message on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +109,9 @@ pub struct FetchedBody {
     pub body:          MessageBody,
     /// `cid` (lower-case, no angle brackets) → `data:` URI.
     pub inline_images: HashMap<String, String>,
+    /// The message's attached files, when fetching the body listed them
+    /// (`None`: ask [`MailProvider::list_attachments`]).
+    pub attachments:   Option<Vec<MessageAttachment>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +190,11 @@ pub trait SyncSink: Send {
     async fn set_unread_count(&mut self, _unread: u32) -> Result<()> {
         Ok(())
     }
+    /// How many messages the folder holds on the server (including mail
+    /// outside the sync window), reported after syncing it.
+    async fn set_total_count(&mut self, _total: u32) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Current credential for a connection.
@@ -217,6 +225,29 @@ pub trait MailProvider: Send + Sync {
 
     /// The message's attached files (not inline images), for forwarding.
     async fn fetch_attachments(&self, _msg: &MessageRef) -> Result<Vec<FileAttachment>> {
+        Ok(Vec::new())
+    }
+
+    /// The message's attached files (not inline images), without their data.
+    async fn list_attachments(&self, _msg: &MessageRef) -> Result<Vec<MessageAttachment>> {
+        Ok(Vec::new())
+    }
+
+    /// One attached file's data (`attachment_id` from `list_attachments`).
+    async fn fetch_attachment(&self, _msg: &MessageRef, _attachment_id: &str) -> Result<Vec<u8>> {
+        Err(anyhow::anyhow!(crate::MailError::NotFound("This account can't download attachments".into())))
+    }
+
+    /// Up to `limit` messages of a folder older than `before` (RFC 3339; the
+    /// oldest cached message's date), newest first, skipping `known` remote
+    /// ids.  Used to show mail from beyond the sync window on request.
+    async fn fetch_older(
+        &self,
+        _folder_id: &str,
+        _before: &str,
+        _known: &HashSet<String>,
+        _limit: u32,
+    ) -> Result<Vec<RemoteMessage>> {
         Ok(Vec::new())
     }
 
@@ -254,6 +285,19 @@ pub trait MailProvider: Send + Sync {
     }
 
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
+
+    /// Remove the server copy of a local draft (sent or discarded).
+    /// `remote_id` is what `save_draft` returned for it.  Providers that find
+    /// drafts another way (IMAP: by `X-Draft-Id`) override this.
+    async fn discard_draft(&self, drafts_folder_id: &str, _draft_id: &str, remote_id: Option<&str>) -> Result<()> {
+        match remote_id {
+            Some(remote_id) => {
+                let msg = MessageRef { folder_id: drafts_folder_id.to_string(), remote_id: remote_id.to_string() };
+                self.delete_permanently(&msg).await
+            }
+            None => Ok(()),
+        }
+    }
 
     /// Create or replace the server copy of a local draft.  `remote_id` is
     /// what this returned for the draft last time; providers that track

@@ -168,8 +168,9 @@
         placeholder="recipient@example.com"
         disabled={draftStore.sending}
       />
-      {#if !ccOpen}<button class="field-toggle" type="button" onclick={() => openRow('cc')}>Cc</button>{/if}
-      {#if !bccOpen}<button class="field-toggle" type="button" onclick={() => openRow('bcc')}>Bcc</button>{/if}
+      <!-- Out of the Tab order: Tab goes from To to Subject (or the open Cc / Bcc rows). -->
+      {#if !ccOpen}<button class="field-toggle" type="button" tabindex="-1" onclick={() => openRow('cc')}>Cc</button>{/if}
+      {#if !bccOpen}<button class="field-toggle" type="button" tabindex="-1" onclick={() => openRow('bcc')}>Bcc</button>{/if}
     </div>
     {#if ccOpen}
       <div class="reply-field-row">

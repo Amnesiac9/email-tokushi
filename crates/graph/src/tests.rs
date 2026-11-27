@@ -96,7 +96,7 @@ fn msg(id: &str, day: u32) -> Value {
 }
 
 fn folder() -> Folder {
-    Folder { id: "F1".into(), name: "Inbox".into(), delimiter: Some("/".into()), special_use: Some("Inbox".into()), unread_count: None }
+    Folder { id: "F1".into(), name: "Inbox".into(), delimiter: Some("/".into()), special_use: Some("Inbox".into()), unread_count: None, total_count: None }
 }
 
 async fn run(api: &FakeGraph, sink: &mut FakeSink, cursor: Option<Value>, since: Option<NaiveDate>) -> Cursor {

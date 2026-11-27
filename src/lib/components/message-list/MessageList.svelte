@@ -65,6 +65,8 @@
   // ── Groups: pinned first, then by date (or sender) ───────────────────────
   /** The account shown ('' for All Inboxes). */
   const aid    = $derived(folderStore.unified ? '' : (accountStore.activeAccountId ?? ''));
+  /** The folder shown (not All Inboxes), for its server message count. */
+  const openFolder = $derived(aid ? folderStore.getFolders(aid).find(f => f.id === folderStore.activeFolder) : undefined);
   const folder = $derived(folderStore.activeFolder ?? '');
   /** Pinned stays collapsed per account (and for All Inboxes) across restarts. */
   const pinnedKey = $derived(`pinned:${aid || 'unified'}`);
@@ -372,6 +374,27 @@
   </div>
 {/if}
 
+<!-- Mail from beyond the sync window, downloaded on request. -->
+{#snippet serverOlder()}
+  <div class="server-older">
+    {#if messageStore.olderError}
+      <span class="server-older-error">{messageStore.olderError}</span>
+    {/if}
+    <button
+      type="button"
+      class="load-older"
+      disabled={messageStore.loadingOlder}
+      onclick={() => messageStore.loadOlder()}
+      title="Mail older than the sync window isn't kept on this computer"
+    >
+      {#if messageStore.loadingOlder}Loading from the server…{:else}Load older messages from the server{/if}
+    </button>
+    {#if openFolder?.total_count != null}
+      <span class="server-older-count">{openFolder.total_count.toLocaleString()} on the server</span>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="list-scroll" bind:this={scrollEl} onscroll={maybeLoadMore}>
   {#if messageStore.loading && messageStore.messages.length === 0}
     <MessageListSkeleton />
@@ -384,6 +407,9 @@
         <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
       </svg>
       <span>{emptyText}</span>
+      {#if (openFolder?.total_count ?? 0) > 0 && messageStore.canLoadOlder(openFolder?.total_count)}
+        {@render serverOlder()}
+      {/if}
       {#if messageStore.filterActive}
         <button type="button" class="list-empty-clear" onclick={() => messageStore.setFilter({ unreadOnly: false, flaggedOnly: false })}>
           Clear filters
@@ -448,6 +474,9 @@
 
     {#if !tailOpen && messageStore.hasMore && !messageStore.loadingMore}
       <button type="button" class="load-older" onclick={() => messageStore.loadMore()}>Load older messages</button>
+    {/if}
+    {#if messageStore.canLoadOlder(openFolder?.total_count)}
+      {@render serverOlder()}
     {/if}
   {/if}
 
@@ -705,6 +734,31 @@
   .load-older {
     display: block;
     margin: 12px auto;
+  }
+
+  .load-older:disabled { cursor: progress; opacity: 0.7; }
+
+  .server-older {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding-bottom: 12px;
+  }
+
+  .server-older .load-older { margin: 12px auto 2px; }
+
+  .server-older-count {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+
+  .server-older-error {
+    margin-top: 10px;
+    max-width: 90%;
+    text-align: center;
+    font-size: var(--text-xs);
+    color: var(--color-error);
   }
 
   /* ── Group headers (sticky within their group while scrolling) ── */

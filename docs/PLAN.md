@@ -74,7 +74,8 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Compose 2 | Replies open over the whole reading pane (Outlook-style; split view remembered) with the quoted original shown read-only under the editor, exactly as it's sent (`get_reply_quote`); outgoing text colours normalised for light and dark readers; saved signatures cleaned the same way; prefs writes refused until prefs have loaded | ✅ Done 2026-11-27 |
 | Compose 3 | Cc / Bcc; file attachments (stored with the draft in `draft_attachments`; SMTP `multipart/mixed`, Graph file attachments with upload sessions over 3 MB); insert image / signature; Reply all and Forward (with the original's files); change From on any draft (signature swapped, old server copy deleted); one header row with Send; customisable reading-pane action bar; message To/Cc synced (migration 021) | ✅ Done 2026-11-27 (attachments and forwarding not yet tried against live mailboxes) |
 | Security | Email HTML cleaned with DOMParser (scripts, handlers, frames, objects, redirects, `javascript:` URLs removed); per-frame CSP (Tokushi scripts by nonce only, no network, remote images/CSS/fonts only when allowed); remote images blocked by default (Show images / Always from sender / setting); link address shown on hover; warning when a link's text names a different site; frames sandboxed without popups | ✅ Done 2026-11-27 (tested in-app with a hostile email and a local request logger) |
-| 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (not yet tested against a live mailbox) |
+| 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (forwarding, attachments and Mark all as read tried live) |
+| Gaps | Received attachments (list, open, save to Downloads; paperclip in the list); IMAP attachment guess (`multipart/mixed`); IMAP moves keep the local row (tags survive delete / undo); IMAP drafts get `\Draft` and are removed from the server after sending or discarding; "Load older messages from the server" (beyond the sync window, kept a day); server message counts per folder; Favorites in any order across accounts (live drag reorder); Tab from To skips the Cc / Bcc buttons | ✅ Done 2026-11-27 |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 | 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
 
@@ -82,24 +83,18 @@ The detailed record of what was delivered is in **Delivered** at the end.
 
 ## Phase 5 follow-ups
 
-- **Live test.** Phase 5 is covered by unit tests with canned responses only.
-  Check against a real mailbox: first sync after the switch (old IMAP
-  folders are replaced by Graph folders and re-downloaded), flags, delete,
-  inline images, drafts, replies and new mail.
+- **Live test.** Forwarding, attachments and Mark all as read have been
+  tried against real mailboxes.  Still to check: flags, delete / undo,
+  inline images, drafts and quoted replies.
 - **Sign in again once more** (Settings → account → Sign in again) to grant
   `MailboxSettings.ReadWrite` (Outlook category list and colours). Until
   then refresh falls back to the scopes already granted: categories still
   sync on messages, but colours come from Tokushi and new tags aren't added
   to Outlook's category list.
-- Folder counts: add `total_count` / `unread_count` to `Folder` from
-  `totalItemCount` / `unreadItemCount`.
 - Batch flag writes through `/$batch` if bulk actions arrive.
 
 ## Later
 
-- **IMAP drafts on send.** IMAP leaves the server copy of a sent draft in
-  Drafts (Graph sends the draft itself). Delete it by `X-Draft-Id` after
-  sending.
 - **FOLLOW-UP: Sign in with Google for Gmail** (user asked 2026-11-27).
   Needs a Google Cloud OAuth client (Desktop app type) created in the
   user's own Google account, publishing status "In production" (Testing
@@ -120,8 +115,6 @@ The detailed record of what was delivered is in **Delivered** at the end.
   `.com` and is editable under Advanced.
 - **Push.** IMAP IDLE on Inbox for "instant" mode; Graph change notifications
   need a public endpoint, so keep delta polling on desktop.
-- **Load older on demand.** "Show older messages from server" beyond the sync
-  window (fetch, don't persist past the next prune).
 - **IMAP server search.** Search is local (FTS5) for IMAP accounts; Graph
   also asks the server. IMAP could run `UID SEARCH TEXT` on Inbox/Archive.
 - **Gmail labels.** IMAP keywords work on Gmail but aren't Gmail labels;
@@ -218,9 +211,10 @@ Behaviour worth knowing:
   UIDVALIDITY is treated as a dead connection (a new Zoho account's
   session returned empty replies).
 - **Undo.** `delete_message` returns a `DeletedMessage`; `undo_delete` moves
-  it back from Trash. Graph keeps the local row (id, tags, body) through
-  both moves (`Store::move_local`); IMAP finds the message in Trash by
-  Message-ID and it re-syncs under a new id. The frontend keeps an undo
+  it back from Trash. The local row (id, tags, body) moves with the message
+  (`Store::move_local`): Graph reports the moved id, IMAP finds it in the
+  destination by Message-ID (`MailService::move_tracked`). Without a
+  Message-ID it re-syncs under a new id. The frontend keeps an undo
   stack (`src/lib/stores/undo.svelte.ts`): Ctrl+Z or the toast.
 
 - **Conversations.** `messages.conversation_id` (migration 020) is Graph
@@ -248,10 +242,14 @@ Behaviour worth knowing:
   and reads `list_unified_messages` / `search_unified_messages`. Messages,
   conversations (`threadKey` = account + conversation id), replies and
   drafts all use the message's own `account_id`, not `activeAccountId`.
-- **Sidebar prefs.** Favorites stay per account (`folder_prefs.favorites`)
-  and show in account order; an account's chevron shows its other folders
-  (`moreExpanded`). Account order is `account_order`; remembered list groups
-  (`pinned:<account id>`, `pinned:unified`) are `list_prefs`.
+- **Sidebar prefs.** Which folders are favorites is per account
+  (`folder_prefs.favorites`); their order in Favorites is one list across
+  accounts (`favorite_order`, keys `<account id>/<folder id>`), independent
+  of account order, which only places favorites the list doesn't have yet
+  (`mergeFavoriteOrder`). An account's own favorites follow the same order.
+  An account's chevron shows its other folders (`moreExpanded`). Account
+  order is `account_order`; remembered list groups (`pinned:<account id>`,
+  `pinned:unified`) are `list_prefs`.
 - **Context menus.** `contextMenu.open(event, items)` (`src/lib/stores/contextMenu.svelte.ts`)
   shows `ContextMenu.svelte` (mounted once in AppShell); the menus are
   built in `src/lib/menus.ts`. Icons: `src/lib/components/ui/icons.ts`.
@@ -269,6 +267,26 @@ Behaviour worth knowing:
   tag lists, list prefs) only save once hydrated. A dev hot reload of a
   store module creates a fresh, unhydrated instance; before this guard its
   defaults overwrote the saved settings (a signature was lost and restored).
+- **Received attachments.** `messages.attachments` (migration 022) caches
+  the file list as JSON (`MessageAttachment`; NULL = not listed yet), filled
+  when the body is fetched (`FetchedBody.attachments`) or by
+  `list_attachments`; once listed it decides `has_attachments`. Graph lists
+  file and item attachments (items download as `.eml`), not inline images;
+  IMAP parses the downloaded message and uses each file's position as its
+  id, so opening or saving downloads the message again. IMAP sync guesses
+  `has_attachments` from a top-level `multipart/mixed` until the message is
+  opened. "Open" writes to `<cache>/attachments/<message id>/` (cleared at
+  start) and opens with the default app (executable kinds are refused:
+  `src-tauri/src/files.rs`); "Save" writes to Downloads with a free name.
+- **Older mail on request.** At the end of a fully loaded folder whose
+  server count (`folders.server_total`, from IMAP EXISTS / Graph
+  `totalItemCount`) is above what's cached, the list offers "Load older
+  messages from the server": `fetch_older` gets 50 messages older than the
+  oldest cached one, stored with `keep_until` = now + 1 day so prunes leave
+  them until then.
+- **IMAP drafts.** Found by `X-Draft-Id`. After APPEND the copy is flagged
+  `\Seen \Draft` (async-imap's APPEND takes no flags); sending or
+  discarding removes it (`discard_draft`, after any upload in progress).
 - **Attachments.** Files are stored in `draft_attachments` (no foreign key:
   a file can be attached before the draft is first saved) and loaded by
   draft id when saving the server draft or sending. Graph keeps the server
@@ -301,8 +319,10 @@ also an ignored test to check migrations against a copy of a real database:
 
 Known gaps:
 
-- No UI for "show older messages from server" beyond the sync window.
-- `has_attachments` is always false for IMAP (needs `BODYSTRUCTURE`).
-- Tags are lost when an IMAP message moves folders (keyed by local id;
-  Graph moves keep the local row).
-- Drafts are appended without the `\Draft` flag (async-imap 0.9 `APPEND` has no flags argument).
+- IMAP's paperclip is a guess until the message is opened (signed mail with
+  files is missed; `multipart/mixed` without files shows one).
+- IMAP downloads the whole message to open or save one file.
+- Files save to Downloads (no "Save as" dialog: that needs
+  `tauri-plugin-dialog`).
+- Older mail loaded on request is pruned a day later (or by a fresh Graph
+  delta round).

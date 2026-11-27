@@ -25,8 +25,8 @@ const BATCH: usize = 100;
 /// Version of the metadata [`fetch_meta`] produces.  Bump it when parsing
 /// improves (e.g. previews): folders synced with an older version re-fetch
 /// metadata for their cached messages once.  3: conversation ids (References).
-/// 4: recipients.
-const META_VERSION: u32 = 4;
+/// 4: recipients.  5: attachment guess (`multipart/mixed`).
+const META_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "since", rename_all = "snake_case")]
@@ -62,7 +62,7 @@ pub struct Cursor {
     pub meta_version: u32,
 }
 
-fn imap_date(d: NaiveDate) -> String {
+pub(crate) fn imap_date(d: NaiveDate) -> String {
     d.format("%-d-%b-%Y").to_string()
 }
 
@@ -177,7 +177,9 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
         }
     };
 
-    // Server unread count for the folder badge (includes mail outside the window).
+    // Server counts (including mail outside the window): unread for the
+    // folder badge, total to offer older mail.
+    sink.set_total_count(mailbox.exists).await?;
     match session.search("UNSEEN").await {
         Ok(unseen) => sink.set_unread_count(unseen.len() as u32).await?,
         Err(e) => tracing::debug!(folder = %folder_id, error = %e, "couldn't count unread messages"),

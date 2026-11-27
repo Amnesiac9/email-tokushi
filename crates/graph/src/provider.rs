@@ -1,6 +1,6 @@
 //! [`MailProvider`] over Microsoft Graph (Outlook.com / Microsoft 365).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
@@ -12,7 +12,7 @@ use tokushi_core::provider::{
     CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, MailProvider, MessageRef, OutgoingMessage,
     RemoteMessage, SyncRequest, SyncSink,
 };
-use tokushi_core::types::{Folder, MessageBody, TagDefinition};
+use tokushi_core::types::{Folder, MessageAttachment, MessageBody, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
@@ -90,6 +90,7 @@ impl GraphProvider {
                     delimiter:   Some("/".into()),
                     special_use: special.get(&f.id).cloned(),
                     unread_count: None,
+                    total_count: None,
                 });
                 if f.child_folder_count > 0 {
                     let children = url_with(
@@ -332,6 +333,31 @@ impl GraphProvider {
     }
 }
 
+/// A listed attachment the user can open: a file or an attached item (not an
+/// inline image or a cloud link).
+fn attachment_meta(a: &serde_json::Value) -> Option<MessageAttachment> {
+    let kind = a["@odata.type"].as_str().unwrap_or_default();
+    let item = kind.ends_with("itemAttachment");
+    if !(item || kind.ends_with("fileAttachment")) || a["isInline"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let mut name = a["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("attachment").to_string();
+    let mut content_type = a["contentType"].as_str().unwrap_or("application/octet-stream").to_string();
+    if item {
+        // Attached mail downloads as MIME.
+        if !name.to_ascii_lowercase().ends_with(".eml") {
+            name.push_str(".eml");
+        }
+        content_type = "message/rfc822".into();
+    }
+    Some(MessageAttachment {
+        id: a["id"].as_str()?.to_string(),
+        name,
+        content_type,
+        size: a["size"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
+    })
+}
+
 /// A 403 on send almost always means Mail.Send wasn't granted (accounts that
 /// signed in before Tokushi asked for it).
 fn send_error(e: anyhow::Error) -> anyhow::Error {
@@ -362,16 +388,75 @@ impl MailProvider for GraphProvider {
     }
 
     async fn fetch_body(&self, msg: &MessageRef) -> Result<FetchedBody> {
-        let url = url_with(&format!("/me/messages/{}", segment(&msg.remote_id)), &[("$select", "body")]);
+        let url = url_with(&format!("/me/messages/{}", segment(&msg.remote_id)), &[("$select", "body,hasAttachments")]);
         let value = self.client.get_value(&url, &[PREFER_HTML_BODY]).await?;
         let body: ItemBody = serde_json::from_value(value["body"].clone()).context("message body")?;
+        // `hasAttachments` ignores inline images, as the file list does.
+        let attachments = match value["hasAttachments"].as_bool() {
+            Some(true) => match self.list_attachments(msg).await {
+                Ok(files) => Some(files),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "couldn't list the message's attachments");
+                    None
+                }
+            },
+            Some(false) => Some(Vec::new()),
+            None => None,
+        };
         let content = body.content.unwrap_or_default();
         let is_html = body.content_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("html"));
         if !is_html {
-            return Ok(FetchedBody { body: MessageBody { html: None, text: Some(content) }, inline_images: HashMap::new() });
+            return Ok(FetchedBody {
+                body: MessageBody { html: None, text: Some(content) },
+                inline_images: HashMap::new(),
+                attachments,
+            });
         }
         let inline_images = self.inline_images(&msg.remote_id, &content).await;
-        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images })
+        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments })
+    }
+
+    /// Files and attached items (mail, events: downloaded as MIME), not
+    /// inline images or cloud links.
+    async fn list_attachments(&self, msg: &MessageRef) -> Result<Vec<MessageAttachment>> {
+        let base = format!("/me/messages/{}/attachments", segment(&msg.remote_id));
+        let mut next = Some(url_with(&base, &[("$select", "id,name,contentType,size,isInline")]));
+        let mut files = Vec::new();
+        while let Some(url) = next.take() {
+            let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+            files.extend(page.value.iter().filter_map(attachment_meta));
+            next = page.next_link;
+        }
+        Ok(files)
+    }
+
+    async fn fetch_attachment(&self, msg: &MessageRef, attachment_id: &str) -> Result<Vec<u8>> {
+        let url = format!("/me/messages/{}/attachments/{}/$value", segment(&msg.remote_id), segment(attachment_id));
+        self.client.get_bytes(&url).await
+    }
+
+    async fn fetch_older(&self, folder_id: &str, before: &str, known: &HashSet<String>, limit: u32) -> Result<Vec<RemoteMessage>> {
+        let before = chrono::DateTime::parse_from_rfc3339(before)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now())
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let url = url_with(
+            &format!("/me/mailFolders/{}/messages", segment(folder_id)),
+            &[
+                ("$filter", &format!("receivedDateTime lt {before}")),
+                ("$orderby", "receivedDateTime desc"),
+                ("$select", MESSAGE_SELECT),
+                ("$top", &limit.to_string()),
+            ],
+        );
+        let page: Page<GraphMessage> = get(&self.client, &url, &[]).await?;
+        Ok(page
+            .value
+            .iter()
+            .filter(|m| !known.contains(&m.id))
+            .filter_map(|m| m.to_remote(false))
+            .collect())
     }
 
     async fn fetch_attachments(&self, msg: &MessageRef) -> Result<Vec<FileAttachment>> {
@@ -560,5 +645,25 @@ impl MailProvider for GraphProvider {
             .await
             .map(drop)
             .map_err(send_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_files_and_items_but_not_inline_images() {
+        let file = json!({ "@odata.type": "#microsoft.graph.fileAttachment", "id": "A1", "name": "q.pdf",
+                           "contentType": "application/pdf", "size": 2048, "isInline": false });
+        let inline = json!({ "@odata.type": "#microsoft.graph.fileAttachment", "id": "A2", "name": "logo.png",
+                             "contentType": "image/png", "size": 10, "isInline": true });
+        let item = json!({ "@odata.type": "#microsoft.graph.itemAttachment", "id": "A3", "name": "Re: plans",
+                           "contentType": null, "size": 900, "isInline": false });
+        let link = json!({ "@odata.type": "#microsoft.graph.referenceAttachment", "id": "A4", "name": "doc" });
+        let listed: Vec<MessageAttachment> = [file, inline, item, link].iter().filter_map(attachment_meta).collect();
+        assert_eq!(listed.len(), 2);
+        assert_eq!((listed[0].id.as_str(), listed[0].name.as_str(), listed[0].size), ("A1", "q.pdf", 2048));
+        assert_eq!((listed[1].name.as_str(), listed[1].content_type.as_str()), ("Re: plans.eml", "message/rfc822"));
     }
 }

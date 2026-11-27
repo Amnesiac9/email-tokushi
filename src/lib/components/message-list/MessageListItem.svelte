@@ -4,6 +4,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import TagPopover from './TagPopover.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
   import { formatListDate } from '$lib/messageList';
   import { clock } from '$lib/stores/clock.svelte';
 
@@ -232,6 +233,9 @@
         </svg>
         Draft
       </span>
+    {/if}
+    {#if message.has_attachments}
+      <span class="msg-attachment" title="Has attachments"><Icon name="paperclip" size={11} /></span>
     {/if}
     <span class="msg-time" title={new Date(message.date).toLocaleString()}>{dateLabel}</span>
   </div>
@@ -498,6 +502,11 @@
   }
 
   /* ── Draft badge ── */
+  .msg-attachment {
+    display: inline-flex;
+    color: var(--text-tertiary);
+  }
+
   .msg-draft-badge {
     display: inline-flex;
     align-items: center;

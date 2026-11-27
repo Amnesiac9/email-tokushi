@@ -1,5 +1,6 @@
 //! [`MailProvider`] over IMAP (reading, flags, moves, drafts) and SMTP (sending).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,14 +9,15 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tokushi_core::account::ServerConfig;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, SyncRequest, SyncSink,
+    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
+    SyncSink,
 };
-use tokushi_core::types::Folder;
+use tokushi_core::types::{Folder, MessageAttachment};
 use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
 use crate::keywords::{tag_keywords, tag_to_keyword};
-use crate::parse::{detect_special_use, parse_attachments, parse_body_with_images};
+use crate::parse::{detect_special_use, file_list, parse_attachments, parse_message};
 use crate::pool::{self, ConnSlot};
 use crate::{smtp, sync};
 
@@ -76,26 +78,67 @@ impl MailProvider for ImapProvider {
     }
 
     async fn fetch_body(&self, msg: &MessageRef) -> Result<FetchedBody> {
-        let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
-        let raw = self
-            .run(FETCH_TIMEOUT, |s| {
-                let folder = folder.clone();
-                Box::pin(async move { download_raw(s, &folder, uid).await })
-            })
-            .await?;
-        let (body, inline_images) = parse_body_with_images(&raw)?;
-        Ok(FetchedBody { body, inline_images })
+        let parsed = parse_message(&self.download(msg).await?)?;
+        Ok(FetchedBody {
+            body:          parsed.body,
+            inline_images: parsed.inline_images,
+            attachments:   Some(file_list(&parsed.files)),
+        })
     }
 
     async fn fetch_attachments(&self, msg: &MessageRef) -> Result<Vec<tokushi_core::provider::FileAttachment>> {
-        let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
-        let raw = self
-            .run(FETCH_TIMEOUT, |s| {
-                let folder = folder.clone();
-                Box::pin(async move { download_raw(s, &folder, uid).await })
+        parse_attachments(&self.download(msg).await?)
+    }
+
+    async fn list_attachments(&self, msg: &MessageRef) -> Result<Vec<MessageAttachment>> {
+        Ok(file_list(&parse_attachments(&self.download(msg).await?)?))
+    }
+
+    /// Downloads the whole message: the id is the file's position in it.
+    async fn fetch_attachment(&self, msg: &MessageRef, attachment_id: &str) -> Result<Vec<u8>> {
+        let files = parse_attachments(&self.download(msg).await?)?;
+        attachment_id
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| files.into_iter().nth(i))
+            .map(|f| f.data)
+            .ok_or_else(|| anyhow!(MailError::NotFound("The attachment wasn't found in the message".into())))
+    }
+
+    /// Messages received before `before`'s day (or on it, if not cached yet),
+    /// newest first by UID.
+    async fn fetch_older(&self, folder_id: &str, before: &str, known: &HashSet<String>, limit: u32) -> Result<Vec<RemoteMessage>> {
+        let day = chrono::DateTime::parse_from_rfc3339(before)
+            .map(|d| d.with_timezone(&chrono::Utc).date_naive())
+            .unwrap_or_else(|_| chrono::Utc::now().date_naive());
+        // BEFORE is by day and exclusive: include that day; cached ones are skipped.
+        let criteria = format!("BEFORE {}", sync::imap_date(day + chrono::Days::new(1)));
+        let folder = folder_id.to_string();
+        let found = self
+            .run(LIST_TIMEOUT, |s| {
+                let (folder, criteria) = (folder.clone(), criteria.clone());
+                Box::pin(async move {
+                    s.select(&folder).await.context("SELECT")?;
+                    Ok(s.uid_search(&criteria).await.context("UID SEARCH")?)
+                })
             })
             .await?;
-        parse_attachments(&raw)
+        let mut uids: Vec<u32> = found.into_iter().filter(|uid| !known.contains(&uid.to_string())).collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(limit as usize);
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let set = sync::compress_uids(uids);
+        self.run(FETCH_TIMEOUT, |s| {
+            let (folder, set) = (folder.clone(), set.clone());
+            Box::pin(async move {
+                let mailbox = s.select(&folder).await.context("SELECT")?;
+                let keywords = mailbox.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate));
+                sync::fetch_meta(s, &set, keywords).await
+            })
+        })
+        .await
     }
 
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()> {
@@ -260,6 +303,20 @@ impl MailProvider for ImapProvider {
         Ok(None)
     }
 
+    /// Drafts are found by their `X-Draft-Id` header.
+    async fn discard_draft(&self, drafts_folder_id: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<()> {
+        let (folder, draft_id) = (drafts_folder_id.to_string(), draft_id.to_string());
+        self.run(WRITE_TIMEOUT, |s| {
+            let (folder, draft_id) = (folder.clone(), draft_id.clone());
+            Box::pin(async move {
+                s.select(&folder).await.context("SELECT")?;
+                let uids = s.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await.context("UID SEARCH")?;
+                delete_uids(s, uids).await
+            })
+        })
+        .await
+    }
+
     async fn send(&self, msg: &OutgoingMessage, _draft_remote_id: Option<&str>) -> Result<()> {
         let credential = self.credentials.credential().await?;
         smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await
@@ -268,6 +325,18 @@ impl MailProvider for ImapProvider {
     async fn close(&self) {
         self.ui.close().await;
         self.sync.close().await;
+    }
+}
+
+impl ImapProvider {
+    /// The whole raw message.
+    async fn download(&self, msg: &MessageRef) -> Result<Vec<u8>> {
+        let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
+        self.run(FETCH_TIMEOUT, |s| {
+            let folder = folder.clone();
+            Box::pin(async move { download_raw(s, &folder, uid).await })
+        })
+        .await
     }
 }
 
@@ -299,6 +368,7 @@ async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
             delimiter:   name.delimiter().map(|c| c.to_string()),
             special_use: detect_special_use(name.name(), name.attributes()),
             unread_count: None,
+            total_count: None,
         })
         .collect())
 }
@@ -346,27 +416,64 @@ async fn expunge(session: &mut ImapSession, uid: u32, uidplus: bool) -> Result<(
     Ok(())
 }
 
+/// Delete messages in the selected folder (the Drafts folder: without
+/// UIDPLUS every `\Deleted` message there is expunged).
+async fn delete_uids(session: &mut ImapSession, uids: HashSet<u32>) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    let set = crate::sync::compress_uids(uids);
+    let responses = session
+        .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
+        .await
+        .context("UID STORE")?
+        .collect::<Vec<_>>()
+        .await;
+    for r in responses {
+        r.context("UID STORE")?;
+    }
+    if session.capabilities().await.context("CAPABILITY")?.has_str("UIDPLUS") {
+        let _ = session.uid_expunge(&set).await.context("UID EXPUNGE")?.collect::<Vec<_>>().await;
+    } else {
+        let _ = session.expunge().await.context("EXPUNGE")?.collect::<Vec<_>>().await;
+    }
+    Ok(())
+}
+
 /// Replace the server copy of a draft: delete messages carrying our
 /// `X-Draft-Id`, then APPEND the new version.
 async fn upsert_draft(session: &mut ImapSession, folder: &str, draft_id: &str, message: &[u8]) -> Result<()> {
     session.select(folder).await.context("SELECT")?;
-    match session.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await {
-        Ok(uids) if !uids.is_empty() => {
-            let set = crate::sync::compress_uids(uids);
-            let _ = session
-                .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
-                .await
-                .context("UID STORE")?
-                .collect::<Vec<_>>()
-                .await;
-            let _ = session.expunge().await.context("EXPUNGE")?.collect::<Vec<_>>().await;
-        }
-        Ok(_) => {}
+    let search = format!("HEADER X-Draft-Id {draft_id}");
+    match session.uid_search(&search).await {
+        Ok(uids) => delete_uids(session, uids).await?,
         // Some servers don't support HEADER search; worst case one extra copy.
         Err(e) => tracing::debug!(error = %e, "draft search failed"),
     }
     let mut full = format!("X-Draft-Id: {draft_id}\r\n").into_bytes();
     full.extend_from_slice(message);
     session.append(folder, &full).await.context("APPEND")?;
+    // async-imap's APPEND takes no flags, so mark the new copy afterwards
+    // (best effort: without `\Draft` it still shows in Drafts).
+    let marked = async {
+        let uids = session.uid_search(&search).await.context("UID SEARCH")?;
+        if !uids.is_empty() {
+            let set = crate::sync::compress_uids(uids);
+            let responses = session
+                .uid_store(&set, "+FLAGS.SILENT (\\Seen \\Draft)")
+                .await
+                .context("UID STORE")?
+                .collect::<Vec<_>>()
+                .await;
+            for r in responses {
+                r.context("UID STORE")?;
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = marked {
+        tracing::debug!(error = %format!("{e:#}"), "couldn't flag the draft as \\Draft");
+    }
     Ok(())
 }

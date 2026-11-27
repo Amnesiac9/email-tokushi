@@ -7,12 +7,12 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageBody, MessageQuery, MessageSummary, MessageTags,
-    NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
+    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
-use crate::{oauth, AppState};
+use crate::{files, oauth, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -229,6 +229,45 @@ pub async fn get_message_body(state: State<'_, AppState>, message_id: i64) -> Re
 #[specta::specta]
 pub async fn get_message_images(state: State<'_, AppState>, message_id: i64) -> Res<HashMap<String, String>> {
     state.service.message_images(message_id).await
+}
+
+/// The message's attached files (not inline images).
+#[tauri::command]
+#[specta::specta]
+pub async fn list_message_attachments(state: State<'_, AppState>, message_id: i64) -> Res<Vec<MessageAttachment>> {
+    state.service.message_attachments(message_id).await
+}
+
+/// Download an attached file and open it with the default app.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_attachment(app: AppHandle, state: State<'_, AppState>, message_id: i64, attachment_id: String) -> Res<()> {
+    let file = state.service.attachment_file(message_id, &attachment_id).await?;
+    files::open_with_default_app(&app, message_id, &file.name, &file.data).await
+}
+
+/// Download an attached file to the Downloads folder; returns its path.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, message_id: i64, attachment_id: String) -> Res<String> {
+    let file = state.service.attachment_file(message_id, &attachment_id).await?;
+    let path = files::save_to_downloads(&app, &file.name, &file.data).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Show a saved file in the file manager.
+#[tauri::command]
+#[specta::specta]
+pub fn show_in_folder(app: AppHandle, path: String) -> Res<()> {
+    files::reveal(&app, &path)
+}
+
+/// Download up to `limit` messages older than the folder's cached mail
+/// (beyond the sync window).  Returns how many were added.
+#[tauri::command]
+#[specta::specta]
+pub async fn load_older_messages(state: State<'_, AppState>, account_id: String, folder_id: String, limit: u32) -> Res<u32> {
+    state.service.load_older(&account_id, &folder_id, limit).await
 }
 
 #[tauri::command]

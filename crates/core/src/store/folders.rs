@@ -7,12 +7,12 @@ use crate::types::Folder;
 
 impl Store {
     pub async fn folders(&self, account_id: &str) -> Result<Vec<Folder>> {
-        type Row = (String, String, Option<String>, Option<String>, i64, Option<i64>, Option<i64>);
+        type Row = (String, String, Option<String>, Option<String>, i64, Option<i64>, Option<i64>, Option<i64>);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT f.id, f.name, f.delimiter, f.special_use,
                     (SELECT COUNT(*) FROM messages m
                       WHERE m.account_id = f.account_id AND m.folder_id = f.id AND m.is_read = 0),
-                    f.server_unread, f.unread_base
+                    f.server_unread, f.unread_base, f.server_total
              FROM folders f WHERE f.account_id = ? ORDER BY f.name",
         )
         .bind(account_id)
@@ -20,12 +20,19 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, delimiter, special_use, local, server, base)| {
+            .map(|(id, name, delimiter, special_use, local, server, base, total)| {
                 let unread = match (server, base) {
                     (Some(server), Some(base)) => (server + local - base).max(0),
                     _ => local,
                 };
-                Folder { id, name, delimiter, special_use, unread_count: Some(unread as u32) }
+                Folder {
+                    id,
+                    name,
+                    delimiter,
+                    special_use,
+                    unread_count: Some(unread as u32),
+                    total_count: total.map(|t| t.clamp(0, u32::MAX as i64) as u32),
+                }
             })
             .collect())
     }
@@ -42,6 +49,20 @@ impl Store {
                     (SELECT COUNT(*) FROM messages WHERE account_id = ?2 AND folder_id = ?3 AND is_read = 0))",
         )
         .bind(server_unread as i64)
+        .bind(account_id)
+        .bind(folder_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Record how many messages the server has in a folder; returns whether
+    /// it changed.
+    pub async fn set_folder_total(&self, account_id: &str, folder_id: &str, total: u32) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE folders SET server_total = ?1 WHERE account_id = ?2 AND id = ?3 AND server_total IS NOT ?1",
+        )
+        .bind(total as i64)
         .bind(account_id)
         .bind(folder_id)
         .execute(&self.pool)

@@ -103,6 +103,13 @@ impl SyncSink for StoreSink {
         Ok(())
     }
 
+    async fn set_total_count(&mut self, total: u32) -> Result<()> {
+        if self.store.set_folder_total(&self.account_id, &self.folder_id, total).await? {
+            self.changed = true;
+        }
+        Ok(())
+    }
+
     async fn cached_flags(&mut self) -> Result<Vec<(String, Flags)>> {
         self.store.cached_flags(&self.account_id, &self.folder_id).await
     }

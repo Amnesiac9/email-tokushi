@@ -14,10 +14,12 @@ use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::Store;
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageBody, MessageQuery, MessageSummary, MessageTags,
-    NewPasswordAccount, OutgoingInput, TagDefinition,
-    SyncStatus,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
+    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
 };
+
+/// How long mail loaded from beyond the sync window stays cached.
+const KEEP_OLDER: chrono::Duration = chrono::Duration::days(1);
 
 /// Builds the provider for an account (lives in the shell, which knows the
 /// concrete provider crates and credential sources).
@@ -325,11 +327,18 @@ impl MailService {
         match provider.fetch_body(&mref).await {
             Ok(fetched) => {
                 self.store.cache_body(id, &fetched.body, &fetched.inline_images).await?;
+                let mut changed = false;
+                if let Some(files) = &fetched.attachments {
+                    changed |= self.store.set_attachments(id, files).await?;
+                }
                 // The list preview came from a partial download; the full body
                 // gives an accurate one.
                 let preview = crate::preview::from_body(&fetched.body);
                 if !preview.is_empty() && preview != msg.summary.preview {
                     self.store.set_preview(id, &preview).await?;
+                    changed = true;
+                }
+                if changed {
                     self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
                 }
                 Ok(fetched.body)
@@ -346,6 +355,82 @@ impl MailService {
 
     pub async fn message_images(&self, id: i64) -> ApiResult<HashMap<String, String>> {
         Ok(self.store.images(id).await?)
+    }
+
+    /// The message's attached files (listed once, then cached).
+    pub async fn message_attachments(&self, id: i64) -> ApiResult<Vec<MessageAttachment>> {
+        if let Some(files) = self.store.cached_attachments(id).await? {
+            return Ok(files);
+        }
+        let msg = self.cached(id).await?;
+        if !msg.summary.has_attachments {
+            return Ok(Vec::new());
+        }
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id };
+        let files = provider.list_attachments(&mref).await?;
+        if self.store.set_attachments(id, &files).await? {
+            self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
+        }
+        Ok(files)
+    }
+
+    /// One attached file with its data (downloaded from the server).
+    pub async fn attachment_file(&self, message_id: i64, attachment_id: &str) -> ApiResult<FileAttachment> {
+        let meta = self
+            .message_attachments(message_id)
+            .await?
+            .into_iter()
+            .find(|f| f.id == attachment_id)
+            .ok_or_else(|| ApiError::not_found("The attachment wasn't found"))?;
+        let msg = self.cached(message_id).await?;
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
+        let data = provider.fetch_attachment(&mref, attachment_id).await?;
+        Ok(FileAttachment { name: meta.name, content_type: meta.content_type, data })
+    }
+
+    /// Download up to `limit` messages older than anything cached in a folder
+    /// (beyond the sync window).  They're kept for a day, then pruned like
+    /// any other mail outside the window.  Returns how many were added.
+    pub async fn load_older(&self, account_id: &str, folder_id: &str, limit: u32) -> ApiResult<u32> {
+        let provider = self.provider(account_id).await?;
+        let before = self.store.oldest_date(account_id, folder_id).await?.unwrap_or_else(crate::store::now_rfc3339);
+        let known: std::collections::HashSet<String> =
+            self.store.cached_flags(account_id, folder_id).await?.into_iter().map(|(id, _)| id).collect();
+        let older = provider.fetch_older(folder_id, &before, &known, limit.clamp(1, 500)).await?;
+        if older.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<String> = older.iter().map(|m| m.remote_id.clone()).collect();
+        let added = self.store.upsert_remote(account_id, folder_id, &older).await?;
+        let until = (chrono::Utc::now() + KEEP_OLDER).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        self.store.keep_until(account_id, folder_id, &ids, &until).await?;
+        self.folder_changed(account_id, folder_id);
+        Ok(added)
+    }
+
+    /// Move a message and return its id in the destination: as the provider
+    /// reports it, else found there by Message-ID (IMAP), so the local row
+    /// (id, tags, body) can move with it.
+    async fn move_tracked(
+        &self,
+        provider: &Arc<dyn MailProvider>,
+        mref: &MessageRef,
+        to_folder_id: &str,
+        internet_message_id: Option<&str>,
+    ) -> ApiResult<Option<String>> {
+        if let Some(id) = provider.move_message(mref, to_folder_id).await? {
+            return Ok(Some(id));
+        }
+        let Some(mid) = internet_message_id else { return Ok(None) };
+        match provider.find_message(to_folder_id, mid).await {
+            Ok(found) => Ok(found),
+            Err(e) => {
+                tracing::debug!(error = %format!("{e:#}"), "couldn't find the moved message");
+                Ok(None)
+            }
+        }
     }
 
     pub async fn set_flag(&self, id: i64, change: FlagChange) -> ApiResult<()> {
@@ -388,7 +473,7 @@ impl MailService {
             return Ok(None);
         };
 
-        let moved_id = provider.move_message(&mref, &trash.id).await?;
+        let moved_id = self.move_tracked(&provider, &mref, &trash.id, msg.summary.internet_message_id.as_deref()).await?;
         // Keep the row (id, tags, body) when we know where it went.
         let kept = match &moved_id {
             Some(remote_id) => self.store.move_local(id, &trash.id, remote_id).await.is_ok(),
@@ -419,7 +504,8 @@ impl MailService {
             let msg = self.store.message(id).await?.filter(|m| m.summary.folder_id == deleted.trash_folder_id);
             if let Some(msg) = msg {
                 let mref = MessageRef { folder_id: deleted.trash_folder_id.clone(), remote_id: msg.remote_id };
-                match provider.move_message(&mref, &deleted.folder_id).await? {
+                let mid = msg.summary.internet_message_id.as_deref();
+                match self.move_tracked(&provider, &mref, &deleted.folder_id, mid).await? {
                     Some(remote_id) => self.store.move_local(id, &deleted.folder_id, &remote_id).await?,
                     None => self.store.delete_message(id).await?,
                 }
@@ -462,9 +548,9 @@ impl MailService {
     /// Save locally, then upload to the server's Drafts folder in the background.
     pub async fn save_draft(&self, draft: DraftInput) -> ApiResult<()> {
         // Switched to sending from another account: drop the old server copy.
-        if let Some((old_account, Some(old_remote))) = self.store.draft_owner(&draft.id).await? {
+        if let Some((old_account, old_remote)) = self.store.draft_owner(&draft.id).await? {
             if old_account != draft.account_id {
-                self.delete_server_draft(&old_account, old_remote).await;
+                self.delete_server_draft(&old_account, &draft.id, old_remote).await;
             }
         }
         self.store.upsert_draft(&draft).await?;
@@ -549,23 +635,23 @@ impl MailService {
         Ok(added)
     }
 
-    /// Discard a draft, including its server copy when the provider tracks one.
+    /// Discard a draft, including its server copy.
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
         let remote_id = self.store.draft_remote_id(id).await?.flatten();
         self.store.delete_draft(account_id, id).await?;
-        if let Some(remote_id) = remote_id {
-            self.delete_server_draft(account_id, remote_id).await;
-        }
+        self.delete_server_draft(account_id, id, remote_id).await;
         Ok(())
     }
 
-    /// Delete a draft's server copy in the background (best effort).
-    async fn delete_server_draft(&self, account_id: &str, remote_id: String) {
+    /// Delete a draft's server copy in the background (best effort), after
+    /// any upload of it in progress.
+    async fn delete_server_draft(&self, account_id: &str, draft_id: &str, remote_id: Option<String>) {
         let Ok(Some(drafts_folder)) = self.store.folder_by_special_use(account_id, "Drafts").await else { return };
         let Ok(provider) = self.provider(account_id).await else { return };
+        let (draft_id, lock) = (draft_id.to_string(), self.draft_uploads.clone());
         tokio::spawn(async move {
-            let mref = MessageRef { folder_id: drafts_folder.id, remote_id };
-            if let Err(e) = provider.delete_permanently(&mref).await {
+            let _guard = lock.lock().await;
+            if let Err(e) = provider.discard_draft(&drafts_folder.id, &draft_id, remote_id.as_deref()).await {
                 tracing::warn!(error = %format!("{e:#}"), "couldn't delete the server copy of a draft");
             }
         });
@@ -636,6 +722,11 @@ impl MailService {
                 self.store.outbox_set_status(&outbox_id, "sent", None).await?;
                 if let Some(draft_id) = &input.draft_id {
                     self.store.delete_draft(&account.id, draft_id).await?;
+                    // A server draft that was sent is gone; any other copy
+                    // (IMAP keeps one in Drafts) is removed.
+                    if draft_remote_id.is_none() {
+                        self.delete_server_draft(&account.id, draft_id, None).await;
+                    }
                 }
                 if let Some(sent) = self.store.folder_by_special_use(&account.id, "Sent").await? {
                     self.sync.trigger(&account.id, Trigger::Folder(sent.id)).await;

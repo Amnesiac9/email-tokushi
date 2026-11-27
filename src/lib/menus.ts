@@ -34,7 +34,8 @@ function markLoadedRead(accountId: string, folderId: string) {
   }
 }
 
-export function folderMenu(accountId: string, folder: Folder): MenuItem[] {
+/** `inFavorites`: opened from Favorites, so Move up / down move it there. */
+export function folderMenu(accountId: string, folder: Folder, { inFavorites = false } = {}): MenuItem[] {
   const favorite = folderStore.isFavorite(accountId, folder.id);
   const email = accountStore.accounts.find(a => a.id === accountId)?.email ?? '';
   return [
@@ -59,14 +60,14 @@ export function folderMenu(accountId: string, folder: Folder): MenuItem[] {
     {
       label: 'Move up',
       icon: 'arrowUp',
-      disabled: !folderStore.canMoveFolder(accountId, folder.id, -1),
-      action: () => folderStore.moveFolder(accountId, folder.id, -1),
+      disabled: !folderStore.canMoveFolder(accountId, folder.id, -1, inFavorites),
+      action: () => folderStore.moveFolder(accountId, folder.id, -1, inFavorites),
     },
     {
       label: 'Move down',
       icon: 'arrowDown',
-      disabled: !folderStore.canMoveFolder(accountId, folder.id, 1),
-      action: () => folderStore.moveFolder(accountId, folder.id, 1),
+      disabled: !folderStore.canMoveFolder(accountId, folder.id, 1, inFavorites),
+      action: () => folderStore.moveFolder(accountId, folder.id, 1, inFavorites),
     },
     { kind: 'separator' },
     {

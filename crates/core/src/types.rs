@@ -16,6 +16,10 @@ pub struct Folder {
     /// Unread messages (from the store; providers leave it `None`).
     #[serde(default)]
     pub unread_count: Option<u32>,
+    /// Messages in the folder on the server, including mail outside the
+    /// sync window (from the store, once synced; providers leave it `None`).
+    #[serde(default)]
+    pub total_count: Option<u32>,
 }
 
 /// One folder of one account (a unified inbox spans several).
@@ -121,6 +125,19 @@ pub struct MessageTags {
     pub message_id: i64,
     /// In the order applied; last = most recent.
     pub tags:       Vec<String>,
+}
+
+/// A file attached to a received message.  Its data is downloaded when it's
+/// opened or saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MessageAttachment {
+    /// The provider's id for the file within its message (Graph: attachment
+    /// id; IMAP: position among the message's files).
+    pub id:           String,
+    pub name:         String,
+    pub content_type: String,
+    /// Bytes (approximate for IMAP before download: encoded size).
+    pub size:         u32,
 }
 
 /// A file attached to a draft (its data stays in the backend).

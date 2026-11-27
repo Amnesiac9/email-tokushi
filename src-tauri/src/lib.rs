@@ -2,6 +2,7 @@
 //! `crates/core` (see docs/PLAN.md); this crate only adapts it.
 
 mod commands;
+mod files;
 mod loopback;
 mod events;
 mod oauth;
@@ -50,6 +51,11 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             search_unified_messages,
             get_message_body,
             get_message_images,
+            list_message_attachments,
+            open_attachment,
+            save_attachment,
+            show_in_folder,
+            load_older_messages,
             set_message_read,
             set_message_flagged,
             set_message_pinned,
@@ -129,6 +135,7 @@ pub fn run() {
                 tracing::warn!("{e}");
             }
 
+            files::clear_opened(app.handle());
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let store = tauri::async_runtime::block_on(Store::open(&data_dir))?;

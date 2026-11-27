@@ -59,11 +59,21 @@ pub async fn sync_folder(api: &dyn GraphGet, req: SyncRequest<'_>, sink: &mut dy
             tracing::warn!(folder = %req.folder.name, error = %format!("{e:#}"), "couldn't sync pins");
         }
     }
-    let url = url_with(&format!("/me/mailFolders/{}", segment(&req.folder.id)), &[("$select", "unreadItemCount")]);
-    match api.get_value(&url, &[]).await.map(|v| v["unreadItemCount"].as_u64()) {
-        Ok(Some(n)) => sink.set_unread_count(n.min(u32::MAX as u64) as u32).await?,
-        Ok(None) => {}
-        Err(e) => tracing::debug!(folder = %req.folder.name, error = %format!("{e:#}"), "couldn't read unread count"),
+    let url = url_with(
+        &format!("/me/mailFolders/{}", segment(&req.folder.id)),
+        &[("$select", "unreadItemCount,totalItemCount")],
+    );
+    match api.get_value(&url, &[]).await {
+        Ok(v) => {
+            let count = |key: &str| v[key].as_u64().map(|n| n.min(u32::MAX as u64) as u32);
+            if let Some(n) = count("unreadItemCount") {
+                sink.set_unread_count(n).await?;
+            }
+            if let Some(n) = count("totalItemCount") {
+                sink.set_total_count(n).await?;
+            }
+        }
+        Err(e) => tracing::debug!(folder = %req.folder.name, error = %format!("{e:#}"), "couldn't read folder counts"),
     }
     Ok(serde_json::to_value(Cursor { delta_link, since: req.since, version: CURSOR_VERSION })?)
 }

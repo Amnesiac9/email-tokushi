@@ -1,10 +1,46 @@
 import { api, type Folder, type FolderRef } from '$lib/api';
-import { PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
+import { PREF_FAVORITE_ORDER, PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 
 /** `activeFolder` while All Inboxes (the unified inbox) is shown. */
 export const UNIFIED_FOLDER = '__all_inboxes__';
+
+/** A favorite's key across accounts (account ids hold no `/`). */
+export function favoriteKey(accountId: string, folderId: string): string {
+  return `${accountId}/${folderId}`;
+}
+
+export function parseFavoriteKey(key: string): { accountId: string; folderId: string } {
+  const i = key.indexOf('/');
+  return { accountId: key.slice(0, i), folderId: key.slice(i + 1) };
+}
+
+/**
+ * The Favorites order: the saved one (`saved`, keys), keeping only current
+ * favorites (`current`, in account order), with any it doesn't have yet
+ * placed after their account's last favorite, or before the first favorite
+ * of a later account.  With nothing saved, that's account order.
+ */
+export function mergeFavoriteOrder(saved: string[], current: string[], accountOrder: string[]): string[] {
+  const live = new Set(current);
+  const out = saved.filter((k, i) => live.has(k) && saved.indexOf(k) === i);
+  const placed = new Set(out);
+  const accountOf = (k: string) => parseFavoriteKey(k).accountId;
+  for (const key of current) {
+    if (placed.has(key)) continue;
+    const account = accountOf(key);
+    let at = out.map(accountOf).lastIndexOf(account) + 1;
+    if (at === 0) {
+      const later = new Set(accountOrder.slice(accountOrder.indexOf(account) + 1));
+      at = out.findIndex(k => later.has(accountOf(k)));
+      if (at === -1) at = out.length;
+    }
+    out.splice(at, 0, key);
+    placed.add(key);
+  }
+  return out;
+}
 
 /** A folder being dragged in the sidebar (between Favorites and an account). */
 export interface FolderDrag {
@@ -40,6 +76,8 @@ class FolderStore {
   folderLoadingCache = $state<Record<string, boolean>>({});
 
   private _prefs = $state<AllPrefs>({});
+  /** Favorites across accounts in the order the user arranged them (keys). */
+  private _favoriteOrder = $state<string[]>([]);
 
   /** Prefs are loaded into this instance (see `settingsStore`): only then are they saved. */
   private hydrated = false;
@@ -48,6 +86,7 @@ class FolderStore {
   hydrate() {
     this.hydrated = true;
     this._prefs = readPref<AllPrefs>(PREF_FOLDER_PREFS) ?? {};
+    this._favoriteOrder = readPref<string[]>(PREF_FAVORITE_ORDER) ?? [];
   }
 
   /** Folder being dragged in the sidebar, if any. */
@@ -185,11 +224,39 @@ class FolderStore {
     return this.folderCache[accountId] ?? [];
   }
 
-  /** Folders marked as favorites, in saved order. */
+  /**
+   * Every account's favorites (keys) in the order shown in Favorites.  The
+   * order is the user's own, independent of account order (which only
+   * places favorites the saved order doesn't have yet).
+   */
+  favoriteKeys = $derived.by((): string[] => {
+    const accounts = accountStore.accounts.map(a => a.id);
+    const current = accounts.flatMap(id => this._getPrefs(id).favorites.map(f => favoriteKey(id, f)));
+    return mergeFavoriteOrder(this._favoriteOrder, current, accounts);
+  });
+
+  /** The account's favorites, in Favorites order. */
   getFavorites(accountId: string): Folder[] {
-    const { favorites } = this._getPrefs(accountId);
     const all = this.getFolders(accountId);
-    return favorites.map(id => all.find(f => f.id === id)).filter(Boolean) as Folder[];
+    return this.favoriteKeys
+      .map(parseFavoriteKey)
+      .filter(k => k.accountId === accountId)
+      .map(k => all.find(f => f.id === k.folderId))
+      .filter(Boolean) as Folder[];
+  }
+
+  /** Save the Favorites order (keys of every account's favorites). */
+  setFavoriteOrder(keys: string[]): void {
+    this._favoriteOrder = [...keys];
+    if (this.hydrated) writePref(PREF_FAVORITE_ORDER, this._favoriteOrder);
+  }
+
+  /** Move a favorite before another (`null`: to the end) in Favorites. */
+  moveFavorite(key: string, beforeKey: string | null): void {
+    const list = this.favoriteKeys.filter(k => k !== key);
+    const at = beforeKey === null ? -1 : list.indexOf(beforeKey);
+    list.splice(at === -1 ? list.length : at, 0, key);
+    this.setFavoriteOrder(list);
   }
 
   /** Non-favorite folders in custom order; newly discovered ones at the end. */
@@ -221,9 +288,19 @@ class FolderStore {
 
   /**
    * Move a folder one place up (-1) or down (+1) among its account's
-   * favorites, or among its other folders.  Returns false at either end.
+   * favorites, or among its other folders; with `inFavorites`, among all of
+   * Favorites.  Returns false at either end.
    */
-  moveFolder(accountId: string, folderId: string, by: -1 | 1): boolean {
+  moveFolder(accountId: string, folderId: string, by: -1 | 1, inFavorites = false): boolean {
+    if (inFavorites) {
+      const keys = this.shownFavoriteKeys();
+      const key = favoriteKey(accountId, folderId);
+      const i = keys.indexOf(key);
+      const j = i + by;
+      if (i === -1 || j < 0 || j >= keys.length) return false;
+      this.moveFavorite(key, by < 0 ? keys[j] : (keys[j + 1] ?? null));
+      return true;
+    }
     const favorite = this.isFavorite(accountId, folderId);
     const list = (favorite ? this.getFavorites(accountId) : this.getMore(accountId)).map(f => f.id);
     const i = list.indexOf(folderId);
@@ -236,10 +313,23 @@ class FolderStore {
   }
 
   /** Whether `moveFolder` can move it that way. */
-  canMoveFolder(accountId: string, folderId: string, by: -1 | 1): boolean {
+  canMoveFolder(accountId: string, folderId: string, by: -1 | 1, inFavorites = false): boolean {
+    if (inFavorites) {
+      const keys = this.shownFavoriteKeys();
+      const i = keys.indexOf(favoriteKey(accountId, folderId));
+      return i !== -1 && i + by >= 0 && i + by < keys.length;
+    }
     const list = (this.isFavorite(accountId, folderId) ? this.getFavorites(accountId) : this.getMore(accountId));
     const i = list.findIndex(f => f.id === folderId);
     return i !== -1 && i + by >= 0 && i + by < list.length;
+  }
+
+  /** Favorites whose folders are loaded (the rows Favorites shows). */
+  private shownFavoriteKeys(): string[] {
+    return this.favoriteKeys.filter(k => {
+      const { accountId, folderId } = parseFavoriteKey(k);
+      return this.getFolders(accountId).some(f => f.id === folderId);
+    });
   }
 
   isMoreExpanded(accountId: string): boolean {
@@ -263,6 +353,9 @@ class FolderStore {
         order:     p.order.filter(n => n !== folderId),
       });
     }
+    // Save where it landed (after the account's other favorites), so later
+    // moves don't shift it.
+    this.setFavoriteOrder(this.favoriteKeys);
   }
 
   toggleMoreExpanded(accountId: string): void {
@@ -270,13 +363,25 @@ class FolderStore {
     this._setPrefs(accountId, { ...p, moreExpanded: !p.moreExpanded });
   }
 
-  /** Move `fromId` before `insertBeforeId` in favorites (`null` = end). */
+  /**
+   * Move `fromId` before `insertBeforeId` among the account's favorites
+   * (`null` = after its last one).  Moves it in Favorites accordingly.
+   */
   reorderFavorites(accountId: string, fromId: string, insertBeforeId: string | null): void {
     const p    = this._getPrefs(accountId);
     const list = p.favorites.filter(n => n !== fromId);
     const idx  = insertBeforeId === null ? list.length : list.indexOf(insertBeforeId);
     list.splice(idx === -1 ? list.length : idx, 0, fromId);
     this._setPrefs(accountId, { ...p, favorites: list });
+
+    const key = favoriteKey(accountId, fromId);
+    if (insertBeforeId !== null) {
+      this.moveFavorite(key, favoriteKey(accountId, insertBeforeId));
+      return;
+    }
+    const keys = this.favoriteKeys.filter(k => k !== key);
+    const last = keys.map(k => parseFavoriteKey(k).accountId).lastIndexOf(accountId);
+    this.moveFavorite(key, last === -1 ? null : (keys[last + 1] ?? null));
   }
 
   /** Move `fromId` before `insertBeforeId` in "more" (`null` = end). */

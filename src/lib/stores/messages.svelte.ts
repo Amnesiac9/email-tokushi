@@ -2,7 +2,8 @@ import { SvelteSet } from 'svelte/reactivity';
 import { groupConversations, type ConversationRow } from '$lib/messageList';
 import {
   api, errorMessage, isErrorKind,
-  type DeletedMessage, type FolderRef, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary,
+  type DeletedMessage, type FolderRef, type MessageAttachment, type MessageBody, type MessageQuery, type MessageSort,
+  type MessageSummary,
 } from '$lib/api';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
@@ -11,6 +12,8 @@ import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
 
 const PAGE = 50;
+/** Messages downloaded per "Load older from server". */
+const OLDER_BATCH = 50;
 /** Search results shown at once (no paging). */
 const SEARCH_LIMIT = 300;
 
@@ -73,6 +76,8 @@ class MessageStore {
   selectedId     = $state<number | null>(null);
   selectedBody   = $state<MessageBody | null>(null);
   selectedImages = $state<Record<string, string>>({});
+  /** Files attached to the open message (listed after its body loads). */
+  selectedAttachments = $state<MessageAttachment[]>([]);
   loading        = $state(false);
   loadingMore    = $state(false);
   hasMore        = $state(true);
@@ -84,6 +89,11 @@ class MessageStore {
   searchText     = $state('');
   /** The server (Outlook) is being searched for older mail. */
   serverSearching = $state(false);
+  /** Mail from beyond the sync window is being downloaded. */
+  loadingOlder   = $state(false);
+  olderError     = $state<string | null>(null);
+  /** Folders (`account/folder`) whose server had nothing older, this session. */
+  private olderDone = new SvelteSet<string>();
   /** Selected rows (Ctrl/Shift-click).  `selectedId` is the message shown. */
   selection      = new SvelteSet<number>();
   /** Where a Shift-click range starts. */
@@ -417,8 +427,46 @@ class MessageStore {
     return list.filter(m => this.deleted.get(m.id) !== m.folder_id);
   }
 
+  /**
+   * Whether the list can offer older mail from the server: a plain folder
+   * view (no search or filter) with every cached message loaded, and the
+   * server holding more than the cache (`total`: its message count).
+   */
+  canLoadOlder(total: number | null | undefined): boolean {
+    const ctx = this.context;
+    if (!ctx || ctx.sources || ctx.search || this.hasMore || this.loading) return false;
+    if (this.filter.unreadOnly || this.filter.flaggedOnly) return false;
+    if (this.olderDone.has(`${ctx.accountId}/${ctx.folderId}`)) return false;
+    return total == null || total > this.loadedRows;
+  }
+
+  /** Download older mail than the cache holds (beyond the sync window). */
+  async loadOlder() {
+    const ctx = this.context;
+    if (!ctx || ctx.sources || ctx.search || this.loadingOlder) return;
+    this.loadingOlder = true;
+    this.olderError = null;
+    try {
+      const added = await api.loadOlderMessages(ctx.accountId, ctx.folderId, OLDER_BATCH);
+      if (this.context !== ctx) return;
+      if (added === 0) {
+        this.olderDone.add(`${ctx.accountId}/${ctx.folderId}`);
+        return;
+      }
+      this.loadedRows += added;
+      await this.reload();
+      // Everything cached is loaded now (the new rows were the end of it).
+      if (this.context === ctx) this.hasMore = false;
+    } catch (e) {
+      if (this.context === ctx) this.olderError = errorMessage(e);
+    } finally {
+      this.loadingOlder = false;
+    }
+  }
+
   /** Show a folder from the cache and ask sync to refresh it now. */
   async load(accountId: string, folderId: string) {
+    this.olderError = null;
     if (this.unified || this.context?.accountId !== accountId) {
       this.threads = {};
       this.expanded.clear();
@@ -547,6 +595,7 @@ class MessageStore {
     this.selectedId     = id;
     this.selectedBody   = null;
     this.selectedImages = {};
+    this.selectedAttachments = [];
     this.bodyError      = null;
     this.bodyLoading    = true;
 
@@ -587,10 +636,14 @@ class MessageStore {
       if (this.selectedId === id) this.bodyLoading = false;
     }
 
-    // Inline images are cached with the body; load them after the text shows.
+    // Inline images and the file list are cached with the body; load them
+    // after the text shows.
     api.getMessageImages(id)
       .then(images => { if (this.selectedId === id) this.selectedImages = images; })
       .catch(() => { /* images just won't substitute */ });
+    api.listMessageAttachments(id)
+      .then(files => { if (this.selectedId === id) this.selectedAttachments = files; })
+      .catch(e => console.error('Failed to list attachments:', e));
   }
 
   /** Mark read locally and on the server (no-op if already read). */
@@ -758,6 +811,7 @@ class MessageStore {
     this.selectedId     = null;
     this.selectedBody   = null;
     this.selectedImages = {};
+    this.selectedAttachments = [];
     this.bodyError      = null;
   }
 
