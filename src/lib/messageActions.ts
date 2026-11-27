@@ -1,0 +1,51 @@
+// Actions on a message, shared by the reading pane's bar and the list's
+// right-click menu.
+
+import type { MessageSummary } from '$lib/api';
+import { VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
+import { messageStore } from '$lib/stores/messages.svelte';
+import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+import { draftStore } from '$lib/stores/draft.svelte';
+
+export type RespondMode = 'reply' | 'replyAll' | 'forward';
+
+/** Reply, reply all or forward (opening the message first, so the compose pane is its). */
+export async function respond(m: MessageSummary, mode: RespondMode) {
+  if (messageStore.selectedId !== m.id) await messageStore.select(m.id);
+  const html = messageStore.selectedBody?.html != null;
+  if (mode === 'forward') draftStore.openForward(m.account_id, m, html);
+  else draftStore.openReply(m.account_id, m, html, mode === 'replyAll');
+}
+
+export function toggleRead(m: MessageSummary) {
+  messageStore.setRead(m.id, !m.is_read);
+}
+
+export function toggleFlag(m: MessageSummary) {
+  const state = messageFlagsStore.getFlags(m.id).flagState;
+  messageFlagsStore.setFlagState(m.id, state === 'flagged' ? null : 'flagged');
+}
+
+/** The label for an action on this message (toggles say what they'll do). */
+export function actionLabel(id: ViewerActionId, m: MessageSummary): string {
+  const flags = messageFlagsStore.getFlags(m.id);
+  switch (id) {
+    case 'markUnread': return m.is_read ? 'Mark unread' : 'Mark read';
+    case 'flag':       return flags.flagState === 'flagged' ? 'Unflag' : 'Flag';
+    case 'pin':        return flags.isPinned ? 'Unpin' : 'Pin';
+    default:           return VIEWER_ACTIONS.find(a => a.id === id)?.label ?? id;
+  }
+}
+
+/** Run an action (`tag` needs the bar's button, so the caller handles it). */
+export function runAction(id: Exclude<ViewerActionId, 'tag'>, m: MessageSummary) {
+  switch (id) {
+    case 'reply':      return respond(m, 'reply');
+    case 'replyAll':   return respond(m, 'replyAll');
+    case 'forward':    return respond(m, 'forward');
+    case 'markUnread': return toggleRead(m);
+    case 'flag':       return toggleFlag(m);
+    case 'pin':        return messageFlagsStore.togglePin(m.id);
+    case 'delete':     return messageStore.remove(m.id);
+  }
+}

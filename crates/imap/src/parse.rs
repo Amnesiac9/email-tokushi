@@ -4,7 +4,7 @@
 use anyhow::Result;
 use async_imap::types::Fetch;
 use mailparse::MailHeaderMap;
-use tokushi_core::provider::RemoteMessage;
+use tokushi_core::provider::{format_addresses, FileAttachment, RemoteMessage};
 use tokushi_core::types::{Flags, MessageBody};
 
 // ── Folders ──────────────────────────────────────────────────────────────────
@@ -13,6 +13,16 @@ pub(crate) fn detect_special_use(name: &str, attrs: &[async_imap::types::NameAtt
     use async_imap::types::NameAttribute;
 
     for attr in attrs {
+        // RFC 6154 attributes have their own variants (Gmail: "[Gmail]/Sent Mail").
+        match attr {
+            NameAttribute::Sent    => return Some("Sent".into()),
+            NameAttribute::Drafts  => return Some("Drafts".into()),
+            NameAttribute::Trash   => return Some("Trash".into()),
+            NameAttribute::Junk    => return Some("Junk".into()),
+            NameAttribute::Archive => return Some("Archive".into()),
+            NameAttribute::Flagged => return Some("Starred".into()),
+            _ => {}
+        }
         if let NameAttribute::Extension(ext) = attr {
             match ext.to_lowercase().as_str() {
                 "\\sent"      => return Some("Sent".into()),
@@ -59,6 +69,21 @@ pub(crate) fn flags_from_fetch(fetch: &Fetch) -> Flags {
 }
 
 // ── Message metadata ─────────────────────────────────────────────────────────
+
+/// `(name, address)` for an envelope address.
+fn envelope_address(addr: &async_imap::imap_proto::types::Address) -> (String, String) {
+    let name = addr.name.as_ref().map(|b| decode_mime_text(b)).unwrap_or_default();
+    let mailbox = addr.mailbox.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let host = addr.host.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let email = if host.is_empty() { mailbox } else { format!("{mailbox}@{host}") };
+    (name, email)
+}
+
+/// `Name <addr>, ...` for an envelope address list.
+fn envelope_list(list: &Option<Vec<async_imap::imap_proto::types::Address>>) -> String {
+    let pairs: Vec<(String, String)> = list.iter().flatten().map(envelope_address).collect();
+    format_addresses(pairs.iter().map(|(n, a)| (n.as_str(), a.as_str())))
+}
 
 pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
     let envelope = fetch.envelope()?;
@@ -116,6 +141,13 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
 
     let uid = fetch.uid?;
 
+    let in_reply_to = envelope.in_reply_to.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+    let conversation_id = thread_root(
+        &header_value(fetch.header().unwrap_or_default(), "References"),
+        in_reply_to.as_deref().unwrap_or_default(),
+        internet_message_id.as_deref(),
+    );
+
     Some(RemoteMessage {
         remote_id: uid.to_string(),
         subject,
@@ -127,7 +159,34 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
         preview,
         internet_message_id,
         categories: None,
+        conversation_id,
+        to: Some(envelope_list(&envelope.to)),
+        cc: Some(envelope_list(&envelope.cc)),
     })
+}
+
+fn header_value(headers: &[u8], name: &str) -> String {
+    mailparse::parse_headers(headers)
+        .ok()
+        .and_then(|(h, _)| h.get_first_value(name))
+        .unwrap_or_default()
+}
+
+/// The first `<...>` Message-ID in a header value.
+fn first_message_id(value: &str) -> Option<String> {
+    let start = value.find('<')?;
+    let end = value[start..].find('>')? + start;
+    let id = value[start..=end].trim();
+    (id.len() > 2).then(|| id.to_string())
+}
+
+/// A thread's key: its root Message-ID, which replies carry first in
+/// `References` (else as `In-Reply-To`); a message starting a thread is
+/// its own root.
+pub(crate) fn thread_root(references: &str, in_reply_to: &str, message_id: Option<&str>) -> Option<String> {
+    first_message_id(references)
+        .or_else(|| first_message_id(in_reply_to))
+        .or_else(|| message_id.map(str::trim).filter(|id| !id.is_empty()).map(String::from))
 }
 
 
@@ -239,12 +298,50 @@ fn collect_cid_images_recursive(
     }
 }
 
+/// Attached files (not inline images or the body's text parts) in a raw
+/// message, for forwarding.
+pub fn parse_attachments(raw: &[u8]) -> Result<Vec<FileAttachment>> {
+    let parsed = mailparse::parse_mail(raw).map_err(|e| anyhow::anyhow!("MIME parse error: {e}"))?;
+    let mut out = Vec::new();
+    collect_attachments(&parsed, &mut out);
+    Ok(out)
+}
+
+fn collect_attachments(part: &mailparse::ParsedMail, out: &mut Vec<FileAttachment>) {
+    let ct = part.ctype.mimetype.to_ascii_lowercase();
+    if ct.starts_with("multipart/") {
+        for sub in &part.subparts {
+            collect_attachments(sub, out);
+        }
+        return;
+    }
+    let disposition = part.get_content_disposition();
+    let name = disposition
+        .params
+        .get("filename")
+        .or_else(|| part.ctype.params.get("name"))
+        .map(|n| decode_mime_text(n.as_bytes()));
+    let inline_image = ct.starts_with("image/") && part.headers.get_first_value("Content-ID").is_some()
+        && disposition.disposition != mailparse::DispositionType::Attachment;
+    let is_file = disposition.disposition == mailparse::DispositionType::Attachment || name.is_some();
+    if !is_file || inline_image {
+        return;
+    }
+    if let Ok(data) = part.get_body_raw() {
+        out.push(FileAttachment {
+            name: name.unwrap_or_else(|| "attachment".into()),
+            content_type: ct,
+            data,
+        });
+    }
+}
+
 // ── Preview extractor ─────────────────────────────────────────────────────────
 
 /// What [`crate::sync`] fetches per message for the list: envelope, flags,
 /// the top-level content headers, and the first bytes of the body.
 pub(crate) const META_FETCH: &str = "(UID FLAGS ENVELOPE \
-    BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.4096>)";
+    BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING REFERENCES)] BODY.PEEK[TEXT]<0.4096>)";
 
 /// Preview from the message's top-level content headers and the first bytes
 /// of its body (`BODY[TEXT]<0.N>`, so MIME parts may be cut off).
@@ -509,6 +606,29 @@ mod tests {
     #[test]
     fn preview_without_content_headers_is_plain_text() {
         assert_eq!(preview_from_partial(b"", b"Just   some\r\ntext"), "Just some text");
+    }
+
+    #[test]
+    fn thread_root_prefers_references_then_in_reply_to() {
+        assert_eq!(thread_root("<root@x>\r\n <mid@x> <parent@x>", "<parent@x>", Some("<me@x>")).as_deref(), Some("<root@x>"));
+        assert_eq!(thread_root("", "<parent@x> (comment)", Some("<me@x>")).as_deref(), Some("<parent@x>"));
+        assert_eq!(thread_root("", "", Some(" <me@x> ")).as_deref(), Some("<me@x>"));
+        assert_eq!(thread_root("garbage", "", None), None);
+    }
+
+    #[test]
+    fn reads_references_from_header_fields() {
+        let headers = b"Content-Type: text/plain\r\nReferences: <a@x>\r\n <b@x>\r\n\r\n";
+        assert_eq!(first_message_id(&header_value(headers, "References")).as_deref(), Some("<a@x>"));
+    }
+
+    #[test]
+    fn finds_attached_files_but_not_inline_images() {
+        let raw = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<img src=cid:logo>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--r--\r\n--m\r\nContent-Type: application/pdf; name=\"q.pdf\"\r\nContent-Disposition: attachment; filename=\"q.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--m--\r\n";
+        let files = parse_attachments(raw).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].name.as_str(), files[0].content_type.as_str()), ("q.pdf", "application/pdf"));
+        assert_eq!(files[0].data, b"%PDF-");
     }
 
     #[test]

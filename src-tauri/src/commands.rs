@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    DeletedMessage, Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageBody, MessageQuery, MessageSummary, MessageTags,
     NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
@@ -112,6 +112,89 @@ pub async fn list_messages(
     limit: u32,
 ) -> Res<Vec<MessageSummary>> {
     state.service.messages(&account_id, &folder_id, query, offset, limit).await
+}
+
+/// Several folders' cached messages as one list (the unified inbox).
+#[tauri::command]
+#[specta::specta]
+pub async fn list_unified_messages(
+    state: State<'_, AppState>,
+    folders: Vec<FolderRef>,
+    query: MessageQuery,
+    offset: u32,
+    limit: u32,
+) -> Res<Vec<MessageSummary>> {
+    state.service.unified_messages(&folders, query, offset, limit).await
+}
+
+/// Full-text search across several accounts' cached mail.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_unified_messages(
+    state: State<'_, AppState>,
+    account_ids: Vec<String>,
+    text: String,
+    query: MessageQuery,
+    limit: u32,
+) -> Res<Vec<MessageSummary>> {
+    state.service.unified_search(&account_ids, &text, query, limit).await
+}
+
+/// Attach a file (base64) to a draft; it's sent (and saved to the server
+/// draft) with it.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_draft_attachment(
+    state: State<'_, AppState>,
+    draft_id: String,
+    name: String,
+    content_type: String,
+    data_base64: String,
+) -> Res<DraftAttachment> {
+    state.service.add_draft_attachment(&draft_id, &name, &content_type, &data_base64).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_draft_attachment(state: State<'_, AppState>, attachment_id: String) -> Res<()> {
+    state.service.remove_draft_attachment(&attachment_id).await
+}
+
+/// Copy a message's attached files onto a draft that forwards it.
+#[tauri::command]
+#[specta::specta]
+pub async fn forward_attachments(
+    state: State<'_, AppState>,
+    message_id: i64,
+    draft_id: String,
+) -> Res<Vec<DraftAttachment>> {
+    state.service.forward_attachments(message_id, &draft_id).await
+}
+
+/// The quoted original a reply to this message carries (shown read-only
+/// under the reply while composing; it's added when sending).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_reply_quote(state: State<'_, AppState>, message_id: i64) -> Res<String> {
+    state.service.reply_quote(message_id).await
+}
+
+/// Mark every message in a folder read (cache and server).
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
+    state.service.mark_folder_read(&account_id, &folder_id).await
+}
+
+/// Every cached message of a conversation (Sent included), newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_conversation(
+    state: State<'_, AppState>,
+    account_id: String,
+    conversation_id: String,
+) -> Res<Vec<MessageSummary>> {
+    state.service.conversation(&account_id, &conversation_id).await
 }
 
 /// Full-text search of the account's cached mail across folders.

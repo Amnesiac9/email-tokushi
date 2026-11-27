@@ -21,8 +21,9 @@ use crate::model::{GraphMessage, Page, MESSAGE_SELECT, PINNED_FILTER};
 const PAGE_SIZE: &str = "odata.maxpagesize=100";
 
 /// Bump when a round must re-read every message (e.g. a newly synced field):
-/// older cursors then start a fresh round.  2: categories.
-pub const CURSOR_VERSION: u32 = 2;
+/// older cursors then start a fresh round.  2: categories.  3: conversationId.
+/// 4: recipients.
+pub const CURSOR_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {

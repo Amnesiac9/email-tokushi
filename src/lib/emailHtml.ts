@@ -1,0 +1,292 @@
+// Preparing email HTML for display in a sandboxed frame (message viewer,
+// quoted original under a reply).
+//
+// Email is untrusted.  Three layers keep it inert:
+//  1. `cleanEmail` parses it (DOMParser runs nothing) and removes scripts,
+//     event handlers, embedded frames and objects, redirects and
+//     `javascript:` URLs.
+//  2. Each frame gets its own Content-Security-Policy: only Tokushi's scripts
+//     (by nonce) run, nothing can be fetched or submitted, and remote images,
+//     stylesheets and fonts load only when the user allows them.
+//  3. The frame is sandboxed without same-origin access (EmailWebView).
+
+import darkReaderScript from '$lib/dark-reader/inject.js?raw';
+
+// ── Layout reset injected into every email ───────────────────────────────────
+// Image and table caps are plain defaults (no !important) so an email's own
+// sizing wins: logos are often `width:100%; max-width:48px`, and layouts
+// `width:100%; max-width:600px`.  Heights are left alone (spacer images
+// rely on their height attribute).
+const LAYOUT_RESET = [
+  'html, body { max-width: 100% !important; overflow-x: hidden !important; }',
+  'body { user-select: text !important; -webkit-user-select: text !important; }',
+  'img  { max-width: 100%; }',
+  'a    { overflow-wrap: break-word; }',
+  'pre, code { white-space: pre-wrap; word-break: break-word; }',
+  'table { max-width: 100%; }',
+].join('\n');
+
+// ── Cleaning ─────────────────────────────────────────────────────────────────
+
+/** Elements that run code, embed other documents, or navigate. */
+const DROP_ELEMENTS = [
+  'script', 'noscript', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'portal',
+  'base', 'meta[http-equiv]', 'link:not([rel~="stylesheet" i])',
+  // SVG animation can set `href` to a javascript: URL.
+  'set', 'animate', 'animateMotion', 'animateTransform',
+].join(',');
+
+/** Attributes holding URLs. */
+const URL_ATTRS = ['href', 'src', 'action', 'formaction', 'xlink:href', 'background', 'poster', 'data', 'lowsrc', 'dynsrc'];
+
+/** URLs that would run code or load a document. */
+function dangerousUrl(value: string): boolean {
+  // Browsers ignore whitespace and control characters inside the scheme.
+  const v = value.replace(/[\u0000- \u007f-\u009f]+/g, '').toLowerCase();
+  return v.startsWith('javascript:') || v.startsWith('vbscript:')
+    || (v.startsWith('data:') && !v.startsWith('data:image/') && !v.startsWith('data:font/'));
+}
+
+/** The email parsed and stripped of anything that could run or navigate. */
+function cleanEmail(raw: string): Document {
+  const doc = new DOMParser().parseFromString(raw, 'text/html');
+  doc.querySelectorAll(DROP_ELEMENTS).forEach(el => el.remove());
+  for (const el of doc.querySelectorAll('*')) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formtarget'
+          || (URL_ATTRS.includes(name) && dangerousUrl(attr.value))) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  return doc;
+}
+
+/** For tests and callers that only need clean markup. */
+export function sanitizeEmailHtml(html: string): string {
+  return cleanEmail(html).body.innerHTML;
+}
+
+const REMOTE_URL = /^\s*(https?:)?\/\//i;
+const REMOTE_CSS = /url\(\s*['"]?\s*(https?:)?\/\//i;
+
+/** A tracking pixel: a remote image too small (or hidden) to be content. */
+function isPixel(img: Element): boolean {
+  const size = (name: string) => {
+    const attr = img.getAttribute(name);
+    const fromStyle = new RegExp(`(^|;|\\s)${name}\\s*:\\s*([\\d.]+)px`, 'i').exec(img.getAttribute('style') ?? '')?.[2];
+    const v = attr ?? fromStyle;
+    return v != null && v.trim() !== '' ? parseFloat(v) : null;
+  };
+  const w = size('width');
+  const h = size('height');
+  const hidden = /display\s*:\s*none|visibility\s*:\s*hidden/i.test(img.getAttribute('style') ?? '');
+  return hidden || (w !== null && w <= 3) || (h !== null && h <= 3);
+}
+
+/** CSS without its web fonts and imports (what's left that loads remotely is images). */
+function cssImages(css: string): boolean {
+  return REMOTE_CSS.test(css.replace(/@font-face\s*\{[^}]*\}/gi, '').replace(/@import[^;]*;?/gi, ''));
+}
+
+/**
+ * What the email loads from the internet: `any` (images, CSS, fonts,
+ * tracking pixels; all blocked unless allowed) and `images` (ones you'd
+ * see, so blocking them is worth mentioning).
+ */
+function remoteContent(doc: Document): { any: boolean; images: boolean } {
+  let any = false;
+  let images = false;
+  for (const el of doc.querySelectorAll('[src], [srcset], [background], [poster]')) {
+    const remote = ['src', 'background', 'poster'].some(a => REMOTE_URL.test(el.getAttribute(a) ?? ''))
+      || /(^|,)\s*(https?:)?\/\//i.test(el.getAttribute('srcset') ?? '');
+    if (!remote) continue;
+    any = true;
+    if (!(el.tagName === 'IMG' && isPixel(el)) && el.tagName !== 'SCRIPT') images = true;
+  }
+  for (const el of doc.querySelectorAll('link[href]')) {
+    if (REMOTE_URL.test(el.getAttribute('href') ?? '')) any = true;
+  }
+  for (const el of doc.querySelectorAll('[style]')) {
+    const css = el.getAttribute('style') ?? '';
+    if (REMOTE_CSS.test(css) || /@import/i.test(css)) any = true;
+    if (cssImages(css)) images = true;
+  }
+  for (const el of doc.querySelectorAll('style')) {
+    const css = el.textContent ?? '';
+    if (REMOTE_CSS.test(css) || /@import/i.test(css)) any = true;
+    if (cssImages(css)) images = true;
+  }
+  return { any, images };
+}
+
+// ── What runs inside the frame (Tokushi's own scripts only) ─────────────────
+
+// Runs inside every email (see EmailWebView):
+//  - "ready" once the HTML is parsed, so the email shows before its images
+//    finish loading;
+//  - "hover" on pointer movement or wheel, so the app can give the frame
+//    keyboard focus (WebKitGTK only scrolls a focused frame), even when the
+//    frame appeared under a pointer that never "entered" it;
+//  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F) pressed while it has focus;
+//  - link clicks (the sandboxed frame can't navigate; the app opens them),
+//    and the link under the pointer, so its real address can be shown.
+// Only real user input is passed on (`isTrusted`).
+const FRAME_BRIDGE = `(function () {
+  function post(m) { parent.postMessage(m, '*'); }
+  document.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () { post({ tokushiReady: true }); }, 0);
+  });
+  var last = 0;
+  function hover() {
+    var now = Date.now();
+    if (now - last > 400) { last = now; post({ tokushiHover: true }); }
+  }
+  document.addEventListener('mousemove', hover, true);
+  document.addEventListener('wheel', hover, { capture: true, passive: true });
+  document.addEventListener('keydown', function (e) {
+    if (!e.isTrusted) return;
+    var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
+    var app = e.key === 'Delete' || e.key === 'Escape'
+      || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f'));
+    if (!app) return;
+    e.preventDefault();
+    post({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } });
+  }, true);
+  function anchor(e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a || (a.getAttribute('href') || '').charAt(0) === '#') return null; // jumps within the email
+    return a;
+  }
+  function link(e) {
+    if (!e.isTrusted || (e.type === 'click' && e.button !== 0) || (e.type === 'auxclick' && e.button !== 1)) return;
+    var a = anchor(e);
+    if (!a) return;
+    e.preventDefault();
+    post({ tokushiLink: { href: a.href, text: (a.textContent || '').trim().slice(0, 300) } });
+  }
+  document.addEventListener('click', link, true);
+  document.addEventListener('auxclick', link, true);
+  var shown = null;
+  document.addEventListener('mouseover', function (e) {
+    var a = anchor(e);
+    var href = a ? a.href : null;
+    if (href !== shown) { shown = href; post({ tokushiLinkHover: href }); }
+  }, true);
+  document.addEventListener('mouseleave', function () {
+    if (shown) { shown = null; post({ tokushiLinkHover: null }); }
+  });
+})();`;
+
+/** Frame script that reports the document's height (frames sized to fit). */
+export const HEIGHT_REPORTER = `(function () {
+  function send() { parent.postMessage({ tokushiHeight: document.documentElement.scrollHeight }, '*'); }
+  document.addEventListener('DOMContentLoaded', function () {
+    send();
+    if (window.ResizeObserver) new ResizeObserver(send).observe(document.body);
+  });
+  window.addEventListener('load', send);
+})();`;
+
+function nonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return btoa(String.fromCharCode(...bytes));
+}
+
+/** The frame's policy: our scripts only, no network except allowed remote content. */
+function contentPolicy(scriptNonce: string, remote: boolean): string {
+  const web = remote ? ' https: http:' : '';
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${scriptNonce}'`,
+    `style-src 'unsafe-inline'${web}`,
+    `img-src data: blob:${web}`,
+    `font-src data:${web}`,
+    `media-src${web || " 'none'"}`,
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join('; ');
+}
+
+export interface EmailFrameOptions {
+  dark:           boolean;
+  /** Load images, stylesheets and fonts from the internet. */
+  remoteContent:  boolean;
+  /** Another of Tokushi's scripts to run in the frame. */
+  extraScript?:   string;
+}
+
+/** A frame document: cleaned email, policy, theme, and Tokushi's scripts. */
+function frameDocument(doc: Document, opts: EmailFrameOptions): string {
+  const n = nonce();
+  const head = doc.head;
+  const add = (html: string) => head.insertAdjacentHTML('beforeend', html);
+  const first = doc.createElement('meta');
+  first.setAttribute('http-equiv', 'Content-Security-Policy');
+  first.setAttribute('content', contentPolicy(n, opts.remoteContent));
+  head.prepend(first);
+  const script = (id: string, code: string) => {
+    const s = doc.createElement('script');
+    s.id = id;
+    s.setAttribute('nonce', n);
+    s.textContent = code;
+    head.appendChild(s);
+  };
+  if (opts.dark) {
+    add('<meta name="color-scheme" content="dark">');
+    add(`<style id="__tokushi_reset">${LAYOUT_RESET}</style>`);
+    add('<style id="__tokushi_dark_base">html, body { background: #1a1c1e !important; color: #e8e3dc !important; }</style>');
+    script('__tokushi_dark_reader', darkReaderScript);
+  } else {
+    add('<meta name="color-scheme" content="light only">');
+    add(`<style id="__tokushi_reset">:root { color-scheme: light !important; }\n${LAYOUT_RESET}</style>`);
+  }
+  script('__tokushi_bridge', FRAME_BRIDGE);
+  if (opts.extraScript) script('__tokushi_extra', opts.extraScript);
+  // Keep standards / quirks mode as the email had it.
+  const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '';
+  return doctype + doc.documentElement.outerHTML;
+}
+
+export function applyCidMap(html: string, images: Record<string, string>): string {
+  if (Object.keys(images).length === 0) return html;
+  return html.replace(/\bcid:([^\s"')\]>]+)/gi, (_match, id) => {
+    return images[id.toLowerCase()] ?? _match;
+  });
+}
+
+export interface EmailFrame {
+  html:         string;
+  /** It refers to remote images / CSS / fonts / pixels (blocked unless allowed). */
+  hasRemote:    boolean;
+  /** It has remote images you'd see (not just fonts, stylesheets or pixels). */
+  remoteImages: boolean;
+}
+
+function textDocument(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return '<html><body style="font-family:system-ui;padding:20px;color:#888;font-size:14px">(No content)</body></html>';
+  }
+  const escaped = trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+  return '<html><body style="font-family:system-ui;padding:20px;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>';
+}
+
+/** An email body (HTML, or plain text) as a full, safe document for a frame. */
+export function emailDocument(
+  body: { html?: string | null; text?: string | null },
+  images: Record<string, string>,
+  opts: EmailFrameOptions,
+): EmailFrame | null {
+  let raw: string;
+  if (body.html != null && body.html.length > 0) raw = applyCidMap(body.html, images);
+  else if (body.text != null) raw = textDocument(body.text);
+  else return null;
+  const doc = cleanEmail(raw);
+  const remote = remoteContent(doc);
+  return { hasRemote: remote.any, remoteImages: remote.images, html: frameDocument(doc, opts) };
+}

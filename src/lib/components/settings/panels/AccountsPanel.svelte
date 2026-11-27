@@ -2,6 +2,11 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+
+  function setInUnified(accountId: string, included: boolean) {
+    const excluded = settingsStore.general.unifiedExcluded.filter(id => id !== accountId);
+    settingsStore.setGeneral({ unifiedExcluded: included ? excluded : [...excluded, accountId] });
+  }
 </script>
 
 <div class="panel">
@@ -28,14 +33,59 @@
     </div>
   </section>
 
+  {#if accountStore.accounts.length > 1}
+    <section class="setting-group">
+      <h3 class="group-title">All Inboxes</h3>
+      <p class="group-desc">Accounts whose Inbox appears in All Inboxes, at the top of Favorites.</p>
+      {#each accountStore.accounts as account (account.id)}
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">{account.email}</span>
+          </div>
+          <div class="setting-control">
+            <label class="settings-toggle">
+              <input
+                type="checkbox"
+                checked={!settingsStore.general.unifiedExcluded.includes(account.id)}
+                onchange={(e) => setInUnified(account.id, (e.target as HTMLInputElement).checked)}
+              />
+              <span class="settings-toggle-track"></span>
+            </label>
+          </div>
+        </div>
+      {/each}
+    </section>
+  {/if}
+
   {#if accountStore.accounts.length > 0}
     <section class="setting-group">
-      <h3 class="group-title">Account settings</h3>
-      {#each accountStore.accounts as account}
+      <h3 class="group-title">Accounts</h3>
+      <p class="group-desc">The order here is the sidebar's (you can also drag accounts there).</p>
+      {#each accountStore.accounts as account, i (account.id)}
         <div class="setting-row account-link-row">
           <div class="setting-info">
             <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
             <span class="setting-label">{account.email}</span>
+          </div>
+          <div class="order-btns">
+            <button
+              class="order-btn"
+              title="Move up"
+              aria-label="Move {account.email} up"
+              disabled={i === 0}
+              onclick={() => accountStore.move(account.id, -1)}
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 15l-6-6-6 6"/></svg>
+            </button>
+            <button
+              class="order-btn"
+              title="Move down"
+              aria-label="Move {account.email} down"
+              disabled={i === accountStore.accounts.length - 1}
+              onclick={() => accountStore.move(account.id, 1)}
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
           </div>
           <button
             class="goto-btn"
@@ -78,6 +128,41 @@
     font-size: 11px;
     font-weight: var(--weight-semibold);
     flex-shrink: 0;
+  }
+
+  .group-desc {
+    margin: -4px 0 6px;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+
+  .order-btns {
+    display: flex;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .order-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid var(--border-muted);
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .order-btn:hover:not(:disabled) {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .order-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
 
   .goto-btn {

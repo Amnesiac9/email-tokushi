@@ -2,12 +2,12 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokushi_core::provider::{OutgoingMessage, RemoteMessage};
+use tokushi_core::provider::{format_addresses, parse_addresses, FileAttachment, InlineImage, OutgoingMessage, RemoteMessage};
 use tokushi_core::types::Flags;
 
 /// Message fields requested for lists and delta sync.
 pub const MESSAGE_SELECT: &str =
-    "id,subject,from,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,internetMessageId,categories";
+    "id,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,internetMessageId,categories,conversationId";
 
 // ── Pins ─────────────────────────────────────────────────────────────────────
 // Graph has no pin property.  Outlook pins a message by setting both "renew
@@ -140,6 +140,18 @@ pub struct GraphMessage {
     pub body_preview:        Option<String>,
     pub internet_message_id: Option<String>,
     pub categories:          Option<Vec<String>>,
+    pub conversation_id:     Option<String>,
+    pub to_recipients:       Option<Vec<Recipient>>,
+    pub cc_recipients:       Option<Vec<Recipient>>,
+}
+
+/// `Name <addr>, ...` for a recipient list.
+fn address_list(list: &Option<Vec<Recipient>>) -> Option<String> {
+    list.as_ref().map(|list| {
+        format_addresses(list.iter().map(|r| {
+            (r.email_address.name.as_deref().unwrap_or(""), r.email_address.address.as_deref().unwrap_or(""))
+        }))
+    })
 }
 
 impl GraphMessage {
@@ -174,6 +186,9 @@ impl GraphMessage {
             preview:             self.body_preview.as_deref().unwrap_or_default().trim().to_string(),
             internet_message_id: self.internet_message_id.clone(),
             categories:          self.categories.clone(),
+            conversation_id:     self.conversation_id.clone(),
+            to:                  address_list(&self.to_recipients),
+            cc:                  address_list(&self.cc_recipients),
         })
     }
 }
@@ -207,16 +222,9 @@ pub struct Attachment {
 
 /// Recipients from a free-form "To" field: `a@b.com, Name <c@d.com>; ...`.
 pub fn recipients(to: &str) -> Vec<Value> {
-    to.split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|entry| {
-            let (name, address) = match (entry.rfind('<'), entry.rfind('>')) {
-                (Some(open), Some(close)) if open < close => {
-                    (entry[..open].trim().trim_matches('"').trim(), entry[open + 1..close].trim())
-                }
-                _ => ("", entry),
-            };
+    parse_addresses(to)
+        .into_iter()
+        .map(|(name, address)| {
             if name.is_empty() {
                 json!({ "emailAddress": { "address": address } })
             } else {
@@ -236,6 +244,33 @@ pub fn outgoing_json(msg: &OutgoingMessage) -> Value {
         "subject": msg.subject,
         "body": body,
         "toRecipients": recipients(&msg.to_address),
+        "ccRecipients": recipients(&msg.cc_address),
+        "bccRecipients": recipients(&msg.bcc_address),
+    })
+}
+
+/// Graph `fileAttachment` for a small attached file (≤ 3 MB).
+pub fn file_attachment_json(file: &FileAttachment) -> Value {
+    use base64::Engine;
+    json!({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        "name": file.name,
+        "contentType": file.content_type,
+        "contentBytes": base64::engine::general_purpose::STANDARD.encode(&file.data),
+        "isInline": false,
+    })
+}
+
+/// Graph `fileAttachment` for an image the HTML body shows inline.
+pub fn inline_attachment_json(image: &InlineImage) -> Value {
+    let name = image.content_id.split('@').next().filter(|n| !n.is_empty()).unwrap_or("image");
+    json!({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        "name": name,
+        "contentType": image.content_type,
+        "contentBytes": image.base64,
+        "contentId": image.content_id,
+        "isInline": true,
     })
 }
 
@@ -264,7 +299,13 @@ mod tests {
             "flag": { "flagStatus": "complete" },
             "hasAttachments": true,
             "bodyPreview": "  Hi there ",
-            "internetMessageId": "<abc@x.com>"
+            "internetMessageId": "<abc@x.com>",
+            "conversationId": "AAQkADU=",
+            "toRecipients": [
+                { "emailAddress": { "name": "Me", "address": "me@x.com" } },
+                { "emailAddress": { "name": "Doe, Jo", "address": "jo@x.com" } }
+            ],
+            "ccRecipients": []
         }))
         .unwrap();
         let r = m.to_remote(true).unwrap();
@@ -275,6 +316,10 @@ mod tests {
         assert!(r.has_attachments);
         assert_eq!(r.preview, "Hi there");
         assert_eq!(r.internet_message_id.as_deref(), Some("<abc@x.com>"));
+        assert_eq!(r.conversation_id.as_deref(), Some("AAQkADU="));
+        assert_eq!(r.to.as_deref(), Some("Me <me@x.com>, \"Doe, Jo\" <jo@x.com>"));
+        assert_eq!(r.cc.as_deref(), Some(""));
+        assert_eq!(recipients(r.to.as_deref().unwrap()).len(), 2, "quoted names with commas survive a round trip");
     }
 
     #[test]

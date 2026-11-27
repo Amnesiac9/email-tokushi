@@ -3,12 +3,13 @@
   import EmailWebView from './EmailWebView.svelte';
   import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
+  import MessageActionBar from './MessageActionBar.svelte';
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
-  import darkReaderScript from '$lib/dark-reader/inject.js?raw';
+  import { emailDocument } from '$lib/emailHtml';
+  import type { MessageSummary } from '$lib/api';
 
   // ── Full-pane new-email compose ───────────────────────────────────────────────
   /** True when the active draft is a brand-new email (not a reply). */
@@ -30,6 +31,9 @@
     && draftStore.activeDraftId === draftForThisMessage.id
   );
 
+  /** Replying to the open message over the whole pane (no message view). */
+  const replyFullPane = $derived(composeOpenForThisMessage && draftStore.composeFullscreen);
+
   // ── Email theme (System / Light / Dark, saved in settings) ──────────────────
   const darkMode = $derived(settingsStore.emailDark);
 
@@ -39,143 +43,34 @@
     { value: 'dark',   label: 'Dark' },
   ];
 
-  // ── Layout reset injected into every email ───────────────────────────────────
-  // Image and table caps are plain defaults (no !important) so an email's own
-  // sizing wins: logos are often `width:100%; max-width:48px`, and layouts
-  // `width:100%; max-width:600px`.  Heights are left alone (spacer images
-  // rely on their height attribute).
-  const LAYOUT_RESET = [
-    'html, body { max-width: 100% !important; overflow-x: hidden !important; }',
-    'body { user-select: text !important; -webkit-user-select: text !important; }',
-    'img  { max-width: 100%; }',
-    'a    { overflow-wrap: break-word; }',
-    'pre, code { white-space: pre-wrap; word-break: break-word; }',
-    'table { max-width: 100%; }',
-  ].join('\n');
-
-  function sanitizeEmailHtml(html: string): string {
-    return html
-      .replace(/<script\b[^>]*>[\s\S]*?<\/scr\x69pt>/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');
-  }
-
-  // Runs inside every email (see EmailWebView):
-  //  - "ready" once the HTML is parsed, so the email shows before its images
-  //    finish loading;
-  //  - "hover" on pointer movement or wheel, so the app can give the frame
-  //    keyboard focus (WebKitGTK only scrolls a focused frame), even when the
-  //    frame appeared under a pointer that never "entered" it;
-  //  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F) pressed while it has focus.
-  const FRAME_BRIDGE = `(function () {
-    function post(m) { parent.postMessage(m, '*'); }
-    document.addEventListener('DOMContentLoaded', function () {
-      setTimeout(function () { post({ tokushiReady: true }); }, 0);
-    });
-    var last = 0;
-    function hover() {
-      var now = Date.now();
-      if (now - last > 400) { last = now; post({ tokushiHover: true }); }
-    }
-    document.addEventListener('mousemove', hover, true);
-    document.addEventListener('wheel', hover, { capture: true, passive: true });
-    document.addEventListener('keydown', function (e) {
-      var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
-      var app = e.key === 'Delete' || e.key === 'Escape'
-        || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f'));
-      if (!app) return;
-      e.preventDefault();
-      post({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } });
-    }, true);
-  })();`;
-
-  function script(id: string, code: string): string {
-    return `<scr\x69pt id="${id}">${code}<\/scr\x69pt>`;
-  }
-
-  function headInject(dark: boolean): string {
-    if (dark) {
-      return [
-        '<meta name="color-scheme" content="dark">',
-        `<style id="__tokushi_reset">${LAYOUT_RESET}</style>`,
-        '<style id="__tokushi_dark_base">',
-        '  html, body { background: #1a1c1e !important; color: #e8e3dc !important; }',
-        '</style>',
-        script('__tokushi_dark_reader', darkReaderScript),
-        script('__tokushi_bridge', FRAME_BRIDGE),
-      ].join('\n');
-    } else {
-      return [
-        '<meta name="color-scheme" content="light only">',
-        '<style id="__tokushi_reset">',
-        `  :root { color-scheme: light !important; }`,
-        LAYOUT_RESET,
-        '</style>',
-        script('__tokushi_bridge', FRAME_BRIDGE),
-      ].join('\n');
-    }
-  }
-
-  function preprocessHtml(raw: string, dark: boolean): string {
-    // Emails never get to run their own scripts (only ours are injected).
-    const clean = sanitizeEmailHtml(raw);
-    const inject = headInject(dark);
-    if (/<head(\s[^>]*)?>/.test(clean)) {
-      return clean.replace(/<head(\s[^>]*)?>/i, (m) => m + inject);
-    }
-    if (/<html(\s[^>]*)?>/.test(clean)) {
-      return clean.replace(/<html(\s[^>]*)?>/i, (m) => m + '<head>' + inject + '</head>');
-    }
-    return '<html><head>' + inject + '</head><body>' + clean + '</body></html>';
-  }
-
-  function applyCidMap(html: string, images: Record<string, string>): string {
-    if (Object.keys(images).length === 0) return html;
-    return html.replace(/\bcid:([^\s"')\]>]+)/gi, (_match, id) => {
-      return images[id.toLowerCase()] ?? _match;
-    });
-  }
-
-  const selectedHtml = $derived.by(() => {
-    const body   = messageStore.selectedBody;
-    const images = messageStore.selectedImages;
-    if (!body) return null;
-    const dark = darkMode;
-    if (body.html != null && body.html.length > 0) {
-      return preprocessHtml(applyCidMap(body.html, images), dark);
-    }
-    if (body.text != null) {
-      const trimmed = body.text.trim();
-      if (trimmed.length === 0) {
-        return preprocessHtml(
-          '<html><body style="font-family:system-ui;padding:20px;color:#888;font-size:14px">(No content)</body></html>',
-          dark
-        );
-      }
-      const escaped = trimmed
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>');
-      return preprocessHtml(
-        '<html><body style="font-family:system-ui;padding:20px;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>',
-        dark
-      );
-    }
-    return null;
+  /** Remote images (and CSS, fonts) load only when allowed: they tell the sender you opened it. */
+  const remoteAllowed = $derived(messageStore.remoteAllowed(messageStore.selectedMessage));
+  const selectedFrame = $derived.by(() => {
+    const body = messageStore.selectedBody;
+    return body
+      ? emailDocument(body, messageStore.selectedImages, { dark: darkMode, remoteContent: remoteAllowed })
+      : null;
   });
 
   // ── Reply / draft handler ─────────────────────────────────────────────────────
-  function openReply() {
-    const msg  = messageStore.selectedMessage;
-    const body = messageStore.selectedBody;
-    if (!msg || !accountStore.activeAccountId) return;
-    // openReply already restores an existing draft if one exists for this message.
-    draftStore.openReply(
-      accountStore.activeAccountId,
-      msg,
-      body?.html != null,
-      msg.internet_message_id,
-    );
+  // ── "You replied on ..." ─────────────────────────────────────────────────────
+  /** The reply (or forward) you sent to the open message, if any. */
+  const yourReply = $derived(
+    messageStore.selectedMessage ? messageStore.replyOf(messageStore.selectedMessage) : undefined
+  );
+
+  function replyLabel(reply: MessageSummary): string {
+    const when = new Date(reply.date).toLocaleString([], {
+      weekday: 'short', month: 'numeric', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+    const forwarded = /^\s*(fw|fwd)\s*:/i.test(reply.subject);
+    return `You ${forwarded ? 'forwarded' : 'replied to'} this message on ${when}.`;
+  }
+
+  /** Open your reply, with its conversation expanded so it shows in the list. */
+  function viewReply(reply: MessageSummary) {
+    if (reply.conversation_id && !messageStore.isExpanded(reply)) messageStore.toggleExpanded(reply);
+    messageStore.select(reply.id);
   }
 
   // ── Collapse draft to tab when navigating to a different message ─────────────
@@ -209,10 +104,10 @@
       </svg>
       <div class="multi-count">{messageStore.selection.size} messages selected</div>
       <div class="multi-actions">
-        <button class="toolbar-btn" onclick={() => messageStore.setReadMany([...messageStore.selection], true)}>
+        <button class="toolbar-btn" onclick={() => messageStore.setReadMany(messageStore.selectedIds(), true)}>
           Mark as read
         </button>
-        <button class="toolbar-btn" onclick={() => messageStore.setReadMany([...messageStore.selection], false)}>
+        <button class="toolbar-btn" onclick={() => messageStore.setReadMany(messageStore.selectedIds(), false)}>
           Mark as unread
         </button>
         <button class="toolbar-btn toolbar-btn-delete" onclick={() => messageStore.removeSelected()} title="Delete (Del)">
@@ -226,41 +121,21 @@
       </div>
       <button class="multi-clear" onclick={() => messageStore.collapseSelection()}>Clear selection (Esc)</button>
     </div>
+  {:else if replyFullPane && draftStore.activeDraft}
+    <!-- Replying over the whole pane (as in Outlook); the original is quoted under the editor -->
+    <div style="flex:1;overflow:hidden;display:flex;flex-direction:column;min-height:0">
+      {#key draftStore.activeDraftId}
+        <ReplyPane draft={draftStore.activeDraft} />
+      {/key}
+    </div>
   {:else if messageStore.selectedMessage}
     <MessageHeader message={messageStore.selectedMessage} />
 
-    <!-- Viewer toolbar -->
+    <!-- Viewer toolbar: message actions (customisable) and the email theme -->
     <div class="viewer-toolbar">
-      <!-- Left group: reply button -->
-      <div class="toolbar-left">
-        <button
-          class="toolbar-btn"
-          class:toolbar-btn-draft={draftForThisMessage !== null}
-          onclick={openReply}
-          title={draftForThisMessage ? 'Continue your draft reply' : 'Reply to this message'}
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 17 4 12 9 7"/>
-            <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
-          </svg>
-          <span>{draftForThisMessage ? 'Edit Draft' : 'Reply'}</span>
-        </button>
-      </div>
+      <MessageActionBar message={messageStore.selectedMessage} />
 
-      <!-- Right group: delete + dark/light toggle -->
       <div class="toolbar-right">
-        <button
-          class="toolbar-btn toolbar-btn-delete"
-          onclick={() => messageStore.selectedId !== null && messageStore.remove(messageStore.selectedId)}
-          title="Delete (Del)"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6h18"/>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
-            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-          </svg>
-          <span>Delete</span>
-        </button>
         <div class="theme-switch" role="radiogroup" aria-label="Email theme">
           {#each themeOptions as opt}
             <button
@@ -292,11 +167,37 @@
       </div>
     </div>
 
+    <!-- Only when there are images you'd see; fonts, stylesheets and tracking pixels stay blocked quietly. -->
+    {#if selectedFrame?.remoteImages && !remoteAllowed && !messageStore.bodyLoading}
+      {@const msg = messageStore.selectedMessage}
+      <div class="images-bar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>
+        </svg>
+        <span>Images from the internet are hidden, so the sender can't tell you opened this.</span>
+        <button class="images-btn" onclick={() => messageStore.imagesShown.add(msg.id)}>Show images</button>
+        {#if msg.from_address}
+          <button class="images-btn" onclick={() => messageStore.trustSender(msg)} title="Always show images in emails from {msg.from_address}">
+            Always from sender
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if yourReply}
+      {@const reply = yourReply}
+      <div class="replied-bar">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 17 4 12 9 7"/>
+          <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
+        </svg>
+        <span>{replyLabel(reply)}</span>
+        <button class="replied-view" onclick={() => viewReply(reply)}>View reply</button>
+      </div>
+    {/if}
+
     <!-- Email view area — hidden in fullscreen compose mode -->
-    <div
-      class="email-view-area"
-      style={draftStore.composeOpen && draftStore.composeFullscreen ? 'display:none' : ''}
-    >
+    <div class="email-view-area">
       {#if messageStore.bodyLoading}
         <div class="empty-state">
           <div class="skeleton" style="width:200px;height:12px"></div>
@@ -308,13 +209,13 @@
           </span>
         </div>
       {:else}
-        <EmailWebView html={selectedHtml ?? ''} {darkMode} />
+        <EmailWebView html={selectedFrame?.html ?? ''} {darkMode} accountId={messageStore.selectedMessage?.account_id} />
       {/if}
     </div>
 
     <!-- ── Inline draft preview ──────────────────────────────────────────────── -->
     <!-- Shown when a draft reply exists for this message but the editor is closed. -->
-    {#if draftForThisMessage && !composeOpenForThisMessage && !(draftStore.composeOpen && draftStore.composeFullscreen)}
+    {#if draftForThisMessage && !composeOpenForThisMessage}
       {@const d = draftForThisMessage}
       <div class="draft-inline-preview">
         <div class="draft-inline-header">
@@ -354,24 +255,16 @@
       </div>
     {/if}
 
-    <!-- Vertical drag handle + compose pane (split or fullscreen) -->
+    <!-- Vertical drag handle + compose pane under the message (split view) -->
     {#if draftStore.composeOpen && draftStore.activeDraft}
-      {#if !draftStore.composeFullscreen}
-        <PaneResizer direction="vertical" onDrag={(d) => draftStore.resizeCompose(d)} />
-        <div class="reply-pane-slot" style="height:{draftStore.composeHeight}px">
-          <!-- {#key} forces the ReplyPane (and Tiptap editor) to remount when
-               the active draft changes, so initialHtml is correctly applied. -->
-          {#key draftStore.activeDraftId}
-            <ReplyPane draft={draftStore.activeDraft} />
-          {/key}
-        </div>
-      {:else}
-        <div class="reply-pane-slot" style="flex:1 1 auto">
-          {#key draftStore.activeDraftId}
-            <ReplyPane draft={draftStore.activeDraft} />
-          {/key}
-        </div>
-      {/if}
+      <PaneResizer direction="vertical" onDrag={(d) => draftStore.resizeCompose(d)} />
+      <div class="reply-pane-slot" style="height:{draftStore.composeHeight}px">
+        <!-- {#key} forces the ReplyPane (and Tiptap editor) to remount when
+             the active draft changes, so initialHtml is correctly applied. -->
+        {#key draftStore.activeDraftId}
+          <ReplyPane draft={draftStore.activeDraft} />
+        {/key}
+      </div>
     {/if}
 
   {:else}
@@ -391,6 +284,65 @@
 </div>
 
 <style>
+  .images-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    flex-shrink: 0;
+  }
+
+  .images-bar svg { color: var(--text-tertiary); flex-shrink: 0; }
+
+  .images-bar span { flex: 1; min-width: 0; }
+
+  .images-btn {
+    border: 1px solid var(--border-muted);
+    border-radius: 4px;
+    padding: 2px 8px;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .images-btn:hover { background: var(--accent-dim); border-color: var(--accent-border); }
+
+  .replied-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--accent-dim);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    flex-shrink: 0;
+  }
+
+  .replied-bar svg { color: var(--accent); flex-shrink: 0; }
+
+  .replied-bar span { flex: 1; min-width: 0; }
+
+  .replied-view {
+    border: 1px solid var(--accent-border);
+    border-radius: 4px;
+    padding: 2px 8px;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .replied-view:hover { background: var(--accent); color: var(--on-accent); }
+
   .viewer-toolbar {
     display: flex;
     justify-content: space-between;
@@ -401,11 +353,11 @@
     flex-shrink: 0;
   }
 
-  .toolbar-left,
   .toolbar-right {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
   }
 
   .toolbar-btn {
@@ -517,16 +469,6 @@
     color: var(--color-error, #d4614e);
   }
 
-  .toolbar-btn-draft {
-    color: var(--accent);
-    border-color: var(--accent-border);
-    background: var(--accent-dim);
-  }
-  .toolbar-btn-draft:hover {
-    background: var(--accent);
-    color: var(--on-accent);
-    border-color: var(--accent);
-  }
 
   /* ── Inline draft preview (conversation view) ── */
   .draft-inline-preview {

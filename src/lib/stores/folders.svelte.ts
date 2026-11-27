@@ -1,5 +1,17 @@
-import { api, type Folder } from '$lib/api';
+import { api, type Folder, type FolderRef } from '$lib/api';
 import { PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
+import { accountStore } from '$lib/stores/accounts.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
+
+/** `activeFolder` while All Inboxes (the unified inbox) is shown. */
+export const UNIFIED_FOLDER = '__all_inboxes__';
+
+/** A folder being dragged in the sidebar (between Favorites and an account). */
+export interface FolderDrag {
+  accountId: string;
+  folderId:  string;
+  from:      'favorites' | 'account';
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -7,9 +19,10 @@ import { PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
 interface AccountFolderPrefs {
   favorites:    string[];   // ordered favorite folder ids
   order:        string[];   // custom order for non-favorite folders
-  moreExpanded: boolean;    // whether the "More" section is open
-  /** Whether the account's folders are shown (undefined: not chosen yet). */
-  expanded?:    boolean;
+  /** The account's non-favorite folders are shown in the sidebar. */
+  moreExpanded: boolean;
+  /** Icon colour per folder id (`#rrggbb`). */
+  colors?:      Record<string, string>;
 }
 
 type AllPrefs = Record<string, AccountFolderPrefs>;
@@ -28,14 +41,47 @@ class FolderStore {
 
   private _prefs = $state<AllPrefs>({});
 
+  /** Prefs are loaded into this instance (see `settingsStore`): only then are they saved. */
+  private hydrated = false;
+
   /** Load saved sidebar prefs.  Call once after `loadPersistedState()`. */
   hydrate() {
+    this.hydrated = true;
     this._prefs = readPref<AllPrefs>(PREF_FOLDER_PREFS) ?? {};
   }
 
+  /** Folder being dragged in the sidebar, if any. */
+  drag = $state<FolderDrag | null>(null);
+
   // ── Derived ───────────────────────────────────────────────────────────────
+  /** The open folder (folder ids are only unique within an account). */
   private activeFolderInfo = $derived(
-    Object.values(this.folderCache).flat().find(f => f.id === this.activeFolder)
+    this.getFolders(accountStore.activeAccountId ?? '').find(f => f.id === this.activeFolder)
+  );
+
+  /** All Inboxes is shown. */
+  unified = $derived(this.activeFolder === UNIFIED_FOLDER);
+
+  /** Whether a folder of an account is the one shown. */
+  isActive(accountId: string, folderId: string): boolean {
+    return !this.unified && accountStore.activeAccountId === accountId && this.activeFolder === folderId;
+  }
+
+  /** Accounts in All Inboxes, in account order. */
+  unifiedAccounts = $derived(
+    accountStore.accounts.filter(a => !settingsStore.general.unifiedExcluded.includes(a.id))
+  );
+
+  /** The Inboxes All Inboxes combines (accounts whose folders are known). */
+  unifiedSources = $derived.by((): FolderRef[] =>
+    this.unifiedAccounts.flatMap(a => {
+      const inbox = this.findSpecial(a.id, 'Inbox');
+      return inbox ? [{ account_id: a.id, folder_id: inbox.id }] : [];
+    }));
+
+  /** Unread messages across All Inboxes. */
+  unifiedUnread = $derived(
+    this.unifiedSources.reduce((n, s) => n + (this.findSpecial(s.account_id, 'Inbox')?.unread_count ?? 0), 0)
   );
 
   /** True when the active folder is a Drafts mailbox. */
@@ -43,6 +89,7 @@ class FolderStore {
 
   /** Display name of the active folder (last path segment). */
   activeFolderName = $derived.by(() => {
+    if (this.unified) return 'All Inboxes';
     const f = this.activeFolderInfo;
     if (!f) return this.activeFolder;
     return f.name.split(f.delimiter ?? '/').pop() ?? f.name;
@@ -99,6 +146,7 @@ class FolderStore {
   // ── Prefs internals ────────────────────────────────────────────────────────
 
   private _savePrefs(): void {
+    if (!this.hydrated) return;
     writePref(PREF_FOLDER_PREFS, this._prefs);
   }
 
@@ -158,19 +206,44 @@ class FolderStore {
     return this._getPrefs(accountId).favorites.includes(folderId);
   }
 
+  /** The folder's icon colour, if the user picked one. */
+  getColor(accountId: string, folderId: string): string | null {
+    return this._getPrefs(accountId).colors?.[folderId] ?? null;
+  }
+
+  setColor(accountId: string, folderId: string, color: string | null): void {
+    const p = this._getPrefs(accountId);
+    const colors = { ...(p.colors ?? {}) };
+    if (color) colors[folderId] = color;
+    else delete colors[folderId];
+    this._setPrefs(accountId, { ...p, colors });
+  }
+
+  /**
+   * Move a folder one place up (-1) or down (+1) among its account's
+   * favorites, or among its other folders.  Returns false at either end.
+   */
+  moveFolder(accountId: string, folderId: string, by: -1 | 1): boolean {
+    const favorite = this.isFavorite(accountId, folderId);
+    const list = (favorite ? this.getFavorites(accountId) : this.getMore(accountId)).map(f => f.id);
+    const i = list.indexOf(folderId);
+    const j = i + by;
+    if (i === -1 || j < 0 || j >= list.length) return false;
+    const before = by < 0 ? list[j] : (list[j + 1] ?? null);
+    if (favorite) this.reorderFavorites(accountId, folderId, before);
+    else this.reorderMore(accountId, folderId, before);
+    return true;
+  }
+
+  /** Whether `moveFolder` can move it that way. */
+  canMoveFolder(accountId: string, folderId: string, by: -1 | 1): boolean {
+    const list = (this.isFavorite(accountId, folderId) ? this.getFavorites(accountId) : this.getMore(accountId));
+    const i = list.findIndex(f => f.id === folderId);
+    return i !== -1 && i + by >= 0 && i + by < list.length;
+  }
+
   isMoreExpanded(accountId: string): boolean {
     return this._getPrefs(accountId).moreExpanded;
-  }
-
-  /** Saved expanded state of an account in the sidebar, if any. */
-  isAccountExpanded(accountId: string): boolean | undefined {
-    return this._getPrefs(accountId).expanded;
-  }
-
-  setAccountExpanded(accountId: string, expanded: boolean): void {
-    const p = this._getPrefs(accountId);
-    if (p.expanded === expanded) return;
-    this._setPrefs(accountId, { ...p, expanded });
   }
 
   // ── Mutations ──────────────────────────────────────────────────────────────

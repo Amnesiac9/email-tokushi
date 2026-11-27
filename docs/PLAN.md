@@ -68,6 +68,12 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | 5b | Outlook pins and categories sync both ways (server wins); Ctrl+Z / Undo for deletes and read changes; multi-select | ✅ Done 2026-11-27 |
 | 5c | Folder unread counts; Outlook Inbox checked every minute; IMAP keyword tags (Gmail / Zoho); full-text search (local FTS5 + Graph `$search`) | ✅ Done 2026-11-27 |
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
+| Threads | Conversation view (expand strip, replies from Sent inside the thread, "You replied on …" bar); replies quote the original Outlook-style; `data:` images (signatures) sent as inline `cid:` parts; Gmail Sent folder detected | ✅ Done 2026-11-27 (quoted replies not yet checked against a live send) |
+| Sidebar | Cross-account Favorites at the top (account label on each folder); All Inboxes (unified inbox, accounts chosen in Settings → Accounts); account order (drag in the sidebar, or Settings → Accounts); Pinned collapse remembered per account | ✅ Done 2026-11-27 |
+| Menus | Right-click menus (messages, conversation rows, folders, All Inboxes, accounts); folder "Mark all as read" (IMAP `STORE 1:* +FLAGS \\Seen`, Graph `$batch` PATCHes); line icons with per-folder colours; favorites shown under their account too; flagged rows highlighted (pinned not) | ✅ Done 2026-11-27 (Mark all as read not yet run against a live mailbox) |
+| Compose 2 | Replies open over the whole reading pane (Outlook-style; split view remembered) with the quoted original shown read-only under the editor, exactly as it's sent (`get_reply_quote`); outgoing text colours normalised for light and dark readers; saved signatures cleaned the same way; prefs writes refused until prefs have loaded | ✅ Done 2026-11-27 |
+| Compose 3 | Cc / Bcc; file attachments (stored with the draft in `draft_attachments`; SMTP `multipart/mixed`, Graph file attachments with upload sessions over 3 MB); insert image / signature; Reply all and Forward (with the original's files); change From on any draft (signature swapped, old server copy deleted); one header row with Send; customisable reading-pane action bar; message To/Cc synced (migration 021) | ✅ Done 2026-11-27 (attachments and forwarding not yet tried against live mailboxes) |
+| Security | Email HTML cleaned with DOMParser (scripts, handlers, frames, objects, redirects, `javascript:` URLs removed); per-frame CSP (Tokushi scripts by nonce only, no network, remote images/CSS/fonts only when allowed); remote images blocked by default (Show images / Always from sender / setting); link address shown on hover; warning when a link's text names a different site; frames sandboxed without popups | ✅ Done 2026-11-27 (tested in-app with a hostile email and a local request logger) |
 | 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (not yet tested against a live mailbox) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 | 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
@@ -216,6 +222,76 @@ Behaviour worth knowing:
   both moves (`Store::move_local`); IMAP finds the message in Trash by
   Message-ID and it re-syncs under a new id. The frontend keeps an undo
   stack (`src/lib/stores/undo.svelte.ts`): Ctrl+Z or the toast.
+
+- **Conversations.** `messages.conversation_id` (migration 020) is Graph
+  `conversationId`, or for IMAP the thread's root Message-ID (first entry of
+  `References`, else `In-Reply-To`, else its own Message-ID).
+  `MessageSummary.thread_count` counts the conversation across folders
+  (Sent included; Trash, Junk and Drafts not; copies under several Gmail
+  labels once). The list folds messages into one row per conversation
+  (`groupConversations` in `src/lib/messageList.ts`); `list_conversation`
+  loads the rest for the expanded rows and for "You replied on …" (the next
+  message in the conversation, when you sent it). Setting: Reading → Group
+  by conversation.
+- **Replies quote the original** (`crates/core/src/reply.rs`): Outlook's
+  markup (`appendonsend`, `divRplyFwdMsg`) with From / Sent / Subject, then
+  the original body with its stylesheets; the original's cached `cid:`
+  images go along as inline parts. SMTP replies send `References: <root>
+  <parent>`. Graph drafts still come from `createReply`; images it didn't
+  copy are added as inline attachments.
+- **Inline images** (`crates/core/src/inline.rs`): `data:` images in
+  outgoing HTML become `cid:img-<hash>@tokushi` inline parts (SMTP
+  `multipart/related`; Graph inline `fileAttachment`s).
+
+- **All Inboxes.** `folderStore.activeFolder = UNIFIED_FOLDER`; the
+  message list's context carries `sources` (one Inbox per included account)
+  and reads `list_unified_messages` / `search_unified_messages`. Messages,
+  conversations (`threadKey` = account + conversation id), replies and
+  drafts all use the message's own `account_id`, not `activeAccountId`.
+- **Sidebar prefs.** Favorites stay per account (`folder_prefs.favorites`)
+  and show in account order; an account's chevron shows its other folders
+  (`moreExpanded`). Account order is `account_order`; remembered list groups
+  (`pinned:<account id>`, `pinned:unified`) are `list_prefs`.
+- **Context menus.** `contextMenu.open(event, items)` (`src/lib/stores/contextMenu.svelte.ts`)
+  shows `ContextMenu.svelte` (mounted once in AppShell); the menus are
+  built in `src/lib/menus.ts`. Icons: `src/lib/components/ui/icons.ts`.
+  Folder colours are `folder_prefs.<account>.colors`.
+- **Reply quoting.** The quote is never part of the editor's text: the
+  compose pane shows `get_reply_quote` (the HTML `quote_original` will
+  append) in a frame under the editor, and the backend adds it once when
+  saving the server draft and when sending.
+- **Colours** (`src/lib/emailColors.ts`): outgoing HTML drops black, white
+  and near-black/white greys (the reader's default text colour) and darkens
+  pale tints, since HTML copied from a dark-mode view bakes in colours that
+  vanish on white and that Outlook's dark mode turns dark.
+- **Prefs safety.** `writePref` does nothing until `loadPersistedState`
+  succeeded, and the stores that save whole blobs (settings, folder prefs,
+  tag lists, list prefs) only save once hydrated. A dev hot reload of a
+  store module creates a fresh, unhydrated instance; before this guard its
+  defaults overwrote the saved settings (a signature was lost and restored).
+- **Attachments.** Files are stored in `draft_attachments` (no foreign key:
+  a file can be attached before the draft is first saved) and loaded by
+  draft id when saving the server draft or sending. Graph keeps the server
+  draft's files in step by name (`sync_files`); messages with files are
+  always sent through a draft. Forward copies the original's files onto the
+  draft (`forward_attachments`, provider `fetch_attachments`).
+- **Recipients.** `messages.to_addresses` / `cc_addresses` (`Name <addr>,
+  ...`, see `format_addresses` / `parse_addresses`) come from Graph
+  `toRecipients` / `ccRecipients` and the IMAP envelope; reply-all uses them
+  (`src/lib/addresses.ts`) and the quote header shows them.
+- **Email display security** (`src/lib/emailHtml.ts`). Bodies are parsed
+  and cleaned (never regex), then wrapped with a per-frame
+  Content-Security-Policy: `script-src 'nonce-…'` (only Tokushi's bridge,
+  dark-mode and height scripts), `connect-src`/`frame-src`/`form-action`
+  `'none'`, and remote `img`/`style`/`font`/`media` sources only when
+  `messageStore.remoteAllowed` (setting, trusted sender, "Show images",
+  or your own mail). The frame bridge only forwards trusted (`isTrusted`)
+  input. Links open through `openEmailLink`: http(s) in the browser (with
+  the mismatch warning in `linkGuard`), `mailto:` as a new email, anything
+  else ignored.
+- **WebKitGTK on Wayland.** The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
+  unless it's already set: with the DMABUF renderer the window could stay
+  blank (the page rendered, nothing reached the screen).
 
 Tests: `cargo test --workspace` covers the store (including migration 016 on
 old-shape data), the sync engine with a fake provider, IMAP sync helpers,

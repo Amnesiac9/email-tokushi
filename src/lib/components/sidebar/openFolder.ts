@@ -1,0 +1,20 @@
+// Opening a folder or All Inboxes from the sidebar.
+
+import { accountStore } from '$lib/stores/accounts.svelte';
+import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
+import { messageStore } from '$lib/stores/messages.svelte';
+
+/** Show one account's folder. */
+export function openFolder(accountId: string, folderId: string) {
+  if (accountStore.activeAccountId !== accountId) accountStore.activeAccountId = accountId;
+  folderStore.setActive(folderId);
+  messageStore.clear();
+  messageStore.load(accountId, folderId);
+}
+
+/** Show All Inboxes (the Inboxes of the accounts chosen in settings). */
+export function openUnified() {
+  folderStore.setActive(UNIFIED_FOLDER);
+  messageStore.clear();
+  messageStore.loadUnified(folderStore.unifiedSources);
+}

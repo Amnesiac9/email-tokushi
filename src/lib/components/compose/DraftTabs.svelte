@@ -19,11 +19,12 @@
     // Restore compose pane
     draftStore.restoreDraft(draft.id);
 
-    // Navigate to the original email
-    const aid = accountStore.activeAccountId;
-    if (draft.replyToId !== null && draft.folderId && aid) {
-      // Switch folder first if needed, then select the message
-      if (folderStore.activeFolder !== draft.folderId) {
+    // Navigate to the original email (in its own account)
+    const aid = draft.accountId;
+    if (draft.replyToId !== null && draft.folderId) {
+      // Switch folder first unless it's in view (All Inboxes included), then select the message
+      if (!messageStore.inView(aid, draft.folderId)) {
+        accountStore.activeAccountId = aid;
         folderStore.setActive(draft.folderId);
         messageStore.load(aid, draft.folderId);
       }

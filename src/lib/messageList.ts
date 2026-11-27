@@ -74,6 +74,37 @@ function dateBucket(date: Date, now: Date, recent: Bucket[]): { key: string; lab
   return { key: `year-${date.getFullYear()}`, label: String(date.getFullYear()) };
 }
 
+/** A list row: a conversation's messages in the open folder, newest (or pinned) first. */
+export interface ConversationRow {
+  /** The message the row shows (first in list order). */
+  head:    MessageSummary;
+  /** Its conversation's messages in this list, `head` first. */
+  members: MessageSummary[];
+}
+
+/**
+ * Fold an already-sorted list into conversations.  Each conversation sits
+ * where its first message is, so later (older) ones join that row.
+ */
+export function groupConversations(messages: MessageSummary[]): ConversationRow[] {
+  const rows: ConversationRow[] = [];
+  const byConversation = new Map<string, ConversationRow>();
+  // Conversation ids are only unique within an account.
+  const key = (m: MessageSummary) => (m.conversation_id ? `${m.account_id}\u0000${m.conversation_id}` : null);
+  for (const m of messages) {
+    const k = key(m);
+    const row = k ? byConversation.get(k) : undefined;
+    if (row) {
+      row.members.push(m);
+      continue;
+    }
+    const added = { head: m, members: [m] };
+    rows.push(added);
+    if (k) byConversation.set(k, added);
+  }
+  return rows;
+}
+
 export function senderName(m: MessageSummary): string {
   return m.from_name.trim() || m.from_address || '(unknown sender)';
 }

@@ -2,6 +2,9 @@
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
+  import FavoritesSection from './FavoritesSection.svelte';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import { accountMenu } from '$lib/menus';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -15,60 +18,51 @@
   let showAddAccount = $state(false);
 
   function openNewEmail() {
-    const accountId = accountStore.activeAccountId ?? settingsStore.defaultAccountId;
+    // All Inboxes spans accounts: new mail comes from the default one.
+    const accountId = folderStore.unified
+      ? (settingsStore.defaultAccountId ?? accountStore.activeAccountId)
+      : (accountStore.activeAccountId ?? settingsStore.defaultAccountId);
     if (!accountId) return;
     draftStore.openNew(accountId);
   }
 
-  // Which accounts have their folder sections expanded (saved in folder prefs).
-  let expanded = $state<Record<string, boolean>>({});
-
-  function setExpanded(accountId: string, open: boolean) {
-    expanded[accountId] = open;
-    folderStore.setAccountExpanded(accountId, open);
-    if (open && !folderStore.folderCache[accountId]) folderStore.load(accountId);
-  }
-
-  function toggleAccount(accountId: string) {
-    setExpanded(accountId, !expanded[accountId]);
-  }
-
-  // Restore saved expansion (accounts never toggled start expanded only if active).
+  // ── Each account's folders (Favorites needs them all) ────────────────────
+  const started = new Set<string>();
   $effect(() => {
     for (const a of accountStore.accounts) {
-      untrack(() => {
-        if (a.id in expanded) return;
-        const saved = folderStore.isAccountExpanded(a.id);
-        if (saved === undefined) return;
-        expanded[a.id] = saved;
-        if (saved && !folderStore.folderCache[a.id]) folderStore.load(a.id);
-      });
+      if (started.has(a.id)) continue;
+      started.add(a.id);
+      if (!folderStore.folderCache[a.id]) folderStore.load(a.id);
+      // Outlook categories → tag names and colours (All Inboxes shows every account's).
+      messageFlagsStore.loadServerTagDefs(a.id);
     }
   });
+
+  /** An account's non-favorite folders are shown (its chevron; saved per account). */
+  const isOpen = (accountId: string) => folderStore.isMoreExpanded(accountId);
+
+  function toggleAccount(accountId: string) {
+    folderStore.toggleMoreExpanded(accountId);
+    if (!folderStore.folderCache[accountId]) folderStore.load(accountId);
+  }
 
   async function onAccountAdded(account: Account) {
     showAddAccount = false;
     accountStore.addAccount(account);
-    setExpanded(account.id, true);
     await syncStore.addAccount(account.id);
     await folderStore.load(account.id);
+    messageFlagsStore.loadServerTagDefs(account.id);
   }
 
   $effect(() => {
     const id = accountStore.activeAccountId;
     if (!id) return;
-    untrack(() => {
-      // Expand the active account unless the user collapsed it before.
-      if (expanded[id] === undefined && folderStore.isAccountExpanded(id) !== false) expanded[id] = true;
-    });
-    folderStore.load(id).then(() => openDefaultFolder(id));
-    // Outlook categories → tag names and colours.
-    messageFlagsStore.loadServerTagDefs(id);
+    untrack(() => folderStore.load(id).then(() => openDefaultFolder(id)));
   });
 
   /** Show the Inbox if the open folder doesn't belong to this account. */
   function openDefaultFolder(accountId: string) {
-    if (accountStore.activeAccountId !== accountId) return;
+    if (folderStore.unified || accountStore.activeAccountId !== accountId) return;
     const folders = folderStore.getFolders(accountId);
     if (folders.some(f => f.id === folderStore.activeFolder)) {
       if (messageStore.messages.length === 0) messageStore.load(accountId, folderStore.activeFolder);
@@ -85,6 +79,40 @@
   syncStore.onFoldersChanged(({ account_id }) => {
     folderStore.load(account_id).then(() => openDefaultFolder(account_id));
   });
+
+  // ── Reordering accounts (drag a header) ──────────────────────────────────
+  let draggingAccount = $state<string | null>(null);
+  let accountDrop = $state<{ id: string; pos: 'before' | 'after' } | null>(null);
+
+  function accountDragStart(e: DragEvent, id: string) {
+    draggingAccount = id;
+    e.dataTransfer!.effectAllowed = 'move';
+    e.dataTransfer!.setData('text/plain', id);
+  }
+
+  function accountDragOver(e: DragEvent, id: string) {
+    if (!draggingAccount) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = 'move';
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    accountDrop = { id, pos: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
+  }
+
+  function accountDropOn(e: DragEvent, id: string) {
+    e.preventDefault();
+    const from = draggingAccount;
+    if (from && accountDrop) {
+      const i = accountStore.accounts.findIndex(a => a.id === id);
+      const before = accountDrop.pos === 'before' ? id : (accountStore.accounts[i + 1]?.id ?? null);
+      if (before !== from) accountStore.reorder(from, before);
+    }
+    accountDragEnd();
+  }
+
+  function accountDragEnd() {
+    draggingAccount = null;
+    accountDrop = null;
+  }
 </script>
 
 <!-- ── Sidebar header ──────────────────────────────────────────────────────── -->
@@ -117,16 +145,36 @@
 <!-- ── Account list ────────────────────────────────────────────────────────── -->
 <div class="account-list">
 
+  {#if accountStore.accounts.length > 0}
+    <FavoritesSection />
+  {/if}
+
   {#each accountStore.accounts as account (account.id)}
-    {@const isExpanded = expanded[account.id] ?? false}
+    {@const isExpanded = isOpen(account.id)}
     {@const loading    = folderStore.folderLoadingCache[account.id] ?? false}
     {@const folders    = folderStore.folderCache[account.id] ?? []}
 
-    <div class="account-section">
-      <div class="account-header-row">
+    <div
+      class="account-section"
+      class:acct-dragging={draggingAccount === account.id}
+      class:drop-before={accountDrop?.id === account.id && accountDrop.pos === 'before'}
+      class:drop-after={accountDrop?.id === account.id && accountDrop.pos === 'after'}
+      role="listitem"
+      ondragover={(e) => accountDragOver(e, account.id)}
+      ondrop={(e) => accountDropOn(e, account.id)}
+    >
+      <div
+        class="account-header-row"
+        draggable="true"
+        role="group"
+        title="Drag to reorder accounts"
+        ondragstart={(e) => accountDragStart(e, account.id)}
+        ondragend={accountDragEnd}
+        oncontextmenu={(e) => contextMenu.open(e, accountMenu(account.id))}
+      >
         <button
           class="account-header"
-          class:is-active={account.id === accountStore.activeAccountId}
+          class:is-active={!folderStore.unified && account.id === accountStore.activeAccountId}
           onclick={() => toggleAccount(account.id)}
           title={account.email}
         >
@@ -191,7 +239,7 @@
         {#if loading && folders.length === 0}
           <div class="acct-loading">Loading…</div>
         {:else}
-          <FolderTree accountId={account.id} {folders} />
+          <FolderTree accountId={account.id} />
         {/if}
       {/if}
     </div>
@@ -232,6 +280,11 @@
 <AddAccountModal open={showAddAccount} onclose={() => (showAddAccount = false)} onadded={onAccountAdded} />
 
 <style>
+  /* ── Reordering accounts ── */
+  .account-section.acct-dragging { opacity: 0.4; }
+  .account-section.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+  .account-section.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
+
   /* ── Toolbar header ── */
   .sidebar-toolbar {
     display: flex;

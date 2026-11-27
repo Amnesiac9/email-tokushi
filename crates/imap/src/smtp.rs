@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use lettre::message::{header::ContentType, Mailbox, MultiPart, SinglePart};
+use lettre::message::{header::ContentType, Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokushi_core::account::{Endpoint, Security};
-use tokushi_core::provider::{Credential, OutgoingMessage};
+use tokushi_core::provider::{parse_addresses, Credential, OutgoingMessage};
 use tokushi_core::MailError;
 
 const SMTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -18,29 +18,90 @@ fn mailbox(name: &str, address: &str) -> Result<Mailbox> {
         .map_err(|_| anyhow!(MailError::Invalid(format!("Invalid address: {raw}"))))
 }
 
+/// Mailboxes in a recipient field (`a@b.com, "Name" <c@d.com>; ...`).
+fn recipient_list(field: &str) -> Result<Vec<Mailbox>> {
+    parse_addresses(field)
+        .into_iter()
+        .map(|(name, addr)| {
+            let mailbox = if name.is_empty() {
+                addr.parse::<lettre::Address>().map(|a| Mailbox::new(None, a))
+            } else {
+                addr.parse::<lettre::Address>().map(|a| Mailbox::new(Some(name.clone()), a))
+            };
+            mailbox.map_err(|_| anyhow!(MailError::Invalid(format!("Invalid recipient: {addr}"))))
+        })
+        .collect()
+}
+
 /// Build the message: `multipart/alternative` (text + HTML) when there is an
-/// HTML body, plain text otherwise.
+/// HTML body, plain text otherwise; inside `multipart/mixed` with any files.
 pub fn build_message(msg: &OutgoingMessage) -> Result<Message> {
-    let to: Mailbox = msg
-        .to_address
-        .parse()
-        .map_err(|_| anyhow!(MailError::Invalid(format!("Invalid recipient: {}", msg.to_address))))?;
-    let mut builder = Message::builder()
-        .from(mailbox(&msg.from_name, &msg.from_address)?)
-        .to(to)
-        .subject(&msg.subject);
-    if let Some(id) = &msg.in_reply_to {
-        builder = builder.in_reply_to(id.clone()).references(id.clone());
+    let to = recipient_list(&msg.to_address)?;
+    if to.is_empty() {
+        return Err(anyhow!(MailError::Invalid("Add at least one recipient".into())));
     }
+    let mut builder = Message::builder().from(mailbox(&msg.from_name, &msg.from_address)?).subject(&msg.subject);
+    for m in to {
+        builder = builder.to(m);
+    }
+    for m in recipient_list(&msg.cc_address)? {
+        builder = builder.cc(m);
+    }
+    for m in recipient_list(&msg.bcc_address)? {
+        builder = builder.bcc(m);
+    }
+    if let Some(id) = &msg.in_reply_to {
+        let references = msg.references.clone().unwrap_or_else(|| id.clone());
+        builder = builder.in_reply_to(id.clone()).references(references);
+    }
+    let files: Vec<SinglePart> = msg
+        .attachments
+        .iter()
+        .map(|f| {
+            let ct = ContentType::parse(&f.content_type)
+                .unwrap_or_else(|_| ContentType::parse("application/octet-stream").expect("valid"));
+            Attachment::new(f.name.clone()).body(f.data.clone(), ct)
+        })
+        .collect();
     let message = match &msg.body_html {
-        Some(html) => builder.multipart(
-            MultiPart::alternative()
-                .singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone()))
-                .singlepart(SinglePart::builder().header(ContentType::TEXT_HTML).body(html.clone())),
-        )?,
-        None => builder.header(ContentType::TEXT_PLAIN).body(msg.body_text.clone())?,
+        Some(html) => {
+            let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
+            let html = SinglePart::builder().header(ContentType::TEXT_HTML).body(html.clone());
+            let images = inline_parts(msg);
+            let alternative = if images.is_empty() {
+                MultiPart::alternative().singlepart(text).singlepart(html)
+            } else {
+                // HTML plus the images it shows through `cid:`.
+                let related = images.into_iter().fold(MultiPart::related().singlepart(html), |m, p| m.singlepart(p));
+                MultiPart::alternative().singlepart(text).multipart(related)
+            };
+            if files.is_empty() {
+                builder.multipart(alternative)?
+            } else {
+                builder.multipart(files.into_iter().fold(MultiPart::mixed().multipart(alternative), |m, f| m.singlepart(f)))?
+            }
+        }
+        None if files.is_empty() => builder.header(ContentType::TEXT_PLAIN).body(msg.body_text.clone())?,
+        None => {
+            let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
+            builder.multipart(files.into_iter().fold(MultiPart::mixed().singlepart(text), |m, f| m.singlepart(f)))?
+        }
     };
     Ok(message)
+}
+
+/// MIME parts for the message's inline images (undecodable ones are skipped).
+fn inline_parts(msg: &OutgoingMessage) -> Vec<SinglePart> {
+    use base64::Engine;
+    msg.inline_images
+        .iter()
+        .filter_map(|image| {
+            let data = base64::engine::general_purpose::STANDARD.decode(image.base64.trim()).ok()?;
+            let content_type = ContentType::parse(&image.content_type)
+                .unwrap_or_else(|_| ContentType::parse("application/octet-stream").expect("valid"));
+            Some(Attachment::new_inline(image.content_id.clone()).body(data, content_type))
+        })
+        .collect()
 }
 
 fn transport(endpoint: &Endpoint, username: &str, credential: &Credential) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
@@ -100,6 +161,7 @@ mod tests {
             body_html: Some("<p>Hi</p>".into()),
             body_text: "Hi".into(),
             in_reply_to: Some("<abc@example.com>".into()),
+            ..OutgoingMessage::default()
         }
     }
 
@@ -107,7 +169,46 @@ mod tests {
     fn builds_multipart_reply() {
         let raw = String::from_utf8(build_message(&outgoing()).unwrap().formatted()).unwrap();
         assert!(raw.contains("multipart/alternative"));
+        assert!(!raw.contains("multipart/related"));
         assert!(raw.contains("In-Reply-To: <abc@example.com>"));
+        assert!(raw.contains("References: <abc@example.com>"));
+    }
+
+    #[test]
+    fn reply_carries_thread_references_and_inline_images() {
+        let mut m = outgoing();
+        m.references = Some("<root@example.com> <abc@example.com>".into());
+        m.body_html = Some("<p>Hi</p><img src=\"cid:logo@x\">".into());
+        m.inline_images = vec![tokushi_core::provider::InlineImage {
+            content_id:   "logo@x".into(),
+            content_type: "image/png".into(),
+            base64:       "iVBORw0KGgo=".into(),
+        }];
+        let raw = String::from_utf8(build_message(&m).unwrap().formatted()).unwrap();
+        assert!(raw.contains("References: <root@example.com> <abc@example.com>"), "{raw}");
+        assert!(raw.contains("multipart/related"));
+        assert!(raw.contains("Content-ID: <logo@x>"));
+        assert!(raw.contains("Content-Disposition: inline"));
+    }
+
+    #[test]
+    fn several_recipients_cc_bcc_and_files() {
+        let mut m = outgoing();
+        m.to_address = "you@example.com; \"Doe, Jo\" <jo@example.com>".into();
+        m.cc_address = "cc@example.com".into();
+        m.bcc_address = "hidden@example.com".into();
+        m.attachments = vec![tokushi_core::provider::FileAttachment {
+            name: "q.pdf".into(),
+            content_type: "application/pdf".into(),
+            data: b"%PDF-".to_vec(),
+        }];
+        let built = build_message(&m).unwrap();
+        let raw = String::from_utf8(built.formatted()).unwrap();
+        assert!(raw.contains("To: you@example.com, ") && raw.contains(" <jo@example.com>"), "{raw}");
+        assert!(raw.contains("Cc: cc@example.com"));
+        assert!(!raw.contains("hidden@example.com"), "Bcc isn't in the headers");
+        assert_eq!(built.envelope().to().len(), 4, "but it is a recipient");
+        assert!(raw.contains("multipart/mixed") && raw.contains("filename=\"q.pdf\""));
     }
 
     #[test]

@@ -1,215 +1,91 @@
 <script lang="ts">
   import FolderItem from './FolderItem.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
-  import { messageStore } from '$lib/stores/messages.svelte';
-  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import { folderMenu } from '$lib/menus';
+  import { openFolder } from './openFolder';
   import type { Folder } from '$lib/api';
 
-  let { accountId, folders }: { accountId: string; folders: Folder[] } = $props();
+  /** All of an account's folders: its favorites first (as in Favorites), then the rest. */
+  let { accountId }: { accountId: string } = $props();
 
-  // ── Reactive lists driven by folderStore prefs ────────────────────────────
-  const favorites    = $derived(folderStore.getFavorites(accountId));
-  const more         = $derived(folderStore.getMore(accountId));
-  const moreExpanded = $derived(folderStore.isMoreExpanded(accountId));
+  const favorites = $derived(folderStore.getFavorites(accountId));
+  const others    = $derived(folderStore.getMore(accountId));
 
-  // ── Folder navigation ─────────────────────────────────────────────────────
-  function selectFolder(folderId: string) {
-    if (accountStore.activeAccountId !== accountId) {
-      accountStore.activeAccountId = accountId;
-    }
-    folderStore.setActive(folderId);
-    messageStore.clear();
-    messageStore.load(accountId, folderId);
-  }
+  // ── Drag and drop within the account: reorder favorites or the rest; moving
+  //    across the two stars / unstars (a favorite dragged in from the top too) ──
+  let dropTarget = $state<{ id: string; pos: 'before' | 'after' } | null>(null);
 
-  // ── Drag-and-drop state ───────────────────────────────────────────────────
-  type Section = 'favorites' | 'more';
-
-  let dragSrc       = $state<{ name: string; section: Section } | null>(null);
-  /** The item we are hovering over and whether to insert before/after it. */
-  let dropTarget    = $state<{ name: string; section: Section; pos: 'before' | 'after' } | null>(null);
-  /** Which section header is highlighted as a drop zone. */
-  let dropSection   = $state<Section | null>(null);
-
-  // ── DnD handlers ──────────────────────────────────────────────────────────
-
-  function startDrag(e: DragEvent, name: string, section: Section) {
-    dragSrc = { name, section };
+  function startDrag(e: DragEvent, folderId: string) {
+    folderStore.drag = { accountId, folderId, from: 'account' };
     e.dataTransfer!.effectAllowed = 'move';
-    e.dataTransfer!.setData('text/plain', name);
+    e.dataTransfer!.setData('text/plain', folderId);
   }
 
-  function dragOver(e: DragEvent, name: string, section: Section) {
+  function dragOver(e: DragEvent, folderId: string) {
+    if (folderStore.drag?.accountId !== accountId) return;
     e.preventDefault();
     e.dataTransfer!.dropEffect = 'move';
-    dropSection = null;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-    dropTarget = { name, section, pos };
+    dropTarget = { id: folderId, pos: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
   }
 
-  function drop(e: DragEvent, targetName: string, targetSection: Section) {
+  function drop(e: DragEvent, target: Folder) {
     e.preventDefault();
-    if (!dragSrc) return;
-
-    // Compute insert-before name from the drop position
-    let insertBefore: string | null;
-    if (dropTarget?.pos === 'before') {
-      insertBefore = targetName;
-    } else {
-      // Insert after target = before the item that follows target
-      const list = targetSection === 'favorites' ? favorites : more;
-      const idx  = list.findIndex(f => f.id === targetName);
-      insertBefore = idx + 1 < list.length ? list[idx + 1].id : null;
+    const drag = folderStore.drag;
+    if (!drag || drag.accountId !== accountId) return;
+    const toFavorites = folderStore.isFavorite(accountId, target.id);
+    const list = toFavorites ? favorites : others;
+    let insertBefore: string | null = target.id;
+    if (dropTarget?.pos === 'after') insertBefore = list[list.findIndex(f => f.id === target.id) + 1]?.id ?? null;
+    if (folderStore.isFavorite(accountId, drag.folderId) !== toFavorites) {
+      folderStore.toggleFavorite(accountId, drag.folderId);
     }
-
-    const { name: fromName, section: fromSection } = dragSrc;
-
-    if (fromSection === targetSection) {
-      // Reorder within same section
-      if (fromSection === 'favorites') {
-        folderStore.reorderFavorites(accountId, fromName, insertBefore);
-      } else {
-        folderStore.reorderMore(accountId, fromName, insertBefore);
-      }
-    } else if (fromSection === 'more' && targetSection === 'favorites') {
-      // Move into favorites at drop position
-      folderStore.toggleFavorite(accountId, fromName);       // adds to end of favorites
-      folderStore.reorderFavorites(accountId, fromName, insertBefore);
-    } else if (fromSection === 'favorites' && targetSection === 'more') {
-      // Move out of favorites, into more at drop position
-      folderStore.toggleFavorite(accountId, fromName);       // removes from favorites
-      folderStore.reorderMore(accountId, fromName, insertBefore);
+    if (insertBefore !== drag.folderId) {
+      if (toFavorites) folderStore.reorderFavorites(accountId, drag.folderId, insertBefore);
+      else folderStore.reorderMore(accountId, drag.folderId, insertBefore);
     }
-
-    dragSrc = dropTarget = dropSection = null;
+    dragEnd();
   }
 
   function dragEnd() {
-    dragSrc = dropTarget = dropSection = null;
+    folderStore.drag = null;
+    dropTarget = null;
   }
 
-  /** Drop on a section header: append to that section. */
-  function dropOnSection(e: DragEvent, section: Section) {
-    e.preventDefault();
-    if (!dragSrc || dragSrc.section === section) { dropSection = null; return; }
-    // Move to the other section, appended at the end
-    folderStore.toggleFavorite(accountId, dragSrc.name);
-    dragSrc = dropTarget = dropSection = null;
-  }
-
-  function dragOverSection(e: DragEvent, section: Section) {
-    e.preventDefault();
-    e.dataTransfer!.dropEffect = 'move';
-    dropTarget  = null;
-    dropSection = section;
-  }
-
-  /** Clear drop state when truly leaving the tree. */
   function treeLeave(e: DragEvent) {
     const related = e.relatedTarget as Node | null;
-    if (!related || !(e.currentTarget as HTMLElement).contains(related)) {
-      dropTarget = dropSection = null;
-    }
-  }
-
-  // ── Drop-indicator helpers ────────────────────────────────────────────────
-  function isDropBefore(name: string, section: Section): boolean {
-    return dropTarget?.name === name && dropTarget.section === section && dropTarget.pos === 'before';
-  }
-  function isDropAfterLast(list: Folder[], section: Section): boolean {
-    if (list.length === 0) return false;
-    const last = list[list.length - 1];
-    return dropTarget?.name === last.id && dropTarget.section === section && dropTarget.pos === 'after';
+    if (!related || !(e.currentTarget as HTMLElement).contains(related)) dropTarget = null;
   }
 </script>
 
 <div class="folder-tree" role="list" ondragleave={treeLeave}>
-
-  <!-- ── Favorites ──────────────────────────────────────────────────────── -->
-  <div
-    class="section-hdr"
-    class:section-drop={dropSection === 'favorites'}
-    role="group"
-    ondragover={(e) => dragOverSection(e, 'favorites')}
-    ondrop={(e) => dropOnSection(e, 'favorites')}
-  >
-    <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="opacity:0.5;flex-shrink:0">
-      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
-    </svg>
-    Favorites
-  </div>
-
-  {#if favorites.length === 0}
-    <p class="section-empty">Star a folder to pin it here</p>
-  {:else}
-    {#each favorites as folder (folder.id)}
-      {#if isDropBefore(folder.id, 'favorites')}
-        <div class="drop-line"></div>
-      {/if}
-      <FolderItem
-        {folder}
-        active={folderStore.activeFolder === folder.id}
-        isFavorite={true}
-        isDragging={dragSrc?.name === folder.id}
-        onclick={() => selectFolder(folder.id)}
-        onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.id)}
-        ondragstart={(e) => startDrag(e, folder.id, 'favorites')}
-        ondragover={(e) => dragOver(e, folder.id, 'favorites')}
-        ondrop={(e) => drop(e, folder.id, 'favorites')}
-        ondragend={dragEnd}
-      />
-    {/each}
-    {#if isDropAfterLast(favorites, 'favorites')}
+  {#each [...favorites, ...others] as folder, i (folder.id)}
+    {@const favorite = i < favorites.length}
+    {#if dropTarget?.id === folder.id && dropTarget.pos === 'before'}
       <div class="drop-line"></div>
     {/if}
-  {/if}
-
-  <!-- ── More ───────────────────────────────────────────────────────────── -->
-  {#if more.length > 0}
-    <button
-      class="more-toggle"
-      class:section-drop={dropSection === 'more'}
-      onclick={() => folderStore.toggleMoreExpanded(accountId)}
-      ondragover={(e) => dragOverSection(e, 'more')}
-      ondrop={(e) => dropOnSection(e, 'more')}
-    >
-      <svg
-        width="9" height="9" viewBox="0 0 24 24" fill="none"
-        stroke="currentColor" stroke-width="2.5"
-        style:transform={moreExpanded ? 'rotate(0deg)' : 'rotate(-90deg)'}
-        style="transition:transform 150ms;flex-shrink:0"
-      >
-        <path d="M6 9l6 6 6-6"/>
-      </svg>
-      More
-      <span class="more-count">{more.length}</span>
-    </button>
-
-    {#if moreExpanded}
-      {#each more as folder (folder.id)}
-        {#if isDropBefore(folder.id, 'more')}
-          <div class="drop-line"></div>
-        {/if}
-        <FolderItem
-          {folder}
-          active={folderStore.activeFolder === folder.id}
-          isFavorite={false}
-          isDragging={dragSrc?.name === folder.id}
-          onclick={() => selectFolder(folder.id)}
-          onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.id)}
-          ondragstart={(e) => startDrag(e, folder.id, 'more')}
-          ondragover={(e) => dragOver(e, folder.id, 'more')}
-          ondrop={(e) => drop(e, folder.id, 'more')}
-          ondragend={dragEnd}
-        />
-      {/each}
-      {#if isDropAfterLast(more, 'more')}
-        <div class="drop-line"></div>
-      {/if}
+    {#if i === favorites.length && i > 0}
+      <div class="favorites-end"></div>
     {/if}
-  {/if}
-
+    <FolderItem
+      {folder}
+      color={folderStore.getColor(accountId, folder.id)}
+      active={folderStore.isActive(accountId, folder.id)}
+      isFavorite={favorite}
+      isDragging={folderStore.drag?.accountId === accountId && folderStore.drag.folderId === folder.id}
+      onclick={() => openFolder(accountId, folder.id)}
+      onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.id)}
+      oncontextmenu={(e) => contextMenu.open(e, folderMenu(accountId, folder))}
+      ondragstart={(e) => startDrag(e, folder.id)}
+      ondragover={(e) => dragOver(e, folder.id)}
+      ondrop={(e) => drop(e, folder)}
+      ondragend={dragEnd}
+    />
+    {#if dropTarget?.id === folder.id && dropTarget.pos === 'after'}
+      <div class="drop-line"></div>
+    {/if}
+  {/each}
 </div>
 
 <style>
@@ -217,66 +93,11 @@
     padding: 2px 0 6px;
   }
 
-  /* ── Section headers ── */
-  .section-hdr {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 8px 10px 3px 14px;
-    font-size: 10px;
-    font-weight: var(--weight-semibold);
-    color: var(--text-tertiary);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    user-select: none;
-    border-radius: 4px;
-    transition: background 80ms;
-  }
-  .section-hdr.section-drop {
-    background: var(--accent-dim);
-    color: var(--accent);
-  }
-
-  .section-empty {
-    margin: 2px 14px 4px;
-    font-size: var(--text-xs);
-    color: var(--text-tertiary);
-    font-style: italic;
-    opacity: 0.6;
-  }
-
-  /* ── More toggle ── */
-  .more-toggle {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    width: 100%;
-    padding: 5px 10px 4px 14px;
-    border: none;
-    background: transparent;
-    color: var(--text-tertiary);
-    font-size: var(--text-xs);
-    font-family: var(--font-sans);
-    cursor: pointer;
-    text-align: left;
-    border-radius: 4px;
-    margin: 2px 0 0;
-    transition: color 80ms, background 80ms;
-  }
-  .more-toggle:hover {
-    color: var(--text-secondary);
-    background: var(--bg-overlay);
-  }
-  .more-toggle.section-drop {
-    background: var(--accent-dim);
-    color: var(--accent);
-  }
-
-  .more-count {
-    margin-left: auto;
-    font-size: 10px;
-    opacity: 0.6;
-    padding-right: 4px;
+  /* Between the account's favorites and its other folders. */
+  .favorites-end {
+    height: 1px;
+    margin: 3px 14px;
+    background: var(--border-subtle);
   }
 
   /* ── Drop indicator line ── */

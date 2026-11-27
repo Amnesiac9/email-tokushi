@@ -11,6 +11,12 @@
     message,
     selected    = false,
     hasDraft    = false,
+    unread,
+    threadCount = 1,
+    expanded    = false,
+    gutter      = false,
+    ontoggle,
+    oncontextmenu,
     folderLabel,
     accountId,
     onclick,
@@ -18,6 +24,16 @@
     message:    MessageSummary;
     selected?:  boolean;
     hasDraft?:  boolean;
+    /** Bold with a dot; defaults to the message's own state (a conversation
+     *  row passes whether any of its messages is unread). */
+    unread?:    boolean;
+    /** Messages in the conversation; more than one shows the expand strip. */
+    threadCount?: number;
+    expanded?:  boolean;
+    /** Leave room on the left for the expand strip (conversation view). */
+    gutter?:    boolean;
+    ontoggle?:  () => void;
+    oncontextmenu?: (e: MouseEvent) => void;
     /** Shown in search results, which span folders. */
     folderLabel?: string;
     accountId:  string;
@@ -26,6 +42,7 @@
   } = $props();
 
   // ── Derived per-message flag state ────────────────────────────────────────
+  const isUnread  = $derived(unread ?? !message.is_read);
   const flags     = $derived(messageFlagsStore.getFlags(message.id));
   const isPinned  = $derived(flags.isPinned);
   const flagState = $derived(flags.flagState);
@@ -78,7 +95,12 @@
 
   function onDelete(e: MouseEvent) {
     e.stopPropagation();
-    messageStore.remove(message.id);
+    messageStore.removeRow(message.id);
+  }
+
+  function onToggle(e: MouseEvent) {
+    e.stopPropagation();
+    ontoggle?.();
   }
 
   function onTagBtn(e: MouseEvent) {
@@ -91,13 +113,16 @@
 <div
   class="msg-item"
   class:selected
-  class:unread={!message.is_read}
+  class:unread={isUnread}
+  class:gutter
   class:pinned={isPinned}
+  class:flagged={flagState === 'flagged'}
   class:compact={settingsStore.general.compactList}
   style:--preview-lines={settingsStore.general.previewLines}
   role="button"
   tabindex="0"
   {onclick}
+  {oncontextmenu}
   onkeydown={(e) => e.key === 'Enter' && onclick?.(e)}
 >
   <!-- Unread dot / pin icon -->
@@ -108,6 +133,23 @@
       </svg>
     {/if}
   </span>
+
+  {#if threadCount > 1}
+    <!-- Full-height strip on the left: show / hide the conversation's messages -->
+    <button
+      class="msg-thread-toggle"
+      class:expanded
+      title={expanded ? 'Hide conversation' : `Show all ${threadCount} messages in this conversation`}
+      aria-label={expanded ? 'Hide conversation' : 'Show conversation'}
+      aria-expanded={expanded}
+      onclick={onToggle}
+      type="button"
+    >
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m9 6 6 6-6 6"/>
+      </svg>
+    </button>
+  {/if}
 
   <span class="msg-sender">{message.from_name || message.from_address}</span>
 
@@ -194,7 +236,9 @@
     <span class="msg-time" title={new Date(message.date).toLocaleString()}>{dateLabel}</span>
   </div>
 
-  <span class="msg-subject">{message.subject || '(no subject)'}</span>
+  <span class="msg-subject">
+    {#if threadCount > 1}<span class="msg-thread-count" title="{threadCount} messages in this conversation">{threadCount}</span>{/if}{message.subject || '(no subject)'}
+  </span>
   <span class="msg-preview">
     {#if folderLabel}<span class="msg-folder">{folderLabel}</span>{/if}{message.preview}
   </span>
@@ -241,14 +285,70 @@
 {/if}
 
 <style>
-  /* ── Pinned state ── */
-  .msg-item.pinned {
-    background: color-mix(in srgb, var(--accent-dim) 60%, transparent);
+  /* ── Conversations ── */
+  .msg-item.gutter {
+    padding-left: 26px;
   }
-  .msg-item.pinned:hover {
-    background: color-mix(in srgb, var(--accent-dim) 80%, var(--bg-overlay));
+
+  .msg-thread-toggle {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-right: 1px solid transparent;
+    background: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: background 80ms, color 80ms;
   }
-  .msg-item.pinned.selected {
+
+  .msg-thread-toggle:hover {
+    background: var(--bg-overlay);
+    border-right-color: var(--border-subtle);
+    color: var(--text-primary);
+  }
+
+  .msg-thread-toggle svg {
+    transition: transform 120ms;
+  }
+
+  .msg-thread-toggle.expanded svg {
+    transform: rotate(90deg);
+  }
+
+  .msg-thread-toggle.expanded {
+    color: var(--accent);
+  }
+
+  .msg-thread-count {
+    display: inline-block;
+    min-width: 16px;
+    margin-right: 6px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: var(--weight-semibold);
+    line-height: 15px;
+    text-align: center;
+    vertical-align: 1px;
+  }
+
+  /* ── Flagged: highlighted (pinned rows only show the pin) ── */
+  .msg-item.flagged {
+    background: color-mix(in srgb, var(--color-warning) 11%, transparent);
+  }
+  .msg-item.flagged:hover {
+    background: color-mix(in srgb, var(--color-warning) 17%, var(--bg-overlay));
+  }
+  .msg-item.flagged.selected {
     background: var(--accent-dim);
   }
 
@@ -341,6 +441,11 @@
 
   .msg-folder {
     display: inline-block;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
     margin-right: 6px;
     padding: 0 5px;
     border-radius: 3px;

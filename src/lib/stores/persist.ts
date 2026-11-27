@@ -9,6 +9,8 @@ import { api, type MessageTags, type Value } from '$lib/api';
 export const PREF_SETTINGS     = 'settings';
 export const PREF_FOLDER_PREFS = 'folder_prefs';
 export const PREF_TAG_DEFS     = 'tag_defs';
+export const PREF_ACCOUNT_ORDER = 'account_order';
+export const PREF_LIST_PREFS   = 'list_prefs';
 
 let prefs: Record<string, unknown> = {};
 let messageTags: MessageTags[] = [];
@@ -29,7 +31,17 @@ export function readPref<T>(key: string): T | undefined {
   return prefs[key] as T | undefined;
 }
 
+/**
+ * Set once preferences have loaded.  Until then nothing is written: stores
+ * hold defaults, and saving them would replace the user's saved data.
+ */
+let loaded = false;
+
 export function writePref(key: string, value: unknown) {
+  if (!loaded) {
+    console.error(`[persist] not saving "${key}": preferences weren't loaded`);
+    return;
+  }
   const copy = plain(value);
   prefs[key] = copy;
   enqueue(() => api.setPref(key, copy as Value).then(() => undefined));
@@ -50,9 +62,10 @@ export async function loadPersistedState(): Promise<void> {
   try {
     [prefs, messageTags] = await Promise.all([api.getAllPrefs(), api.listMessageTags()]);
   } catch (e) {
-    console.error('[persist] failed to load preferences; using defaults', e);
+    console.error('[persist] failed to load preferences; using defaults (changes won\'t be saved)', e);
     return;
   }
+  loaded = true;
   await importLegacyLocalStorage();
 }
 

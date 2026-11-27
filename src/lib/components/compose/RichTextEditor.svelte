@@ -1,15 +1,10 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, type Snippet } from 'svelte';
   import { Editor } from '@tiptap/core';
-  import StarterKit from '@tiptap/starter-kit';
-  import { TextStyle } from '@tiptap/extension-text-style';
-  import Color from '@tiptap/extension-color';
-  import FontFamily from '@tiptap/extension-font-family';
-  import Image from '@tiptap/extension-image';
-  import Link from '@tiptap/extension-link';
   import Placeholder from '@tiptap/extension-placeholder';
-  import Underline from '@tiptap/extension-underline';
   import ColorPicker from './ColorPicker.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
+  import { documentExtensions } from './editorExtensions';
 
   let {
     onUpdate,
@@ -17,12 +12,24 @@
     placeholder   = 'Write your reply…',
     disabled      = false,
     initialHtml   = '',
+    autofocus     = false,
+    signature     = '',
+    onAttach,
+    after,
   }: {
     onUpdate:       (html: string, text: string) => void;
     plaintextMode?: boolean;
     placeholder?:   string;
     disabled?:      boolean;
     initialHtml?:   string;
+    /** Put the cursor at the start of the text once the editor is ready. */
+    autofocus?:     boolean;
+    /** HTML the "Insert signature" button inserts (no button when empty). */
+    signature?:     string;
+    /** Files picked with "Attach file" (no button without it). */
+    onAttach?:      (files: File[]) => void;
+    /** Shown under the text, scrolling with it (e.g. the quoted original). */
+    after?:         Snippet;
   } = $props();
 
   // ── Rich text (Tiptap) ────────────────────────────────────────────────────────
@@ -68,16 +75,7 @@
 
     editor = new Editor({
       element: editorEl,
-      extensions: [
-        StarterKit,
-        Underline,
-        TextStyle,
-        Color,
-        FontFamily,
-        Image.configure({ inline: true, allowBase64: true }),
-        Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
-        Placeholder.configure({ placeholder }),
-      ],
+      extensions: [...documentExtensions(), Placeholder.configure({ placeholder })],
       content: initialHtml || '',
       editable: !disabled,
       onUpdate({ editor: e }) {
@@ -86,7 +84,35 @@
       onSelectionUpdate() { refreshActiveStates(); },
       onTransaction()     { refreshActiveStates(); },
     });
+    if (autofocus) editor.commands.focus('start');
   });
+
+  // ── Insert signature / image, attach files ─────────────────────────────────
+  let imageInput  = $state<HTMLInputElement | null>(null);
+  let attachInput = $state<HTMLInputElement | null>(null);
+
+  function insertSignature() {
+    if (!editor || !signature) return;
+    editor.chain().focus().insertContent(signature).run();
+  }
+
+  /** Inline images go in as data; they're sent as proper inline parts. */
+  function onImagesPicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    for (const file of [...(input.files ?? [])]) {
+      const reader = new FileReader();
+      reader.onload = () => editor?.chain().focus().setImage({ src: String(reader.result), alt: file.name }).run();
+      reader.readAsDataURL(file);
+    }
+    input.value = '';
+  }
+
+  function onFilesPicked(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const files = [...(input.files ?? [])];
+    if (files.length) onAttach?.(files);
+    input.value = '';
+  }
 
   onDestroy(() => {
     editor?.destroy();
@@ -256,10 +282,32 @@
           <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
         </svg>
       </button>
+
+      <!-- Insert image, signature; attach files -->
+      <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(() => imageInput?.click())} title="Insert image">
+        <Icon name="image" size={13} />
+      </button>
+      {#if signature}
+        <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(insertSignature)} title="Insert signature">
+          <Icon name="signature" size={13} />
+        </button>
+      {/if}
+      {#if onAttach}
+        <div class="rte-toolbar-sep"></div>
+        <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(() => attachInput?.click())} title="Attach files">
+          <Icon name="paperclip" size={13} />
+          <span>Attach</span>
+        </button>
+      {/if}
+      <input bind:this={imageInput} type="file" accept="image/*" multiple hidden onchange={onImagesPicked} />
+      <input bind:this={attachInput} type="file" multiple hidden onchange={onFilesPicked} />
     </div>
 
     <!-- ── Tiptap editor mount point ──────────────────────────────────────── -->
-    <div class="rte-editor" bind:this={editorEl}></div>
+    <div class="rte-scroll">
+      <div class="rte-editor" class:rte-editor-fill={!after} bind:this={editorEl}></div>
+      {@render after?.()}
+    </div>
   {:else}
     <textarea
       class="rte-textarea"
@@ -390,10 +438,16 @@
     border-color: var(--border-subtle);
   }
 
-  /* Editor area */
-  .rte-editor {
+  /* Editor area (scrolls together with anything shown after it) */
+  .rte-scroll {
     flex: 1;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+    min-height: 0;
+  }
+
+  .rte-editor {
     padding: 10px 14px;
     color: var(--text-primary);
     font-size: var(--text-sm);
@@ -401,9 +455,20 @@
     caret-color: var(--accent);
   }
 
+  .rte-editor-fill { flex: 1; }
+
   :global(.rte-editor .ProseMirror) {
     outline: none;
     min-height: 80px;
+  }
+
+  :global(.rte-editor-fill .ProseMirror) {
+    min-height: 100%;
+  }
+
+  /* A few lines to write in above whatever follows (the quoted original). */
+  .rte-editor:not(.rte-editor-fill) :global(.ProseMirror) {
+    min-height: 3.2em;
   }
 
   :global(.rte-editor .ProseMirror p.is-editor-empty:first-child::before) {

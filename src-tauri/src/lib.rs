@@ -40,6 +40,14 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             get_sync_status,
             list_folders,
             list_messages,
+            list_conversation,
+            mark_folder_read,
+            get_reply_quote,
+            add_draft_attachment,
+            remove_draft_attachment,
+            forward_attachments,
+            list_unified_messages,
+            search_unified_messages,
             get_message_body,
             get_message_images,
             set_message_read,
@@ -86,6 +94,13 @@ pub fn export_bindings() -> Result<(), String> {
 }
 
 pub fn run() {
+    // WebKitGTK's DMABUF renderer can leave the window blank on Wayland (the
+    // page renders but nothing reaches the screen).  Respect an explicit
+    // setting either way.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     init_tracing();
     tokushi_imap::install_crypto_provider();
 

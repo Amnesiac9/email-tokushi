@@ -1,6 +1,8 @@
 import { MediaQuery } from 'svelte/reactivity';
 import type { MessageSort } from '$lib/api';
 import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
+import { normalizeEmailColors } from '$lib/emailColors';
+import { DEFAULT_VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
 
 /** App colour theme: follow the OS, or force light / dark. */
 export type AppTheme = 'system' | 'light' | 'dark';
@@ -21,6 +23,18 @@ export interface GeneralSettings {
   notificationsEnabled:  boolean;
   notificationPreview:   'full' | 'subject' | 'count';
   compactList:           boolean;
+  /** Group the list by conversation (replies in Sent included). */
+  conversationView:      boolean;
+  /** Accounts left out of All Inboxes (new accounts are included). */
+  unifiedExcluded:       string[];
+  /** Replies open over the whole reading pane (else under the message). */
+  replyFullPane:         boolean;
+  /** Actions on the reading pane's bar, in order (the rest are under "More"). */
+  viewerActions:         ViewerActionId[];
+  /** Remote images in emails: blocked until allowed (privacy), or always loaded. */
+  remoteImages:          'ask' | 'always';
+  /** Senders (lower-case addresses) whose emails always load remote images. */
+  imageSenders:          string[];
   dateFormat:            'relative' | 'absolute';
   appTheme:              AppTheme;
   emailTheme:            EmailTheme;
@@ -49,6 +63,12 @@ const DEFAULTS: StorageShape = {
     notificationsEnabled: false,
     notificationPreview:  'full',
     compactList:          false,
+    conversationView:     true,
+    unifiedExcluded:      [],
+    replyFullPane:        true,
+    viewerActions:        DEFAULT_VIEWER_ACTIONS,
+    remoteImages:         'ask',
+    imageSenders:         [],
     dateFormat:           'relative',
     appTheme:             'system',
     emailTheme:           'app',
@@ -74,12 +94,31 @@ class SettingsStore {
   general          = $state<GeneralSettings>({ ...DEFAULTS.general });
   private _accounts = $state<Record<string, AccountSettings>>({});
 
+  /**
+   * Saved settings are loaded into this instance.  A store that never was
+   * (a dev hot reload swaps in a fresh one) must not save its defaults over
+   * them.
+   */
+  private hydrated = false;
+
   /** Load saved settings.  Call once after `loadPersistedState()`. */
   hydrate() {
+    this.hydrated = true;
     const data = load();
     this.defaultAccountId = data.defaultAccountId;
     this.general          = data.general;
     this._accounts        = data.accounts;
+    // Signatures copied from a dark-mode view carry colours that only work
+    // on dark backgrounds; clean saved ones once.
+    let cleaned = false;
+    for (const s of Object.values(this._accounts)) {
+      const sig = s.signature ? normalizeEmailColors(s.signature) : s.signature;
+      if (sig !== s.signature) {
+        s.signature = sig;
+        cleaned = true;
+      }
+    }
+    if (cleaned) this._save();
   }
 
   /** Default to the first account if none has been chosen yet. */
@@ -123,6 +162,7 @@ class SettingsStore {
 
   setAccountSettings(id: string, patch: Partial<AccountSettings>) {
     const current = this.getAccountSettings(id);
+    if (patch.signature) patch = { ...patch, signature: normalizeEmailColors(patch.signature) };
     this._accounts[id] = { ...current, ...patch };
     this._save();
   }
@@ -130,6 +170,7 @@ class SettingsStore {
   // ── Persistence ────────────────────────────────────────────────────────────
 
   private _save() {
+    if (!this.hydrated) return;
     const data: StorageShape = {
       defaultAccountId: this.defaultAccountId,
       general:          this.general,

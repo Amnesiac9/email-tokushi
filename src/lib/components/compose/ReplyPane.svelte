@@ -1,117 +1,202 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
+  import QuotePreview from './QuotePreview.svelte';
   import Modal from '$lib/components/ui/Modal.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
 
   let { draft }: { draft: Draft } = $props();
 
-  const isNewEmail = $derived(draft.replyToId === null);
-  const fromEmail  = $derived(
-    accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? ''
-  );
+  const fromEmail = $derived(accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? '');
+  const title = $derived(draft.kind === 'reply' ? 'Reply' : draft.kind === 'forward' ? 'Forward' : 'New email');
+  const titleIcon = $derived(draft.kind === 'reply' ? 'reply' : draft.kind === 'forward' ? 'forward' : 'draft');
+
+  // Cc / Bcc rows: shown when they have something, or when asked for.
+  let showCc  = $state(false);
+  let showBcc = $state(false);
+  const ccOpen  = $derived(showCc || draft.ccAddress !== '');
+  const bccOpen = $derived(showBcc || draft.bccAddress !== '');
+
+  let toInput = $state<HTMLInputElement | null>(null);
+  let ccInput = $state<HTMLInputElement | null>(null);
+  let bccInput = $state<HTMLInputElement | null>(null);
+
+  // Replies start in the text; new mail and forwards need a recipient first.
+  const focusEditor = $derived(draft.kind === 'reply' || draft.toAddress.trim() !== '');
+  onMount(() => {
+    if (!focusEditor) toInput?.focus();
+  });
+
+  async function openRow(row: 'cc' | 'bcc') {
+    if (row === 'cc') showCc = true;
+    else showBcc = true;
+    await Promise.resolve();
+    (row === 'cc' ? ccInput : bccInput)?.focus();
+  }
+
+  function formatSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  // Files dropped anywhere on the pane are attached.
+  let dropping = $state(false);
+  function hasFiles(e: DragEvent): boolean {
+    return [...(e.dataTransfer?.types ?? [])].includes('Files');
+  }
+  function onDragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dropping = true;
+  }
+  function onDrop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dropping = false;
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length) draftStore.attachFiles(draft.id, files);
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !draftStore.sending) {
+      e.preventDefault();
+      draftStore.send();
+    }
+  }
 </script>
 
-<div class="reply-pane">
+<!-- The original, as it will be quoted under the reply (added when sending). -->
+{#snippet quoted()}
+  {#if draft.replyToId !== null}
+    <QuotePreview messageId={draft.replyToId} />
+  {/if}
+{/snippet}
 
-  <!-- ── Header bar ──────────────────────────────────────────────────────────── -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (file drops, Ctrl+Enter) -->
+<div
+  class="reply-pane"
+  class:dropping
+  role="region"
+  aria-label={title}
+  ondragover={onDragOver}
+  ondragleave={() => (dropping = false)}
+  ondrop={onDrop}
+  onkeydown={onKeydown}
+>
+
+  <!-- ── Header: what this is, who it's from, Send, and the pane buttons ──── -->
   <div class="reply-header">
-    <div class="reply-header-left">
-      {#if isNewEmail}
-        <!-- Compose / pencil icon -->
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5">
-          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-        </svg>
-      {:else}
-        <!-- Reply icon -->
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5">
-          <polyline points="9 17 4 12 9 7"/>
-          <path d="M20 18v-2a4 4 0 0 0-4-4H4"/>
-        </svg>
-      {/if}
-      <span class="reply-title">{isNewEmail ? 'New Email' : 'Reply'}</span>
-      {#if draft.isDirty}
-        <span class="draft-badge">Saving…</span>
-      {:else if draft.savedAt}
-        <span class="draft-badge">Draft saved</span>
-      {/if}
-    </div>
+    <span class="reply-title"><Icon name={titleIcon} size={12} /> {title}</span>
 
-    <div class="reply-header-actions">
-      <!-- Expand / compress toggle -->
-      <button
-        class="toolbar-btn"
-        onclick={() => draftStore.toggleFullscreen()}
-        title={draftStore.composeFullscreen ? 'Restore split view' : 'Expand to full screen'}
-      >
-        {#if draftStore.composeFullscreen}
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="4 14 10 14 10 20"/>
-            <polyline points="20 10 14 10 14 4"/>
-            <line x1="10" y1="14" x2="3" y2="21"/>
-            <line x1="21" y1="3" x2="14" y2="10"/>
-          </svg>
-        {:else}
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="15 3 21 3 21 9"/>
-            <polyline points="9 21 3 21 3 15"/>
-            <line x1="21" y1="3" x2="14" y2="10"/>
-            <line x1="3"  y1="21" x2="10" y2="14"/>
-          </svg>
-        {/if}
-      </button>
-      <!-- Close — triggers save/discard dialog if draft has content -->
-      <button
-        class="toolbar-btn"
-        onclick={() => draftStore.requestClose(draft.id)}
-        title="Close compose (saves as draft if non-empty)"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <line x1="18" y1="6"  x2="6"  y2="18"/>
-          <line x1="6"  y1="6"  x2="18" y2="18"/>
+    <span class="reply-from">
+      <span class="reply-from-label">From</span>
+      {#if accountStore.accounts.length > 1}
+        <select
+          class="reply-from-select"
+          value={draft.accountId}
+          disabled={draftStore.sending}
+          onchange={(e) => draftStore.changeAccount(draft.id, (e.target as HTMLSelectElement).value)}
+          title="Send from"
+        >
+          {#each accountStore.accounts as account (account.id)}
+            <option value={account.id}>
+              {account.display_name && account.display_name !== account.email
+                ? `${account.display_name} <${account.email}>`
+                : account.email}
+            </option>
+          {/each}
+        </select>
+      {:else}
+        <span class="reply-from-email">{fromEmail}</span>
+      {/if}
+    </span>
+
+    {#if draft.isDirty}
+      <span class="draft-badge">Saving…</span>
+    {:else if draft.savedAt}
+      <span class="draft-badge">Draft saved</span>
+    {/if}
+
+    <span class="reply-header-gap"></span>
+
+    <button
+      class="reply-send-btn"
+      disabled={draftStore.sending || (draft.attaching ?? 0) > 0}
+      title={(draft.attaching ?? 0) > 0 ? 'Waiting for attachments…' : 'Send (Ctrl+Enter)'}
+      onclick={() => draftStore.send()}
+    >
+      {#if draftStore.sending}
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="spin">
+          <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
         </svg>
-      </button>
-    </div>
+        Sending…
+      {:else}
+        <Icon name="send" size={13} />
+        Send
+      {/if}
+    </button>
+    <button
+      class="toolbar-btn"
+      onclick={() => draftStore.toggleFullscreen()}
+      title={draftStore.composeFullscreen ? 'Show the message above' : 'Use the whole pane'}
+    >
+      <Icon name={draftStore.composeFullscreen ? 'minimize' : 'maximize'} size={13} />
+    </button>
+    <button
+      class="toolbar-btn"
+      onclick={() => draftStore.requestClose(draft.id)}
+      title="Close (keeps it as a draft if it has anything in it)"
+    >
+      <Icon name="close" size={13} strokeWidth={2.5} />
+    </button>
   </div>
 
-  <!-- ── Address & Subject fields ────────────────────────────────────────────── -->
+  <!-- ── Recipients and subject ──────────────────────────────────────────────── -->
   <div class="reply-fields">
-    {#if isNewEmail}
-      <div class="reply-field-row">
-        <span class="reply-field-label">From</span>
-        {#if accountStore.accounts.length > 1}
-          <select
-            class="reply-field-from-select"
-            value={draft.accountId}
-            disabled={draftStore.sending}
-            onchange={(e) => draftStore.changeAccount(draft.id, (e.target as HTMLSelectElement).value)}
-            title="Send from"
-          >
-            {#each accountStore.accounts as account (account.id)}
-              <option value={account.id}>
-                {account.display_name && account.display_name !== account.email
-                  ? `${account.display_name} <${account.email}>`
-                  : account.email}
-              </option>
-            {/each}
-          </select>
-        {:else}
-          <span class="reply-field-from">{fromEmail}</span>
-        {/if}
-      </div>
-    {/if}
     <div class="reply-field-row">
       <span class="reply-field-label">To</span>
       <input
+        bind:this={toInput}
         class="reply-field-input"
-        type="email"
+        type="text"
         value={draft.toAddress}
         oninput={(e) => draftStore.updateDraft(draft.id, { toAddress: (e.target as HTMLInputElement).value })}
         placeholder="recipient@example.com"
         disabled={draftStore.sending}
       />
+      {#if !ccOpen}<button class="field-toggle" type="button" onclick={() => openRow('cc')}>Cc</button>{/if}
+      {#if !bccOpen}<button class="field-toggle" type="button" onclick={() => openRow('bcc')}>Bcc</button>{/if}
     </div>
+    {#if ccOpen}
+      <div class="reply-field-row">
+        <span class="reply-field-label">Cc</span>
+        <input
+          bind:this={ccInput}
+          class="reply-field-input"
+          type="text"
+          value={draft.ccAddress}
+          oninput={(e) => draftStore.updateDraft(draft.id, { ccAddress: (e.target as HTMLInputElement).value })}
+          disabled={draftStore.sending}
+        />
+      </div>
+    {/if}
+    {#if bccOpen}
+      <div class="reply-field-row">
+        <span class="reply-field-label">Bcc</span>
+        <input
+          bind:this={bccInput}
+          class="reply-field-input"
+          type="text"
+          value={draft.bccAddress}
+          oninput={(e) => draftStore.updateDraft(draft.id, { bccAddress: (e.target as HTMLInputElement).value })}
+          disabled={draftStore.sending}
+        />
+      </div>
+    {/if}
     <div class="reply-field-row">
       <span class="reply-field-label">Subject</span>
       <input
@@ -123,6 +208,36 @@
       />
     </div>
   </div>
+
+  <!-- ── Attachments ─────────────────────────────────────────────────────────── -->
+  {#if draft.attachments.length > 0 || (draft.attaching ?? 0) > 0}
+    <div class="reply-attachments">
+      {#each draft.attachments as att (att.id)}
+        <span class="attachment-chip" title={att.name}>
+          <Icon name="paperclip" size={12} />
+          <span class="attachment-name">{att.name}</span>
+          <span class="attachment-size">{formatSize(att.size)}</span>
+          <button
+            type="button"
+            class="attachment-remove"
+            aria-label="Remove {att.name}"
+            title="Remove"
+            onclick={() => draftStore.removeAttachment(draft.id, att.id)}
+          ><Icon name="close" size={11} strokeWidth={2.5} /></button>
+        </span>
+      {/each}
+      {#if (draft.attaching ?? 0) > 0}
+        <span class="attachment-chip attaching">Attaching…</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if draftStore.notice}
+    <div class="reply-plain-warning" role="alert">
+      <span>{draftStore.notice}</span>
+      <button class="reply-warning-dismiss" onclick={() => (draftStore.notice = null)}>Dismiss</button>
+    </div>
+  {/if}
 
   <!-- ── Plain-text-only warning banner ──────────────────────────────────────── -->
   {#if !draft.isHtmlCapable && !draft.plainTextWarningShown}
@@ -140,40 +255,23 @@
     </div>
   {/if}
 
-  <!-- ── Editor area ─────────────────────────────────────────────────────────── -->
+  <!-- ── Editor (the quoted original scrolls with it) ────────────────────────── -->
   <div class="reply-editor-area">
     {#key draft.editorRevision ?? 0}
       <RichTextEditor
         plaintextMode={!draft.isHtmlCapable}
         disabled={draftStore.sending}
         initialHtml={draft.bodyHtml}
+        autofocus={focusEditor}
+        placeholder={draft.kind === 'new' ? 'Write your email…' : draft.kind === 'forward' ? 'Add a message…' : 'Write your reply…'}
+        signature={settingsStore.getAccountSettings(draft.accountId).signature}
+        onAttach={(files) => draftStore.attachFiles(draft.id, files)}
         onUpdate={(html, text) => {
           draftStore.updateDraft(draft.id, { bodyHtml: html, bodyText: text });
         }}
+        after={draft.replyToId !== null ? quoted : undefined}
       />
     {/key}
-  </div>
-
-  <!-- ── Send footer ─────────────────────────────────────────────────────────── -->
-  <div class="reply-footer">
-    <button
-      class="reply-send-btn"
-      disabled={draftStore.sending}
-      onclick={() => draftStore.send()}
-    >
-      {#if draftStore.sending}
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="spin">
-          <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-        </svg>
-        Sending…
-      {:else}
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="22" y1="2" x2="11" y2="13"/>
-          <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-        </svg>
-        Send
-      {/if}
-    </button>
   </div>
 
 </div>
@@ -217,28 +315,72 @@
     background: var(--bg-elevated);
   }
 
-  /* ── Header ── */
+  .reply-pane.dropping {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  /* ── Header: title, From, saved state … Send, pane buttons ── */
   .reply-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 4px 10px 4px 14px;
+    gap: 10px;
+    padding: 5px 8px 5px 14px;
     border-bottom: 1px solid var(--border-subtle);
     flex-shrink: 0;
-  }
-
-  .reply-header-left {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    min-width: 0;
   }
 
   .reply-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: var(--text-xs);
     font-weight: var(--weight-semibold);
     color: var(--text-tertiary);
     letter-spacing: var(--tracking-wider);
     text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .reply-from {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-size: var(--text-sm);
+  }
+
+  .reply-from-label {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+
+  .reply-from-select {
+    min-width: 0;
+    max-width: 320px;
+    padding: 2px 4px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+
+  .reply-from-select:hover,
+  .reply-from-select:focus {
+    border-color: var(--border-muted);
+    background: var(--bg-overlay);
+    outline: none;
+  }
+
+  .reply-from-email {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .draft-badge {
@@ -246,11 +388,82 @@
     color: var(--text-tertiary);
     opacity: 0.7;
     font-style: italic;
+    white-space: nowrap;
   }
 
-  .reply-header-actions {
+  .reply-header-gap { flex: 1; }
+
+  .field-toggle {
+    padding: 1px 6px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-tertiary);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .field-toggle:hover {
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+    background: var(--bg-overlay);
+  }
+
+  /* ── Attachments ── */
+  .reply-attachments {
     display: flex;
-    gap: 2px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .attachment-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 260px;
+    padding: 3px 4px 3px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 5px;
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+  }
+
+  .attachment-chip.attaching {
+    padding-right: 8px;
+    font-style: italic;
+    color: var(--text-tertiary);
+  }
+
+  .attachment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+  }
+
+  .attachment-size {
+    color: var(--text-tertiary);
+    white-space: nowrap;
+  }
+
+  .attachment-remove {
+    display: flex;
+    padding: 2px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+  }
+
+  .attachment-remove:hover {
+    color: var(--color-error);
+    background: color-mix(in srgb, var(--color-error) 12%, transparent);
   }
 
   .toolbar-btn {
@@ -313,36 +526,6 @@
 
   .reply-field-input:disabled { opacity: 0.5; }
 
-  .reply-field-from-select {
-    flex: 1;
-    min-width: 0;
-    padding: 2px 4px;
-    margin-left: -4px;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-primary);
-    font: inherit;
-    font-size: var(--text-sm);
-    cursor: pointer;
-  }
-
-  .reply-field-from-select:hover,
-  .reply-field-from-select:focus {
-    border-color: var(--border-muted);
-    background: var(--bg-overlay);
-    outline: none;
-  }
-
-  .reply-field-from {
-    flex: 1;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-    line-height: 1.5;
-    pointer-events: none;
-    user-select: text;
-  }
-
   /* ── Warning banner ── */
   .reply-plain-warning {
     display: flex;
@@ -379,21 +562,12 @@
     flex-direction: column;
   }
 
-  /* ── Footer ── */
-  .reply-footer {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding: 6px 12px;
-    border-top: 1px solid var(--border-subtle);
-    flex-shrink: 0;
-  }
-
   .reply-send-btn {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 16px;
+    padding: 5px 14px;
+    flex-shrink: 0;
     border: 1px solid var(--accent-border);
     border-radius: 5px;
     background: var(--accent-dim);

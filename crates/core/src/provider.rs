@@ -32,6 +32,77 @@ pub struct RemoteMessage {
     /// Server-side tags (Graph: categories).  `None` when the provider has
     /// no such thing, so local tags are left alone.
     pub categories:          Option<Vec<String>>,
+    /// Conversation (thread) key: Graph `conversationId`; IMAP the thread's
+    /// root Message-ID.  `None` keeps whatever is cached.
+    pub conversation_id:     Option<String>,
+    /// Recipients, `Name <addr>, ...` (see [`format_addresses`]).  `None`
+    /// keeps whatever is cached.
+    pub to:                  Option<String>,
+    pub cc:                  Option<String>,
+}
+
+/// A file sent with a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileAttachment {
+    pub name:         String,
+    pub content_type: String,
+    pub data:         Vec<u8>,
+}
+
+/// `Name <addr>, ...`; names with commas, semicolons or quotes are quoted.
+pub fn format_addresses<'a>(list: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    list.into_iter()
+        .filter(|(_, addr)| !addr.trim().is_empty())
+        .map(|(name, addr)| {
+            let (name, addr) = (name.trim(), addr.trim());
+            if name.is_empty() || name.eq_ignore_ascii_case(addr) {
+                addr.to_string()
+            } else if name.contains([',', ';', '"', '<', '>']) {
+                format!("\"{}\" <{addr}>", name.replace('"', "'"))
+            } else {
+                format!("{name} <{addr}>")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Split a recipient field (`a@b.com, "Last, First" <c@d.com>; ...`) into
+/// `(name, address)` pairs, respecting quotes and angle brackets.
+pub fn parse_addresses(field: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    let (mut current, mut quoted, mut angle) = (String::new(), false, false);
+    for c in field.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '<' if !quoted => angle = true,
+            '>' if !quoted => angle = false,
+            ',' | ';' if !quoted && !angle => {
+                entries.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    entries.push(current);
+    entries
+        .into_iter()
+        .filter_map(|e| {
+            let e = e.trim();
+            if e.is_empty() {
+                return None;
+            }
+            match (e.rfind('<'), e.rfind('>')) {
+                (Some(open), Some(close)) if open < close => {
+                    let name = e[..open].trim().trim_matches('"').trim().to_string();
+                    Some((name, e[open + 1..close].trim().to_string()))
+                }
+                _ => Some((String::new(), e.trim_matches('"').to_string())),
+            }
+        })
+        .filter(|(_, addr)| !addr.is_empty())
+        .collect()
 }
 
 pub struct FetchedBody {
@@ -49,16 +120,34 @@ pub enum FlagChange {
     Completed(bool),
 }
 
+/// An image the HTML body shows through `cid:<content_id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineImage {
+    /// As written in the body (no `cid:`, no angle brackets).
+    pub content_id:   String,
+    pub content_type: String,
+    pub base64:       String,
+}
+
 /// A message to send or save as a draft.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OutgoingMessage {
-    pub from_name:    String,
-    pub from_address: String,
-    pub to_address:   String,
-    pub subject:      String,
-    pub body_html:    Option<String>,
-    pub body_text:    String,
-    pub in_reply_to:  Option<String>,
+    pub from_name:     String,
+    pub from_address:  String,
+    pub to_address:    String,
+    pub cc_address:    String,
+    pub bcc_address:   String,
+    pub subject:       String,
+    /// Includes the quoted original for replies.
+    pub body_html:     Option<String>,
+    pub body_text:     String,
+    pub in_reply_to:   Option<String>,
+    /// `References` header (space-separated Message-IDs, root first).
+    pub references:    Option<String>,
+    /// Images the HTML body references (e.g. from the quoted original).
+    pub inline_images: Vec<InlineImage>,
+    /// Files attached by the user (or carried over by a forward).
+    pub attachments:   Vec<FileAttachment>,
 }
 
 pub struct SyncRequest<'a> {
@@ -126,7 +215,16 @@ pub trait MailProvider: Send + Sync {
 
     async fn fetch_body(&self, msg: &MessageRef) -> Result<FetchedBody>;
 
+    /// The message's attached files (not inline images), for forwarding.
+    async fn fetch_attachments(&self, _msg: &MessageRef) -> Result<Vec<FileAttachment>> {
+        Ok(Vec::new())
+    }
+
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()>;
+
+    /// Mark every message in a folder read on the server (including mail
+    /// outside the sync window).
+    async fn mark_folder_read(&self, folder_id: &str) -> Result<()>;
 
     /// Move to another folder.  Returns the message's id there when the
     /// provider knows it (Graph: the same immutable id); `None` otherwise.

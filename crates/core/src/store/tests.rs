@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{DraftInput, Flags, Folder, MessageBody, MessageQuery, MessageSort};
+use crate::types::{DraftInput, Flags, Folder, FolderRef, MessageBody, MessageQuery, MessageSort};
 
 fn remote(id: &str, date: &str) -> RemoteMessage {
     RemoteMessage {
@@ -19,6 +19,9 @@ fn remote(id: &str, date: &str) -> RemoteMessage {
         preview: String::new(),
         internet_message_id: None,
         categories: None,
+        conversation_id: None,
+        to: None,
+        cc: None,
     }
 }
 
@@ -425,6 +428,8 @@ async fn moving_a_draft_to_another_account_forgets_its_server_copy() {
         reply_to_id: None,
         folder_id: None,
         to_address: "x@y.z".into(),
+        cc_address: String::new(),
+        bcc_address: String::new(),
         subject: "hi".into(),
         body_html: None,
         body_text: "body".into(),
@@ -439,4 +444,105 @@ async fn moving_a_draft_to_another_account_forgets_its_server_copy() {
     d.account_id = "b".into();
     store.upsert_draft(&d).await.unwrap();
     assert_eq!(store.draft_owner("d1").await.unwrap(), Some(("b".into(), None)));
+}
+
+#[tokio::test]
+async fn conversations_span_folders_but_not_trash() {
+    let store = store_with_account().await;
+    let special = |id: &str, use_: &str| Folder { special_use: Some(use_.into()), ..folder(id) };
+    store
+        .replace_folders("a", &[special("INBOX", "Inbox"), special("Sent", "Sent"), special("Trash", "Trash"), folder("All")])
+        .await
+        .unwrap();
+    let in_thread = |id: &str, date: &str, mid: &str| RemoteMessage {
+        internet_message_id: Some(mid.into()),
+        conversation_id: Some("<root@x>".into()),
+        ..remote(id, date)
+    };
+    store
+        .upsert_remote("a", "INBOX", &[
+            in_thread("1", "2026-01-01T00:00:00+00:00", "<root@x>"),
+            in_thread("2", "2026-01-03T00:00:00+00:00", "<c@x>"),
+            remote("3", "2026-01-04T00:00:00+00:00"),
+        ])
+        .await
+        .unwrap();
+    store.upsert_remote("a", "Sent", &[in_thread("s1", "2026-01-02T00:00:00+00:00", "<b@x>")]).await.unwrap();
+    store.upsert_remote("a", "Trash", &[in_thread("t1", "2026-01-05T00:00:00+00:00", "<d@x>")]).await.unwrap();
+    // A second copy of a message (Gmail "All Mail") counts once.
+    store.upsert_remote("a", "All", &[in_thread("x", "2026-01-03T00:00:00+00:00", "<c@x>")]).await.unwrap();
+
+    let thread = store.conversation("a", "<root@x>").await.unwrap();
+    let folders: Vec<&str> = thread.iter().map(|m| m.folder_id.as_str()).collect();
+    assert_eq!(folders, ["All", "INBOX", "Sent", "INBOX"], "newest first (ties: newest row), Trash left out");
+
+    let list = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 50).await.unwrap();
+    let counts: Vec<(Option<&str>, u32)> = list.iter().map(|m| (m.conversation_id.as_deref(), m.thread_count)).collect();
+    assert_eq!(counts, [(None, 1), (Some("<root@x>"), 3), (Some("<root@x>"), 3)]);
+
+    // A later sync without a conversation id keeps the cached one.
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    assert_eq!(store.conversation("a", "<root@x>").await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn unified_lists_span_accounts() {
+    let store = store_with_account().await;
+    store
+        .insert_account(&Account {
+            id: "b".into(),
+            email: "b@example.com".into(),
+            display_name: "B".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    store.upsert_remote("a", "Archive", &[remote("2", "2026-01-05T00:00:00+00:00")]).await.unwrap();
+    store.upsert_remote("b", "Inbox", &[remote("3", "2026-01-03T00:00:00+00:00")]).await.unwrap();
+
+    let inboxes = [
+        FolderRef { account_id: "a".into(), folder_id: "INBOX".into() },
+        FolderRef { account_id: "b".into(), folder_id: "Inbox".into() },
+    ];
+    let list = store.list_folders_messages(&inboxes, MessageQuery::default(), 0, 50).await.unwrap();
+    let got: Vec<(&str, &str)> = list.iter().map(|m| (m.account_id.as_str(), m.subject.as_str())).collect();
+    assert_eq!(got, [("b", "msg 3"), ("a", "msg 1")], "newest first, other folders left out");
+    assert!(store.list_folders_messages(&[], MessageQuery::default(), 0, 50).await.unwrap().is_empty());
+
+    let hits = store.search_accounts(&["a".into(), "b".into()], "msg", MessageQuery::default(), 50).await.unwrap();
+    assert_eq!(hits.len(), 3);
+}
+
+#[tokio::test]
+async fn draft_attachments_round_trip_and_go_with_the_draft() {
+    let store = store_with_account().await;
+    let file = crate::provider::FileAttachment { name: "q.pdf".into(), content_type: "application/pdf".into(), data: vec![1, 2, 3] };
+    // Attached before the draft is first saved.
+    let att = store.add_draft_attachment("d9", &file).await.unwrap();
+    assert_eq!((att.name.as_str(), att.size), ("q.pdf", 3));
+    store
+        .upsert_draft(&DraftInput {
+            id: "d9".into(),
+            account_id: "a".into(),
+            reply_to_id: None,
+            folder_id: None,
+            to_address: "x@y.z".into(),
+            cc_address: "c@y.z".into(),
+            bcc_address: String::new(),
+            subject: "hi".into(),
+            body_html: None,
+            body_text: String::new(),
+            in_reply_to: None,
+            is_html_capable: true,
+        })
+        .await
+        .unwrap();
+    let drafts = store.drafts("a").await.unwrap();
+    assert_eq!(drafts[0].cc_address, "c@y.z");
+    assert_eq!(drafts[0].attachments.len(), 1);
+    assert_eq!(store.draft_files("d9").await.unwrap(), vec![file]);
+    store.delete_draft("a", "d9").await.unwrap();
+    assert!(store.draft_files("d9").await.unwrap().is_empty());
 }

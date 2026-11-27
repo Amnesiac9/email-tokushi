@@ -9,16 +9,16 @@ use serde_json::json;
 use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
-    SyncSink,
+    CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, MailProvider, MessageRef, OutgoingMessage,
+    RemoteMessage, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageBody, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
 use crate::model::{
-    hex_to_preset, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch, Attachment, GraphMessage,
-    ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
+    file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
+    Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
 };
 use crate::sync;
 
@@ -34,6 +34,13 @@ const WELL_KNOWN: [(&str, &str); 6] = [
 
 const FOLDER_SELECT: &str = "id,displayName,childFolderCount";
 const PREFER_HTML_BODY: &str = r#"outlook.body-content-type="html""#;
+/// Largest attachment (base64 bytes) sent in one request; Graph caps
+/// requests at 4 MB.
+const MAX_INLINE_UPLOAD: usize = 3_000_000;
+/// Files larger than this (bytes) go through an upload session.
+const MAX_SIMPLE_FILE: usize = 3 * 1024 * 1024;
+/// Upload session chunk: a multiple of 320 KiB, under 4 MB.
+const UPLOAD_CHUNK: usize = 10 * 320 * 1024;
 
 pub struct GraphProvider {
     client:     GraphClient,
@@ -139,13 +146,108 @@ impl GraphProvider {
                 .ok_or_else(|| anyhow!("creating the draft returned no message id"))?
                 .to_string(),
         };
+        self.attach_inline_images(&created, &msg.inline_images).await;
+        self.sync_files(&created, &msg.attachments).await?;
         Ok(created)
+    }
+
+    /// Make the draft's attached files match `files` (by name): remove ones
+    /// the user took off, upload the rest.  Inline images are left alone.
+    async fn sync_files(&self, id: &str, files: &[FileAttachment]) -> Result<()> {
+        let base = format!("/me/messages/{}/attachments", segment(id));
+        let page: Page<serde_json::Value> =
+            get(&self.client, &url_with(&base, &[("$select", "id,name,isInline")]), &[]).await?;
+        let mut wanted: Vec<&FileAttachment> = files.iter().collect();
+        for existing in page.value.iter().filter(|a| !a["isInline"].as_bool().unwrap_or(false)) {
+            let name = existing["name"].as_str().unwrap_or_default();
+            match wanted.iter().position(|f| f.name == name) {
+                Some(i) => {
+                    wanted.remove(i);
+                }
+                None => {
+                    if let Some(att) = existing["id"].as_str() {
+                        self.client.delete(&format!("{base}/{}", segment(att))).await?;
+                    }
+                }
+            }
+        }
+        for file in wanted {
+            if file.data.len() <= MAX_SIMPLE_FILE {
+                self.client.post(&base, &file_attachment_json(file)).await?;
+            } else {
+                self.upload_large(id, file).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Upload a large file through an upload session, in chunks.
+    async fn upload_large(&self, id: &str, file: &FileAttachment) -> Result<()> {
+        let session = self
+            .client
+            .post(
+                &format!("/me/messages/{}/attachments/createUploadSession", segment(id)),
+                &json!({ "AttachmentItem": {
+                    "attachmentType": "file",
+                    "name": file.name,
+                    "size": file.data.len(),
+                    "contentType": file.content_type,
+                    "isInline": false,
+                }}),
+            )
+            .await?;
+        let url = session
+            .as_ref()
+            .and_then(|s| s["uploadUrl"].as_str())
+            .ok_or_else(|| anyhow!("Graph didn't return an upload URL"))?
+            .to_string();
+        for (i, chunk) in file.data.chunks(UPLOAD_CHUNK).enumerate() {
+            self.client.upload_chunk(&url, chunk.to_vec(), i * UPLOAD_CHUNK, file.data.len()).await?;
+        }
+        Ok(())
+    }
+
+    /// Give a draft the images its body shows through `cid:` (the quoted
+    /// original's).  `createReply` may have copied them already, so only
+    /// missing ones are added.  Best effort: a failure leaves a broken image.
+    async fn attach_inline_images(&self, id: &str, images: &[InlineImage]) {
+        if images.is_empty() {
+            return;
+        }
+        let base = format!("/me/messages/{}/attachments", segment(id));
+        let have = match get::<Page<Attachment>>(&self.client, &url_with(&base, &[]), &[]).await {
+            Ok(page) => page
+                .value
+                .into_iter()
+                .filter_map(|a| a.content_id.map(|c| c.trim().trim_matches(['<', '>']).to_ascii_lowercase()))
+                .collect::<std::collections::HashSet<_>>(),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't list the draft's attachments");
+                return;
+            }
+        };
+        for image in images {
+            if have.contains(&image.content_id.to_ascii_lowercase()) {
+                continue;
+            }
+            // Larger uploads need an upload session; quoted images rarely are.
+            if image.base64.len() > MAX_INLINE_UPLOAD {
+                tracing::warn!(cid = %image.content_id, "inline image too large to attach");
+                continue;
+            }
+            if let Err(e) = self.client.post(&base, &inline_attachment_json(image)).await {
+                tracing::warn!(cid = %image.content_id, error = %format!("{e:#}"), "couldn't attach an inline image");
+            }
+        }
     }
 
     /// Replace an existing server draft's content; `false` if it's gone.
     async fn update_draft(&self, remote_id: &str, msg: &OutgoingMessage) -> Result<bool> {
         match self.client.patch(&format!("/me/messages/{}", segment(remote_id)), &outgoing_json(msg)).await {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.sync_files(remote_id, &msg.attachments).await?;
+                Ok(true)
+            }
             Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(false),
             Err(e) => Err(e),
         }
@@ -195,6 +297,41 @@ impl GraphProvider {
     }
 }
 
+impl GraphProvider {
+    /// One `$batch` of "mark read" PATCHes; returns the ids to retry
+    /// (throttled).  Messages that are gone are skipped.
+    async fn batch_mark_read(&self, ids: &[String]) -> Result<Vec<String>> {
+        let requests: Vec<serde_json::Value> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                json!({
+                    "id": i.to_string(),
+                    "method": "PATCH",
+                    "url": format!("/me/messages/{}", segment(id)),
+                    "headers": { "Content-Type": "application/json", "Prefer": "IdType=\"ImmutableId\"" },
+                    "body": { "isRead": true },
+                })
+            })
+            .collect();
+        let response = self.client.post("/$batch", &json!({ "requests": requests })).await?;
+        let mut retry = Vec::new();
+        let mut failed = 0;
+        for r in response.as_ref().and_then(|v| v["responses"].as_array()).into_iter().flatten() {
+            let Some(i) = r["id"].as_str().and_then(|i| i.parse::<usize>().ok()) else { continue };
+            match r["status"].as_u64().unwrap_or(0) {
+                200..=299 | 404 => {}
+                429 | 503 | 504 => retry.extend(ids.get(i).cloned()),
+                _ => failed += 1,
+            }
+        }
+        if failed > 0 {
+            tracing::warn!(failed, "some messages couldn't be marked as read");
+        }
+        Ok(retry)
+    }
+}
+
 /// A 403 on send almost always means Mail.Send wasn't granted (accounts that
 /// signed in before Tokushi asked for it).
 fn send_error(e: anyhow::Error) -> anyhow::Error {
@@ -237,6 +374,27 @@ impl MailProvider for GraphProvider {
         Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images })
     }
 
+    async fn fetch_attachments(&self, msg: &MessageRef) -> Result<Vec<FileAttachment>> {
+        let base = format!("/me/messages/{}/attachments", segment(&msg.remote_id));
+        let page: Page<serde_json::Value> =
+            get(&self.client, &url_with(&base, &[("$select", "id,name,contentType,isInline")]), &[]).await?;
+        let mut files = Vec::new();
+        for a in page.value {
+            let is_file = a["@odata.type"].as_str().is_some_and(|t| t.ends_with("fileAttachment"));
+            if !is_file || a["isInline"].as_bool().unwrap_or(false) {
+                continue; // inline images are part of the quoted body; items (attached mail) aren't supported
+            }
+            let Some(id) = a["id"].as_str() else { continue };
+            let data = self.client.get_bytes(&format!("{base}/{}/$value", segment(id))).await?;
+            files.push(FileAttachment {
+                name: a["name"].as_str().unwrap_or("attachment").to_string(),
+                content_type: a["contentType"].as_str().unwrap_or("application/octet-stream").to_string(),
+                data,
+            });
+        }
+        Ok(files)
+    }
+
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()> {
         let patch = match change {
             FlagChange::Read(read) => json!({ "isRead": read }),
@@ -252,6 +410,36 @@ impl MailProvider for GraphProvider {
             }
         };
         self.client.patch(&format!("/me/messages/{}", segment(&msg.remote_id)), &patch).await
+    }
+
+    /// Graph has no "mark all read": list the unread messages, then PATCH
+    /// them in `$batch` requests of 20 (retrying throttled ones).
+    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut next = Some(url_with(
+            &format!("/me/mailFolders/{}/messages", segment(folder_id)),
+            &[("$filter", "isRead eq false"), ("$select", "id"), ("$top", "200")],
+        ));
+        while let Some(url) = next.take() {
+            let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+            ids.extend(page.value.iter().filter_map(|m| m["id"].as_str().map(String::from)));
+            next = page.next_link;
+        }
+        let mut pending = ids;
+        for round in 0..4 {
+            if pending.is_empty() {
+                return Ok(());
+            }
+            if round > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(2 << round)).await;
+            }
+            let mut retry = Vec::new();
+            for chunk in pending.chunks(20) {
+                retry.extend(self.batch_mark_read(chunk).await?);
+            }
+            pending = retry;
+        }
+        Err(anyhow!("{} messages couldn't be marked as read; try again later", pending.len()))
     }
 
     /// Immutable ids normally survive the move; the response says for sure.
@@ -353,16 +541,22 @@ impl MailProvider for GraphProvider {
         // Send the server draft itself, so no stray copy stays in Drafts.
         if let Some(id) = draft_remote_id {
             if self.update_draft(id, msg).await.map_err(send_error)? {
+                self.attach_inline_images(id, &msg.inline_images).await;
                 return self.send_draft(id).await;
             }
         }
-        if msg.in_reply_to.is_some() {
-            // Replies go through createReply so Outlook threads them.
+        if msg.in_reply_to.is_some() || !msg.attachments.is_empty() {
+            // Replies go through createReply so Outlook threads them; files
+            // are uploaded to a draft (large ones can't go in one request).
             let id = self.create_draft(msg).await.map_err(send_error)?;
             return self.send_draft(&id).await;
         }
+        let mut message = outgoing_json(msg);
+        if !msg.inline_images.is_empty() {
+            message["attachments"] = msg.inline_images.iter().map(inline_attachment_json).collect();
+        }
         self.client
-            .post("/me/sendMail", &json!({ "message": outgoing_json(msg), "saveToSentItems": true }))
+            .post("/me/sendMail", &json!({ "message": message, "saveToSentItems": true }))
             .await
             .map(drop)
             .map_err(send_error)

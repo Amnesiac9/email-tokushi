@@ -156,6 +156,40 @@ impl GraphClient {
         }
     }
 
+    /// GET raw bytes (an attachment's `$value`).
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let full = if url.starts_with("https://") { url.to_string() } else { format!("{GRAPH}{url}") };
+        let resp = self.http.get(&full).bearer_auth(self.token().await?).send().await.map_err(network)?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(network)?;
+        if !status.is_success() {
+            let e = response_error(status.as_u16(), &String::from_utf8_lossy(&bytes));
+            return Err(e.context(format!("GET {}", path_only(&full))));
+        }
+        Ok(bytes.to_vec())
+    }
+
+    /// PUT one chunk of a large attachment to an upload session URL (which
+    /// carries its own authorisation, so no bearer token is sent).
+    pub async fn upload_chunk(&self, upload_url: &str, chunk: Vec<u8>, start: usize, total: usize) -> Result<()> {
+        let end = start + chunk.len() - 1;
+        let resp = self
+            .http
+            .put(upload_url)
+            .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+            .header("Content-Length", chunk.len())
+            .body(chunk)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(response_error(status.as_u16(), &body).context("uploading an attachment"));
+        }
+        Ok(())
+    }
+
     pub async fn post(&self, url: &str, body: &Value) -> Result<Option<Value>> {
         self.request(Method::POST, url, Some(body), &[]).await
     }

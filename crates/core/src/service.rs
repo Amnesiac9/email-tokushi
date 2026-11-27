@@ -9,12 +9,12 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
-use crate::provider::{FlagChange, MailProvider, MessageRef, OutgoingMessage};
+use crate::provider::{FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage};
 use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::Store;
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    DeletedMessage, Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageBody, MessageQuery, MessageSummary, MessageTags,
     NewPasswordAccount, OutgoingInput, TagDefinition,
     SyncStatus,
 };
@@ -262,6 +262,33 @@ impl MailService {
         Ok(self.store.search_messages(account_id, text, query, limit.min(500)).await?)
     }
 
+    /// Several folders as one list (the unified inbox).
+    pub async fn unified_messages(
+        &self,
+        folders: &[FolderRef],
+        query: MessageQuery,
+        offset: u32,
+        limit: u32,
+    ) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.list_folders_messages(folders, query, offset, limit.min(500)).await?)
+    }
+
+    /// Full-text search of several accounts' cached mail.
+    pub async fn unified_search(
+        &self,
+        account_ids: &[String],
+        text: &str,
+        query: MessageQuery,
+        limit: u32,
+    ) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.search_accounts(account_ids, text, query, limit.min(500)).await?)
+    }
+
+    /// Every message of a conversation (Sent included), newest first.
+    pub async fn conversation(&self, account_id: &str, conversation_id: &str) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.conversation(account_id, conversation_id).await?)
+    }
+
     /// Ask the server too, caching hits that aren't cached yet (e.g. older
     /// than the sync window; they're pruned again by a later sync).  Returns
     /// how many were added, or `None` if the provider can't search.
@@ -331,6 +358,17 @@ impl MailService {
         let provider = self.provider(&msg.summary.account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
         provider.set_flag(&mref, change).await?;
+        Ok(())
+    }
+
+    /// Mark everything in a folder read: the cache (and its unread badge)
+    /// at once, then the server.
+    pub async fn mark_folder_read(&self, account_id: &str, folder_id: &str) -> ApiResult<()> {
+        self.store.mark_folder_read(account_id, folder_id).await?;
+        self.store.set_folder_unread(account_id, folder_id, 0).await?;
+        self.folder_changed(account_id, folder_id);
+        let provider = self.provider(account_id).await?;
+        provider.mark_folder_read(folder_id).await?;
         Ok(())
     }
 
@@ -439,15 +477,21 @@ impl MailService {
         };
         let provider = self.provider(&account.id).await?;
         let body_text = if draft.body_text.trim().is_empty() { "(draft)".to_string() } else { draft.body_text.clone() };
-        let message = OutgoingMessage {
-            from_name:    account.display_name,
+        let mut message = OutgoingMessage {
+            from_name: account.display_name,
             from_address: account.email,
-            to_address:   draft.to_address,
-            subject:      draft.subject,
-            body_html:    draft.body_html,
+            to_address: draft.to_address,
+            cc_address: draft.cc_address,
+            bcc_address: draft.bcc_address,
+            subject: draft.subject,
+            body_html: draft.body_html,
             body_text,
-            in_reply_to:  draft.in_reply_to,
+            in_reply_to: draft.in_reply_to,
+            attachments: self.store.draft_files(&draft.id).await?,
+            ..OutgoingMessage::default()
         };
+        self.quote_original(draft.reply_to_id, &mut message).await;
+        crate::inline::extract_data_images(&mut message);
         let (draft_id, store, lock) = (draft.id, self.store.clone(), self.draft_uploads.clone());
         tokio::spawn(async move {
             let _guard = lock.lock().await;
@@ -472,6 +516,39 @@ impl MailService {
         Ok(())
     }
 
+    /// Attach a file (base64 data) to a draft.
+    pub async fn add_draft_attachment(
+        &self,
+        draft_id: &str,
+        name: &str,
+        content_type: &str,
+        data_base64: &str,
+    ) -> ApiResult<DraftAttachment> {
+        use base64::Engine;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(data_base64.trim())
+            .map_err(|_| ApiError::invalid("The file couldn't be read"))?;
+        let content_type = if content_type.trim().is_empty() { "application/octet-stream" } else { content_type };
+        let file = FileAttachment { name: name.to_string(), content_type: content_type.to_string(), data };
+        Ok(self.store.add_draft_attachment(draft_id, &file).await?)
+    }
+
+    pub async fn remove_draft_attachment(&self, id: &str) -> ApiResult<()> {
+        Ok(self.store.remove_draft_attachment(id).await?)
+    }
+
+    /// Attach a message's files to a draft that forwards it.
+    pub async fn forward_attachments(&self, message_id: i64, draft_id: &str) -> ApiResult<Vec<DraftAttachment>> {
+        let msg = self.cached(message_id).await?;
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
+        let mut added = Vec::new();
+        for file in provider.fetch_attachments(&mref).await? {
+            added.push(self.store.add_draft_attachment(draft_id, &file).await?);
+        }
+        Ok(added)
+    }
+
     /// Discard a draft, including its server copy when the provider tracks one.
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
         let remote_id = self.store.draft_remote_id(id).await?.flatten();
@@ -494,6 +571,36 @@ impl MailService {
         });
     }
 
+    /// What a reply to this message will quote (see `quote_original`).
+    pub async fn reply_quote(&self, id: i64) -> ApiResult<String> {
+        let original = self.cached(id).await?;
+        let body = self.message_body(id).await?;
+        Ok(crate::reply::quote_preview(&original.summary, &body))
+    }
+
+    /// Quote the message a reply answers below the reply (best effort: a
+    /// reply whose original is gone is sent without it).
+    async fn quote_original(&self, reply_to_id: Option<i64>, message: &mut OutgoingMessage) {
+        let Some(id) = reply_to_id else { return };
+        let original = match self.store.message(id).await {
+            Ok(Some(m)) => m,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't read the original of a reply");
+                return;
+            }
+        };
+        let body = match self.message_body(id).await {
+            Ok(body) => body,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "couldn't load the original of a reply; sending without it");
+                return;
+            }
+        };
+        let images = self.store.images(id).await.unwrap_or_default();
+        crate::reply::quote_original(message, &original.summary, &body, &images);
+    }
+
     /// Send a message.  Returns the outbox id.
     pub async fn send(&self, input: OutgoingInput) -> ApiResult<String> {
         let account = self.account(&input.account_id).await?;
@@ -501,15 +608,25 @@ impl MailService {
         self.store.outbox_insert(&outbox_id, &input).await?;
 
         let provider = self.provider(&account.id).await?;
-        let message = OutgoingMessage {
-            from_name:    account.display_name.clone(),
-            from_address: account.email.clone(),
-            to_address:   input.to_address.clone(),
-            subject:      input.subject.clone(),
-            body_html:    input.body_html.clone(),
-            body_text:    input.body_text.clone(),
-            in_reply_to:  input.in_reply_to.clone(),
+        let attachments = match &input.draft_id {
+            Some(id) => self.store.draft_files(id).await?,
+            None => Vec::new(),
         };
+        let mut message = OutgoingMessage {
+            from_name: account.display_name.clone(),
+            from_address: account.email.clone(),
+            to_address: input.to_address.clone(),
+            cc_address: input.cc_address.clone(),
+            bcc_address: input.bcc_address.clone(),
+            subject: input.subject.clone(),
+            body_html: input.body_html.clone(),
+            body_text: input.body_text.clone(),
+            in_reply_to: input.in_reply_to.clone(),
+            attachments,
+            ..OutgoingMessage::default()
+        };
+        self.quote_original(input.reply_to_id, &mut message).await;
+        crate::inline::extract_data_images(&mut message);
         let draft_remote_id = match &input.draft_id {
             Some(id) => self.store.draft_remote_id(id).await?.flatten(),
             None => None,

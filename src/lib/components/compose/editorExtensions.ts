@@ -1,0 +1,33 @@
+// The compose editor's TipTap extensions, shared so HTML can be put in the
+// editor's own form outside an editor (to recognise a signature in a draft).
+
+import { generateHTML, generateJSON, type Extensions } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import { TextStyle } from '@tiptap/extension-text-style';
+import Color from '@tiptap/extension-color';
+import FontFamily from '@tiptap/extension-font-family';
+import Image from '@tiptap/extension-image';
+import Link from '@tiptap/extension-link';
+import Underline from '@tiptap/extension-underline';
+
+/** Extensions that define the document (no editor-only UI like placeholders). */
+export function documentExtensions(): Extensions {
+  return [
+    StarterKit,
+    Underline,
+    TextStyle,
+    Color,
+    FontFamily,
+    Image.configure({ inline: true, allowBase64: true }),
+    Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
+  ];
+}
+
+let shared: Extensions | null = null;
+
+/** `html` as the editor would write it (empty for empty input). */
+export function asEditorHtml(html: string): string {
+  if (!html.trim()) return '';
+  shared ??= documentExtensions();
+  return generateHTML(generateJSON(html, shared), shared);
+}

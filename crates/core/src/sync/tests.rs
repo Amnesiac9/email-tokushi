@@ -42,12 +42,17 @@ fn msg(i: u32) -> RemoteMessage {
         preview: String::new(),
         internet_message_id: None,
         categories: None,
+        conversation_id: None,
+        to: None,
+        cc: None,
     }
 }
 
 #[async_trait]
 impl MailProvider for FakeProvider {
     async fn verify(&self) -> Result<()> { Ok(()) }
+
+    async fn mark_folder_read(&self, _folder_id: &str) -> Result<()> { Ok(()) }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
         Ok(vec![folder("INBOX", Some("Inbox")), folder("Archive", None)])

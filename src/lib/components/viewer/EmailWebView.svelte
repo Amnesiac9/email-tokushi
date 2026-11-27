@@ -1,5 +1,12 @@
 <script lang="ts">
-  let { html, darkMode = false }: { html: string; darkMode?: boolean } = $props();
+  import { openEmailLink } from '$lib/links';
+
+  let { html, darkMode = false, accountId }: {
+    html:       string;
+    darkMode?:  boolean;
+    /** Account the email is in (mailto: links write from it). */
+    accountId?: string;
+  } = $props();
 
   // A new frame paints its blank (white) document before the email loads;
   // keep it hidden until the email's HTML is parsed (its bridge script says
@@ -14,6 +21,13 @@
   });
 
   let frame = $state<HTMLIFrameElement | null>(null);
+
+  /** The link under the pointer: its real address is shown (as browsers do). */
+  let hoveredLink = $state<string | null>(null);
+  $effect(() => {
+    void html;
+    hoveredLink = null;
+  });
 
   // WebKitGTK only scrolls a frame that has keyboard focus, so give it focus
   // when the pointer is over it, unless the user is typing elsewhere.
@@ -39,8 +53,14 @@
         tokushiReady?: boolean;
         tokushiHover?: boolean;
         tokushiKey?: { key?: unknown; ctrlKey?: unknown; metaKey?: unknown };
+        tokushiLink?: { href?: unknown; text?: unknown };
+        tokushiLinkHover?: unknown;
       } | null;
-      if (data?.tokushiReady) {
+      if (data && 'tokushiLinkHover' in data) {
+        hoveredLink = typeof data.tokushiLinkHover === 'string' ? data.tokushiLinkHover : null;
+      } else if (typeof data?.tokushiLink?.href === 'string') {
+        openEmailLink(data.tokushiLink.href, accountId, typeof data.tokushiLink.text === 'string' ? data.tokushiLink.text : '');
+      } else if (data?.tokushiReady) {
         loadedHtml = html;
       } else if (data?.tokushiHover) {
         focusFrame();
@@ -58,7 +78,7 @@
   });
 </script>
 
-<div class="email-frame-container" role="presentation" onpointerenter={focusFrame}>
+<div class="email-frame-container" role="presentation" onpointerenter={focusFrame} onpointerleave={() => (hoveredLink = null)}>
   {#if html}
     <iframe
       bind:this={frame}
@@ -67,9 +87,12 @@
       class="email-frame"
       style:background={darkMode ? '#1a1c1e' : '#ffffff'}
       style:visibility={ready ? 'visible' : 'hidden'}
-      sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+      sandbox="allow-scripts"
       onload={onLoad}
     ></iframe>
+    {#if hoveredLink}
+      <div class="link-status" role="status">{hoveredLink}</div>
+    {/if}
   {:else}
     <div class="empty-state">
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.25">
@@ -79,3 +102,25 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /* The address a hovered link really goes to, bottom-left (as in browsers). */
+  .link-status {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    max-width: min(70%, 640px);
+    padding: 3px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 4px;
+    background: var(--bg-overlay);
+    box-shadow: var(--shadow-md);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 5;
+  }
+</style>

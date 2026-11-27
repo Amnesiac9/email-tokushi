@@ -1,5 +1,7 @@
 <script lang="ts">
   import MessageListItem from './MessageListItem.svelte';
+  import ThreadMessages from './ThreadMessages.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import MessageListSkeleton from './MessageListSkeleton.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -12,8 +14,10 @@
   import { clock } from '$lib/stores/clock.svelte';
   import { groupMessages, type MessageGroup } from '$lib/messageList';
   import type { ListFilter } from '$lib/stores/messages.svelte';
-  import type { MessageSort } from '$lib/api';
+  import type { MessageSort, MessageSummary } from '$lib/api';
   import { tick, untrack } from 'svelte';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import { messageMenu } from '$lib/menus';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -26,8 +30,9 @@
   }
 
   function selectMessage(id: number) {
-    const aid = accountStore.activeAccountId;
-    if (!aid) return;
+    const opened = messageStore.find(id);
+    if (!opened) return;
+    const aid = opened.account_id;
 
     // A new email being written moves to the draft bar so the message shows.
     if (draftStore.composeOpen && draftStore.activeDraft?.replyToId === null) {
@@ -43,6 +48,7 @@
         );
         if (matchingDraft) {
           if (matchingDraft.replyToId !== null && matchingDraft.folderId) {
+            accountStore.activeAccountId = aid;
             folderStore.setActive(matchingDraft.folderId);
             messageStore.load(aid, matchingDraft.folderId);
             messageStore.select(matchingDraft.replyToId);
@@ -57,19 +63,23 @@
   }
 
   // ── Groups: pinned first, then by date (or sender) ───────────────────────
-  const aid    = $derived(accountStore.activeAccountId ?? '');
+  /** The account shown ('' for All Inboxes). */
+  const aid    = $derived(folderStore.unified ? '' : (accountStore.activeAccountId ?? ''));
   const folder = $derived(folderStore.activeFolder ?? '');
+  /** Pinned stays collapsed per account (and for All Inboxes) across restarts. */
+  const pinnedKey = $derived(`pinned:${aid || 'unified'}`);
 
+  // One row per conversation (its newest message), unless that's turned off.
   const groups = $derived.by((): MessageGroup[] => {
-    const pinned = messageStore.messages.filter(m => messageFlagsStore.isPinned(m.id));
-    const rest   = messageStore.messages.filter(m => !messageFlagsStore.isPinned(m.id));
+    const heads  = messageStore.rows.map(r => r.head);
+    const pinned = heads.filter(m => messageFlagsStore.isPinned(m.id));
+    const rest   = heads.filter(m => !messageFlagsStore.isPinned(m.id));
     const grouped = groupMessages(rest, messageStore.sort, clock.today);
-    return pinned.length ? [{ key: 'pinned', label: 'Pinned', messages: pinned }, ...grouped] : grouped;
+    return pinned.length ? [{ key: pinnedKey, label: 'Pinned', messages: pinned }, ...grouped] : grouped;
   });
 
   function toggleGroup(key: string) {
-    if (uiStore.collapsedGroups.has(key)) uiStore.collapsedGroups.delete(key);
-    else uiStore.collapsedGroups.add(key);
+    uiStore.toggleGroup(key);
   }
 
   /** Rows in display order, skipping collapsed groups (for Shift-click / Ctrl+A). */
@@ -146,11 +156,18 @@
     untrack(() => { if (!messageStore.searchText) searchOpen = false; });
   });
 
-  /** Folder name for search results (they span folders). */
-  function folderLabel(folderId: string): string | undefined {
-    if (!messageStore.searching) return undefined;
-    const f = folderStore.getFolders(aid).find(f => f.id === folderId);
-    return f ? (f.name.split(f.delimiter ?? '/').pop() ?? f.name) : undefined;
+  /**
+   * Tag before the preview: the account in All Inboxes, the folder in search
+   * results (they span folders), or both.
+   */
+  function folderLabel(m: MessageSummary): string | undefined {
+    const parts: string[] = [];
+    if (folderStore.unified) parts.push(accountStore.label(m.account_id));
+    if (messageStore.searching) {
+      const f = folderStore.getFolders(m.account_id).find(f => f.id === m.folder_id);
+      if (f) parts.push(f.name.split(f.delimiter ?? '/').pop() ?? f.name);
+    }
+    return parts.length ? parts.join(' · ') : undefined;
   }
 
   const emptyText = $derived(
@@ -327,7 +344,7 @@
       bind:this={searchInput}
       class="search-input"
       type="search"
-      placeholder="Search this account"
+      placeholder={folderStore.unified ? 'Search these accounts' : 'Search this account'}
       value={messageStore.searchText}
       oninput={(e) => onSearchInput((e.target as HTMLInputElement).value)}
       onkeydown={onSearchKeydown}
@@ -387,7 +404,7 @@
             <svg class="msg-group-chevron" class:collapsed width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="m6 9 6 6 6-6"/>
             </svg>
-            {#if group.key === 'pinned'}
+            {#if group.key === pinnedKey}
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="12" y1="17" x2="12" y2="22"/>
                 <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
@@ -403,14 +420,27 @@
         {/if}
         {#if !collapsed}
           {#each group.messages as message (message.id)}
+            {@const members = messageStore.rowOf(message.id)?.members ?? [message]}
+            {@const threadCount = message.conversation_id && settingsStore.general.conversationView && !messageStore.searching
+              ? Math.max(message.thread_count, members.length) : 1}
+            {@const expanded = threadCount > 1 && messageStore.isExpanded(message)}
             <MessageListItem
               {message}
-              accountId={aid}
+              accountId={message.account_id}
               selected={messageStore.isSelected(message.id)}
-              folderLabel={folderLabel(message.folder_id)}
-              hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
+              unread={members.some(m => !m.is_read)}
+              {threadCount}
+              {expanded}
+              gutter={settingsStore.general.conversationView && !messageStore.searching}
+              ontoggle={() => messageStore.toggleExpanded(message)}
+              folderLabel={folderLabel(message)}
+              hasDraft={members.some(m => draftStore.drafts.some(d => d.replyToId === m.id))}
               onclick={(e) => onRowClick(message.id, e)}
+              oncontextmenu={(e) => contextMenu.open(e, messageMenu(message, selectMessage))}
             />
+            {#if expanded}
+              <ThreadMessages head={message} {members} onopen={selectMessage} />
+            {/if}
           {/each}
         {/if}
       </section>

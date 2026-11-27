@@ -27,6 +27,27 @@ export const commands = {
 	 *  the cache current.
 	 */
 	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
+	/**  Every cached message of a conversation (Sent included), newest first. */
+	listConversation: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation", { accountId, conversationId }, options),
+	/**  Mark every message in a folder read (cache and server). */
+	markFolderRead: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_folder_read", { accountId, folderId }, options),
+	/**
+	 *  The quoted original a reply to this message carries (shown read-only
+	 *  under the reply while composing; it's added when sending).
+	 */
+	getReplyQuote: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_reply_quote", { messageId }, options),
+	/**
+	 *  Attach a file (base64) to a draft; it's sent (and saved to the server
+	 *  draft) with it.
+	 */
+	addDraftAttachment: (draftId: string, name: string, contentType: string, dataBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment>("add_draft_attachment", { draftId, name, contentType, dataBase64 }, options),
+	removeDraftAttachment: (attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_draft_attachment", { attachmentId }, options),
+	/**  Copy a message's attached files onto a draft that forwards it. */
+	forwardAttachments: (messageId: number, draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment[]>("forward_attachments", { messageId, draftId }, options),
+	/**  Several folders' cached messages as one list (the unified inbox). */
+	listUnifiedMessages: (folders: FolderRef[], query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_unified_messages", { folders, query, offset, limit }, options),
+	/**  Full-text search across several accounts' cached mail. */
+	searchUnifiedMessages: (accountIds: string[], text: string, query: MessageQuery, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("search_unified_messages", { accountIds, text, query, limit }, options),
 	getMessageBody: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageBody>("get_message_body", { messageId }, options),
 	/**  `cid` → `data:` URI for the message's inline images (fast; cached with the body). */
 	getMessageImages: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("get_message_images", { messageId }, options),
@@ -134,11 +155,17 @@ export type DeletedMessage = {
 export type Draft = {
 	id: string,
 	account_id: string,
-	/**  Local id of the message this replies to. */
+	/**
+	 *  Local id of the message this replies to (or forwards: then
+	 *  `in_reply_to` is empty).
+	 */
 	reply_to_id: number | null,
 	/**  Folder of the message this replies to. */
 	folder_id: string | null,
 	to_address: string,
+	cc_address: string,
+	bcc_address: string,
+	attachments: DraftAttachment[],
 	subject: string,
 	body_html: string | null,
 	body_text: string,
@@ -148,12 +175,23 @@ export type Draft = {
 	updated_at: string,
 };
 
+/**  A file attached to a draft (its data stays in the backend). */
+export type DraftAttachment = {
+	id: string,
+	draft_id: string,
+	name: string,
+	content_type: string,
+	size: number,
+};
+
 export type DraftInput = {
 	id: string,
 	account_id: string,
 	reply_to_id: number | null,
 	folder_id: string | null,
 	to_address: string,
+	cc_address: string,
+	bcc_address: string,
 	subject: string,
 	body_html: string | null,
 	body_text: string,
@@ -182,6 +220,12 @@ export type Folder = {
 	special_use: string | null,
 	/**  Unread messages (from the store; providers leave it `None`). */
 	unread_count?: number | null,
+};
+
+/**  One folder of one account (a unified inbox spans several). */
+export type FolderRef = {
+	account_id: string,
+	folder_id: string,
 };
 
 export type MessageBody = {
@@ -224,6 +268,16 @@ export type MessageSummary = {
 	internet_message_id: string | null,
 	/**  Tags in the order applied (Outlook categories for Graph accounts). */
 	tags: string[],
+	/**  Conversation (thread) this message belongs to. */
+	conversation_id: string | null,
+	/**
+	 *  Messages in the conversation across the account's folders (Sent
+	 *  included; Trash, Junk and Drafts not), counting this one.
+	 */
+	thread_count: number,
+	/**  Recipients, `Name <addr>, ...` (empty until synced with them). */
+	to_addresses: string,
+	cc_addresses: string,
 };
 
 export type MessageTags = {
@@ -246,12 +300,22 @@ export type NewPasswordAccount = {
 export type OutgoingInput = {
 	account_id: string,
 	to_address: string,
+	cc_address: string,
+	bcc_address: string,
 	subject: string,
 	/**  Rich HTML body; `None` sends plain text only. */
 	body_html: string | null,
 	body_text: string,
 	in_reply_to: string | null,
-	/**  Local draft to delete after a successful send. */
+	/**
+	 *  Local id of the message this replies to; its text is quoted below
+	 *  the reply.
+	 */
+	reply_to_id: number | null,
+	/**
+	 *  Local draft to delete after a successful send (its attachments go
+	 *  with the message).
+	 */
 	draft_id: string | null,
 };
 

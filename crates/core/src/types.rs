@@ -18,6 +18,13 @@ pub struct Folder {
     pub unread_count: Option<u32>,
 }
 
+/// One folder of one account (a unified inbox spans several).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderRef {
+    pub account_id: String,
+    pub folder_id:  String,
+}
+
 /// Server-side message state mirrored locally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 pub struct Flags {
@@ -72,6 +79,14 @@ pub struct MessageSummary {
     pub internet_message_id: Option<String>,
     /// Tags in the order applied (Outlook categories for Graph accounts).
     pub tags:                Vec<String>,
+    /// Conversation (thread) this message belongs to.
+    pub conversation_id:     Option<String>,
+    /// Messages in the conversation across the account's folders (Sent
+    /// included; Trash, Junk and Drafts not), counting this one.
+    pub thread_count:        u32,
+    /// Recipients, `Name <addr>, ...` (empty until synced with them).
+    pub to_addresses:        String,
+    pub cc_addresses:        String,
 }
 
 /// What a delete did, so it can be undone (moved back from Trash).
@@ -108,15 +123,29 @@ pub struct MessageTags {
     pub tags:       Vec<String>,
 }
 
+/// A file attached to a draft (its data stays in the backend).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct DraftAttachment {
+    pub id:           String,
+    pub draft_id:     String,
+    pub name:         String,
+    pub content_type: String,
+    pub size:         u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct Draft {
     pub id:              String,
     pub account_id:      String,
-    /// Local id of the message this replies to.
+    /// Local id of the message this replies to (or forwards: then
+    /// `in_reply_to` is empty).
     pub reply_to_id:     Option<i64>,
     /// Folder of the message this replies to.
     pub folder_id:       Option<String>,
     pub to_address:      String,
+    pub cc_address:      String,
+    pub bcc_address:     String,
+    pub attachments:     Vec<DraftAttachment>,
     pub subject:         String,
     pub body_html:       Option<String>,
     pub body_text:       String,
@@ -133,6 +162,8 @@ pub struct DraftInput {
     pub reply_to_id:     Option<i64>,
     pub folder_id:       Option<String>,
     pub to_address:      String,
+    pub cc_address:      String,
+    pub bcc_address:     String,
     pub subject:         String,
     pub body_html:       Option<String>,
     pub body_text:       String,
@@ -145,12 +176,18 @@ pub struct DraftInput {
 pub struct OutgoingInput {
     pub account_id:  String,
     pub to_address:  String,
+    pub cc_address:  String,
+    pub bcc_address: String,
     pub subject:     String,
     /// Rich HTML body; `None` sends plain text only.
     pub body_html:   Option<String>,
     pub body_text:   String,
     pub in_reply_to: Option<String>,
-    /// Local draft to delete after a successful send.
+    /// Local id of the message this replies to; its text is quoted below
+    /// the reply.
+    pub reply_to_id: Option<i64>,
+    /// Local draft to delete after a successful send (its attachments go
+    /// with the message).
     pub draft_id:    Option<String>,
 }
 

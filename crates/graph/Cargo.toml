@@ -8,6 +8,7 @@ description = "Microsoft Graph mail provider for Tokushi (Outlook / Microsoft 36
 tokushi-core = { workspace = true }
 anyhow       = { workspace = true }
 async-trait  = { workspace = true }
+base64       = { workspace = true }
 chrono       = { workspace = true }
 reqwest      = { workspace = true }
 serde        = { workspace = true }

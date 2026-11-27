@@ -5,33 +5,65 @@ use chrono::NaiveDate;
 
 use super::{now_rfc3339, Store};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{Flags, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
+use crate::types::{FolderRef, Flags, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
 
 const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, subject, from_name, from_address, date_received,
-     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id";
+     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id, conversation_id,
+     to_addresses, cc_addresses";
 
-type SummaryRow = (
-    i64, String, String, Option<String>, Option<String>, Option<String>, Option<String>,
-    bool, bool, bool, bool, bool, Option<String>, Option<String>,
-);
+#[derive(sqlx::FromRow)]
+struct SummaryRow {
+    id:                  i64,
+    account_id:          String,
+    folder_id:           String,
+    subject:             Option<String>,
+    from_name:           Option<String>,
+    from_address:        Option<String>,
+    date_received:       Option<String>,
+    is_read:             bool,
+    is_flagged:          bool,
+    is_pinned:           bool,
+    is_completed:        bool,
+    has_attachments:     bool,
+    preview:             Option<String>,
+    internet_message_id: Option<String>,
+    conversation_id:     Option<String>,
+    to_addresses:        Option<String>,
+    cc_addresses:        Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct CachedRow {
+    #[sqlx(flatten)]
+    summary:   SummaryRow,
+    remote_id: String,
+}
+
+/// Folders whose messages aren't part of a conversation's history.
+const NOT_IN_CONVERSATIONS: &str =
+    "SELECT id FROM folders WHERE account_id = ? AND special_use IN ('Trash', 'Junk', 'Drafts')";
 
 fn summary_from_row(r: SummaryRow) -> MessageSummary {
     MessageSummary {
-        id:                  r.0,
-        account_id:          r.1,
-        folder_id:           r.2,
-        subject:             r.3.unwrap_or_default(),
-        from_name:           r.4.unwrap_or_default(),
-        from_address:        r.5.unwrap_or_default(),
-        date:                r.6.unwrap_or_default(),
-        is_read:             r.7,
-        is_flagged:          r.8,
-        is_pinned:           r.9,
-        is_completed:        r.10,
-        has_attachments:     r.11,
-        preview:             r.12.unwrap_or_default(),
-        internet_message_id: r.13,
+        id:                  r.id,
+        account_id:          r.account_id,
+        folder_id:           r.folder_id,
+        subject:             r.subject.unwrap_or_default(),
+        from_name:           r.from_name.unwrap_or_default(),
+        from_address:        r.from_address.unwrap_or_default(),
+        date:                r.date_received.unwrap_or_default(),
+        is_read:             r.is_read,
+        is_flagged:          r.is_flagged,
+        is_pinned:           r.is_pinned,
+        is_completed:        r.is_completed,
+        has_attachments:     r.has_attachments,
+        preview:             r.preview.unwrap_or_default(),
+        internet_message_id: r.internet_message_id,
         tags:                Vec::new(),
+        conversation_id:     r.conversation_id,
+        thread_count:        1,
+        to_addresses:        r.to_addresses.unwrap_or_default(),
+        cc_addresses:        r.cc_addresses.unwrap_or_default(),
     }
 }
 
@@ -69,6 +101,15 @@ async fn replace_tags(tx: &mut sqlx::SqliteConnection, message_id: i64, tags: &[
     Ok(())
 }
 
+/// Which messages a list reads.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    /// Messages in these folders (one, or several for a unified inbox).
+    Folders(&'a [FolderRef]),
+    /// Messages in any folder of these accounts (search).
+    Accounts(&'a [String]),
+}
+
 /// A cached message plus its provider identity.
 #[derive(Debug, Clone)]
 pub struct CachedMessage {
@@ -94,7 +135,19 @@ impl Store {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
-        self.query_messages(account_id, Some(folder_id), None, query, offset, limit).await
+        let folder = [FolderRef { account_id: account_id.into(), folder_id: folder_id.into() }];
+        self.query_messages(Scope::Folders(&folder), None, query, offset, limit).await
+    }
+
+    /// Several folders as one list (the unified inbox).
+    pub async fn list_folders_messages(
+        &self,
+        folders: &[FolderRef],
+        query: MessageQuery,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        self.query_messages(Scope::Folders(folders), None, query, offset, limit).await
     }
 
     /// Messages in any of the account's folders matching `text` (words are
@@ -106,23 +159,36 @@ impl Store {
         query: MessageQuery,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
+        self.search_accounts(&[account_id.to_string()], text, query, limit).await
+    }
+
+    /// [`Self::search_messages`] across several accounts.
+    pub async fn search_accounts(
+        &self,
+        account_ids: &[String],
+        text: &str,
+        query: MessageQuery,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
         let Some(fts) = fts_query(text) else { return Ok(Vec::new()) };
-        self.query_messages(account_id, None, Some(&fts), query, 0, limit).await
+        self.query_messages(Scope::Accounts(account_ids), Some(&fts), query, 0, limit).await
     }
 
     async fn query_messages(
         &self,
-        account_id: &str,
-        folder_id: Option<&str>,
+        scope: Scope<'_>,
         fts: Option<&str>,
         query: MessageQuery,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
-        let mut filter = String::new();
-        if folder_id.is_some() {
-            filter.push_str(" AND folder_id = ?");
-        }
+        let mut filter = match scope {
+            Scope::Folders([]) | Scope::Accounts([]) => return Ok(Vec::new()),
+            Scope::Folders(folders) => {
+                format!("({})", vec!["(account_id = ? AND folder_id = ?)"; folders.len()].join(" OR "))
+            }
+            Scope::Accounts(accounts) => format!("account_id IN ({})", vec!["?"; accounts.len()].join(",")),
+        };
         if fts.is_some() {
             filter.push_str(" AND id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
         }
@@ -144,13 +210,22 @@ impl Store {
         // old they are.
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
-             WHERE account_id = ?{filter}
+             WHERE {filter}
              ORDER BY is_pinned DESC, {order}
              LIMIT ? OFFSET ?"
         );
-        let mut q = sqlx::query_as::<_, SummaryRow>(&sql).bind(account_id);
-        if let Some(folder_id) = folder_id {
-            q = q.bind(folder_id);
+        let mut q = sqlx::query_as::<_, SummaryRow>(&sql);
+        match scope {
+            Scope::Folders(folders) => {
+                for f in folders {
+                    q = q.bind(&f.account_id).bind(&f.folder_id);
+                }
+            }
+            Scope::Accounts(accounts) => {
+                for a in accounts {
+                    q = q.bind(a);
+                }
+            }
         }
         if let Some(fts) = fts {
             q = q.bind(fts);
@@ -158,7 +233,71 @@ impl Store {
         let rows = q.bind(limit as i64).bind(offset as i64).fetch_all(&self.pool).await?;
         let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
         self.attach_tags(&mut list).await?;
+        self.attach_thread_counts(&mut list).await?;
         Ok(list)
+    }
+
+    /// Every message of a conversation in the account (Sent included;
+    /// Trash, Junk and Drafts not), newest first.
+    pub async fn conversation(&self, account_id: &str, conversation_id: &str) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE account_id = ? AND conversation_id = ? AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})
+             ORDER BY date_received DESC, id DESC"
+        );
+        let rows = sqlx::query_as::<_, SummaryRow>(&sql)
+            .bind(account_id)
+            .bind(conversation_id)
+            .bind(account_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
+        self.attach_tags(&mut list).await?;
+        self.attach_thread_counts(&mut list).await?;
+        Ok(list)
+    }
+
+    /// Fill in `thread_count` (copies of one message in several folders,
+    /// e.g. Gmail labels, count once).
+    async fn attach_thread_counts(&self, list: &mut [MessageSummary]) -> Result<()> {
+        let mut accounts: Vec<String> = list.iter().map(|m| m.account_id.clone()).collect();
+        accounts.sort_unstable();
+        accounts.dedup();
+        for account_id in accounts {
+            self.attach_account_thread_counts(&account_id, list).await?;
+        }
+        Ok(())
+    }
+
+    async fn attach_account_thread_counts(&self, account_id: &str, list: &mut [MessageSummary]) -> Result<()> {
+        let mut ids: Vec<&str> = list
+            .iter()
+            .filter(|m| m.account_id == account_id)
+            .filter_map(|m| m.conversation_id.as_deref())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let sql = format!(
+            "SELECT conversation_id, COUNT(DISTINCT COALESCE(internet_message_id, CAST(id AS TEXT))) FROM messages
+             WHERE account_id = ? AND conversation_id IN ({placeholders})
+               AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})
+             GROUP BY conversation_id"
+        );
+        let mut query = sqlx::query_as::<_, (String, i64)>(&sql).bind(account_id);
+        for id in &ids {
+            query = query.bind(*id);
+        }
+        let counts: HashMap<String, i64> = query.bind(account_id).fetch_all(&self.pool).await?.into_iter().collect();
+        for m in list.iter_mut().filter(|m| m.account_id == account_id) {
+            if let Some(n) = m.conversation_id.as_ref().and_then(|c| counts.get(c)) {
+                m.thread_count = (*n).clamp(1, u32::MAX as i64) as u32;
+            }
+        }
+        Ok(())
     }
 
     /// Fill in `tags` for summaries read from `messages`.
@@ -197,14 +336,13 @@ impl Store {
 
     pub async fn message(&self, id: i64) -> Result<Option<CachedMessage>> {
         let sql = format!("SELECT {SUMMARY_COLUMNS}, remote_id FROM messages WHERE id = ?");
-        let row: Option<(i64, String, String, Option<String>, Option<String>, Option<String>, Option<String>,
-                         bool, bool, bool, bool, bool, Option<String>, Option<String>, String)> =
-            sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?;
+        let row: Option<CachedRow> = sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?;
         let Some(r) = row else { return Ok(None) };
-        let mut summary = [summary_from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13))];
+        let mut summary = [summary_from_row(r.summary)];
         self.attach_tags(&mut summary).await?;
+        self.attach_thread_counts(&mut summary).await?;
         let [summary] = summary;
-        Ok(Some(CachedMessage { remote_id: r.14, summary }))
+        Ok(Some(CachedMessage { remote_id: r.remote_id, summary }))
     }
 
     pub async fn count_messages(&self, account_id: &str, folder_id: &str) -> Result<i64> {
@@ -247,8 +385,9 @@ impl Store {
             sqlx::query(
                 "INSERT INTO messages
                     (account_id, folder_id, remote_id, subject, from_name, from_address, date_received,
-                     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id,
+                     conversation_id, to_addresses, cc_addresses)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(account_id, folder_id, remote_id) DO UPDATE SET
                     subject = excluded.subject,
                     from_name = excluded.from_name,
@@ -260,7 +399,10 @@ impl Store {
                     is_completed = excluded.is_completed,
                     has_attachments = excluded.has_attachments,
                     preview = excluded.preview,
-                    internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id)",
+                    internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id),
+                    conversation_id = COALESCE(excluded.conversation_id, conversation_id),
+                    to_addresses = COALESCE(excluded.to_addresses, to_addresses),
+                    cc_addresses = COALESCE(excluded.cc_addresses, cc_addresses)",
             )
             .bind(account_id)
             .bind(folder_id)
@@ -276,6 +418,9 @@ impl Store {
             .bind(m.has_attachments)
             .bind(&m.preview)
             .bind(&m.internet_message_id)
+            .bind(&m.conversation_id)
+            .bind(&m.to)
+            .bind(&m.cc)
             .execute(&mut *tx)
             .await?;
 
@@ -458,6 +603,16 @@ impl Store {
             FlagChange::Completed(false) => ("UPDATE messages SET is_completed = ? WHERE id = ?", false),
         };
         sqlx::query(sql).bind(value).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Mark every cached message in a folder read.
+    pub async fn mark_folder_read(&self, account_id: &str, folder_id: &str) -> Result<()> {
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE account_id = ? AND folder_id = ? AND is_read = 0")
+            .bind(account_id)
+            .bind(folder_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

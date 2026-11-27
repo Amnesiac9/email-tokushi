@@ -4,6 +4,8 @@
   import MessageList from '../message-list/MessageList.svelte';
   import MessageViewer from '../viewer/MessageViewer.svelte';
   import SettingsPage from '../settings/SettingsPage.svelte';
+  import ContextMenu from '../ui/ContextMenu.svelte';
+  import LinkWarning from '../ui/LinkWarning.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -36,10 +38,14 @@
     });
   });
 
-  // Load persisted drafts whenever the active account changes.
+  // Load every account's saved drafts (All Inboxes shows several accounts).
+  const loadedDrafts = new Set<string>();
   $effect(() => {
-    const aid = accountStore.activeAccountId;
-    if (aid) draftStore.loadForAccount(aid);
+    for (const a of accountStore.accounts) {
+      if (loadedDrafts.has(a.id)) continue;
+      loadedDrafts.add(a.id);
+      draftStore.loadForAccount(a.id);
+    }
   });
 </script>
 
@@ -81,6 +87,9 @@
     </button>
   {/if}
 </div>
+
+<ContextMenu />
+<LinkWarning />
 
 <style>
   .sidebar-revive-btn {

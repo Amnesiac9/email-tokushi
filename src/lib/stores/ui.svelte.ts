@@ -1,12 +1,40 @@
 import { SvelteSet } from 'svelte/reactivity';
+import { PREF_LIST_PREFS, readPref, writePref } from '$lib/stores/persist';
+
+/** Group keys whose collapsed state is remembered (per account Pinned sections). */
+const REMEMBERED_GROUP = 'pinned:';
+
+interface ListPrefs {
+  collapsedGroups: string[];
+}
 
 export type SettingsNav =
   | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'accounts' }
   | { type: 'account'; accountId: string };
 
 class UIStore {
-  /** Message-list groups the user collapsed (keys from `groupMessages`). */
+  /**
+   * Message-list groups the user collapsed (keys from `groupMessages`, and
+   * `pinned:<account id>` / `pinned:unified`, which are remembered).
+   */
   collapsedGroups = new SvelteSet<string>();
+
+  private hydrated = false;
+
+  /** Restore remembered groups.  Call once after `loadPersistedState()`. */
+  hydrate() {
+    this.hydrated = true;
+    for (const key of readPref<ListPrefs>(PREF_LIST_PREFS)?.collapsedGroups ?? []) this.collapsedGroups.add(key);
+  }
+
+  toggleGroup(key: string) {
+    if (this.collapsedGroups.has(key)) this.collapsedGroups.delete(key);
+    else this.collapsedGroups.add(key);
+    if (this.hydrated && key.startsWith(REMEMBERED_GROUP)) {
+      const remembered = [...this.collapsedGroups].filter(k => k.startsWith(REMEMBERED_GROUP));
+      writePref(PREF_LIST_PREFS, { collapsedGroups: remembered } satisfies ListPrefs);
+    }
+  }
 
   sidebarWidth = $state(220);
   listWidth = $state(320);

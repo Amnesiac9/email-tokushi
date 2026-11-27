@@ -1,12 +1,14 @@
 import { SvelteSet } from 'svelte/reactivity';
+import { groupConversations, type ConversationRow } from '$lib/messageList';
 import {
   api, errorMessage, isErrorKind,
-  type DeletedMessage, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary,
+  type DeletedMessage, type FolderRef, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary,
 } from '$lib/api';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
-import { folderStore } from '$lib/stores/folders.svelte';
+import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
+import { accountStore } from '$lib/stores/accounts.svelte';
 
 const PAGE = 50;
 /** Search results shown at once (no paging). */
@@ -20,12 +22,20 @@ export interface ListFilter {
 
 /** What the visible list was loaded for; replaced whenever any part changes. */
 interface ListContext {
+  /** Account shown; '' for All Inboxes. */
   accountId: string;
   /** Folder shown, and the one returned to when a search is cleared. */
   folderId:  string;
+  /** All Inboxes: the folders it combines (one per account). */
+  sources?:  FolderRef[];
   query:     MessageQuery;
   /** Full-text search across the account's folders instead of the folder. */
   search?:   string;
+}
+
+/** Key of a conversation (conversation ids are only unique within an account). */
+export function threadKey(m: Pick<MessageSummary, 'account_id' | 'conversation_id'>): string {
+  return `${m.account_id}\u0000${m.conversation_id ?? ''}`;
 }
 
 /** Run `fn` over `items` with at most `limit` calls in flight. */
@@ -91,7 +101,160 @@ class MessageStore {
   /** Rows read from the cache so far (the offset for the next page). */
   private loadedRows = 0;
 
-  selectedMessage = $derived(this.messages.find(m => m.id === this.selectedId));
+  /**
+   * Conversations opened so far (expanded in the list, or the open
+   * message's), by `threadKey`: every message across folders, newest
+   * first, one copy each.
+   */
+  threads  = $state<Record<string, MessageSummary[]>>({});
+  /** Conversations expanded in the list (`threadKey`s). */
+  expanded = new SvelteSet<string>();
+  /** Messages whose remote images the user chose to show this session. */
+  imagesShown = new SvelteSet<number>();
+
+  /**
+   * Whether a message may load images (and CSS, fonts) from the internet:
+   * remote content tells the sender you opened it, when, and from where.
+   */
+  remoteAllowed(m: MessageSummary | undefined): boolean {
+    if (settingsStore.general.remoteImages === 'always') return true;
+    if (!m) return false;
+    return this.imagesShown.has(m.id) || this.isMine(m)
+      || settingsStore.general.imageSenders.includes(m.from_address.toLowerCase());
+  }
+
+  /** Always load remote images from this message's sender. */
+  trustSender(m: MessageSummary) {
+    const address = m.from_address.toLowerCase();
+    const list = settingsStore.general.imageSenders;
+    if (address && !list.includes(address)) settingsStore.setGeneral({ imageSenders: [...list, address] });
+  }
+
+  /** List rows: one per conversation (its newest message stands for it). */
+  rows = $derived.by((): ConversationRow[] =>
+    settingsStore.general.conversationView && !this.context?.search
+      ? groupConversations(this.messages)
+      : this.messages.map(m => ({ head: m, members: [m] })));
+
+  private rowByHead = $derived(new Map(this.rows.map(r => [r.head.id, r])));
+
+  /** The open message: from the list, or from a conversation (e.g. Sent). */
+  selectedMessage = $derived(this.selectedId === null ? undefined : this.find(this.selectedId));
+
+  /** A loaded message by id (list first, then conversations). */
+  find(id: number): MessageSummary | undefined {
+    return this.messages.find(m => m.id === id)
+      ?? Object.values(this.threads).flat().find(m => m.id === id);
+  }
+
+  /** Sent by the account: in its Sent folder, or from its address. */
+  isMine(m: MessageSummary): boolean {
+    if (folderStore.findSpecial(m.account_id, 'Sent')?.id === m.folder_id) return true;
+    const email = accountStore.accounts.find(a => a.id === m.account_id)?.email;
+    return !!email && m.from_address.toLowerCase() === email.toLowerCase();
+  }
+
+  /**
+   * Your reply (or forward) to `m`: the next message in its conversation,
+   * when you sent it.  Needs the conversation loaded (`loadThread`).
+   */
+  replyOf(m: MessageSummary): MessageSummary | undefined {
+    const thread = this.threadOf(m);
+    if (!thread || this.isMine(m)) return undefined;
+    const sent = Date.parse(m.date);
+    let next: MessageSummary | undefined;
+    for (const other of thread) {
+      const at = Date.parse(other.date);
+      const same = other.id === m.id || (!!m.internet_message_id && other.internet_message_id === m.internet_message_id);
+      if (same || at <= sent) continue;
+      if (!next || at < Date.parse(next.date)) next = other;
+    }
+    return next && this.isMine(next) ? next : undefined;
+  }
+
+  /** The row a list message heads, if it heads one. */
+  rowOf(id: number): ConversationRow | undefined {
+    return this.rowByHead.get(id);
+  }
+
+  /** Ids with every conversation row among them widened to its messages in this folder. */
+  withConversations(ids: number[]): number[] {
+    return [...new Set(ids.flatMap(id => this.rowOf(id)?.members.map(m => m.id) ?? [id]))];
+  }
+
+  /** The selection (or the open message), conversations included. */
+  selectedIds(): number[] {
+    const ids = this.selection.size > 0 ? [...this.selection] : this.selectedId !== null ? [this.selectedId] : [];
+    return this.withConversations(ids);
+  }
+
+  /** A message's conversation, once loaded. */
+  threadOf(m: MessageSummary): MessageSummary[] | undefined {
+    return m.conversation_id ? this.threads[threadKey(m)] : undefined;
+  }
+
+  isExpanded(m: MessageSummary): boolean {
+    return !!m.conversation_id && this.expanded.has(threadKey(m));
+  }
+
+  /** Show or hide a list row's conversation. */
+  toggleExpanded(m: MessageSummary) {
+    if (!m.conversation_id) return;
+    const key = threadKey(m);
+    if (this.expanded.has(key)) {
+      this.expanded.delete(key);
+    } else {
+      this.expanded.add(key);
+      this.loadThread(m.account_id, m.conversation_id);
+    }
+  }
+
+  /** Whether the list shows this folder of this account (All Inboxes: one of its Inboxes). */
+  inView(accountId: string, folderId: string): boolean {
+    const ctx = this.context;
+    if (!ctx) return false;
+    if (ctx.sources) return ctx.sources.some(s => s.account_id === accountId && s.folder_id === folderId);
+    return ctx.accountId === accountId && ctx.folderId === folderId;
+  }
+
+  /** Whether the list draws from this account. */
+  private covers(accountId: string): boolean {
+    const ctx = this.context;
+    if (!ctx) return false;
+    return ctx.sources ? ctx.sources.some(s => s.account_id === accountId) : ctx.accountId === accountId;
+  }
+
+  /** Read a conversation from the cache (all folders). */
+  async loadThread(accountId: string, conversationId: string) {
+    if (!this.covers(accountId)) return;
+    const key = threadKey({ account_id: accountId, conversation_id: conversationId });
+    try {
+      const list = await api.listConversation(accountId, conversationId);
+      if (!this.covers(accountId)) return;
+      // One copy per message (Gmail keeps copies under several labels),
+      // preferring the one in the list's folder.
+      const byKey = new Map<string, MessageSummary>();
+      for (const m of list) {
+        const id = m.internet_message_id ?? `#${m.id}`;
+        const seen = byKey.get(id);
+        if (!seen || (!this.inView(seen.account_id, seen.folder_id) && this.inView(m.account_id, m.folder_id))) {
+          byKey.set(id, m);
+        }
+      }
+      messageFlagsStore.syncFromServer(list);
+      this.threads[key] = [...byKey.values()];
+    } catch (e) {
+      console.error('Failed to load conversation:', e);
+    }
+  }
+
+  /** Re-read the conversations already loaded (after sync changed the cache). */
+  private refreshThreads() {
+    for (const list of Object.values(this.threads)) {
+      const m = list[0];
+      if (m?.conversation_id) this.loadThread(m.account_id, m.conversation_id);
+    }
+  }
 
   isSelected(id: number): boolean {
     return this.selection.has(id);
@@ -147,9 +310,9 @@ class MessageStore {
   /** Mark every selected message read or unread (undoable). */
   async setReadMany(ids: number[], read: boolean, undoable = true) {
     const changed = ids.filter(id => {
-      const msg = this.messages.find(m => m.id === id);
-      if (!msg || msg.is_read === read) return false;
-      msg.is_read = read;
+      const copies = this.copies(id);
+      if (copies.length === 0 || copies.every(m => m.is_read === read)) return false;
+      for (const m of copies) m.is_read = read;
       return true;
     });
     if (changed.length === 0) return;
@@ -182,17 +345,43 @@ class MessageStore {
   }
 
   private isActive(accountId: string, folderId: string): boolean {
-    return this.context?.accountId === accountId && this.context.folderId === folderId;
+    return this.inView(accountId, folderId);
+  }
+
+  /** All Inboxes is shown. */
+  get unified(): boolean {
+    return !!this.context?.sources;
   }
 
   get searching(): boolean {
     return !!this.context?.search;
   }
 
-  /** Whether a change to this folder affects the visible list. */
+  /**
+   * Whether a change to this folder affects the visible list.  New mail in
+   * Sent changes the list's conversations (a reply joins its thread).
+   */
   shows(accountId: string, folderId: string): boolean {
-    if (this.context?.accountId !== accountId) return false;
-    return this.searching || this.context.folderId === folderId;
+    if (!this.covers(accountId)) return false;
+    if (this.searching || this.inView(accountId, folderId)) return true;
+    return settingsStore.general.conversationView && folderStore.findSpecial(accountId, 'Sent')?.id === folderId;
+  }
+
+  /** Accounts the list draws from. */
+  private accountIds(ctx: ListContext): string[] {
+    return ctx.sources ? ctx.sources.map(s => s.account_id) : [ctx.accountId];
+  }
+
+  /** Read rows for a list context from the cache. */
+  private fetch(ctx: ListContext, offset: number, limit: number): Promise<MessageSummary[]> {
+    if (ctx.search) {
+      return ctx.sources
+        ? api.searchUnifiedMessages(this.accountIds(ctx), ctx.search, ctx.query, limit)
+        : api.searchMessages(ctx.accountId, ctx.search, ctx.query, limit);
+    }
+    return ctx.sources
+      ? api.listUnifiedMessages(ctx.sources, ctx.query, offset, limit)
+      : api.listMessages(ctx.accountId, ctx.folderId, ctx.query, offset, limit);
   }
 
   /**
@@ -212,8 +401,11 @@ class MessageStore {
     const searchCtx = this.context;
     this.serverSearching = true;
     try {
-      const added = await api.searchServer(ctx.accountId, search);
-      if (added && this.context === searchCtx) await this.refresh(ctx.accountId, ctx.folderId);
+      const added = await Promise.all(this.accountIds(ctx).map(id => api.searchServer(id, search).catch(e => {
+        console.error('Server search failed:', e);
+        return 0;
+      })));
+      if (added.some(n => n) && this.context === searchCtx) await this.reload();
     } catch (e) {
       console.error('Server search failed:', e);
     } finally {
@@ -227,10 +419,27 @@ class MessageStore {
 
   /** Show a folder from the cache and ask sync to refresh it now. */
   async load(accountId: string, folderId: string) {
+    if (this.unified || this.context?.accountId !== accountId) {
+      this.threads = {};
+      this.expanded.clear();
+    }
     this.context = { accountId, folderId, query: this.currentQuery() };
     await this.readFirstPage();
     // New mail, deletions and flag changes arrive via `refresh`.
     api.syncNow(accountId, folderId).catch(e => console.error('sync request failed:', e));
+  }
+
+  /** Show All Inboxes: several accounts' Inboxes as one list. */
+  async loadUnified(sources: FolderRef[]) {
+    if (!this.unified) {
+      this.threads = {};
+      this.expanded.clear();
+    }
+    this.context = { accountId: '', folderId: UNIFIED_FOLDER, sources, query: this.currentQuery() };
+    await this.readFirstPage();
+    for (const s of sources) {
+      api.syncNow(s.account_id, s.folder_id).catch(e => console.error('sync request failed:', e));
+    }
   }
 
   setSort(sort: MessageSort) {
@@ -256,9 +465,7 @@ class MessageStore {
     if (!ctx) return;
     if (this.messages.length === 0) this.loading = true;
     try {
-      const list = ctx.search
-        ? await api.searchMessages(ctx.accountId, ctx.search, ctx.query, SEARCH_LIMIT)
-        : await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, 0, PAGE);
+      const list = await this.fetch(ctx, 0, ctx.search ? SEARCH_LIMIT : PAGE);
       if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(list);
       this.messages = this.visible(list);
@@ -276,7 +483,7 @@ class MessageStore {
     if (!ctx || this.loadingMore || this.loading || !this.hasMore) return;
     this.loadingMore = true;
     try {
-      const more = await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, this.loadedRows, PAGE);
+      const more = await this.fetch(ctx, this.loadedRows, PAGE);
       if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(more);
       const known = new Set(this.messages.map(m => m.id));
@@ -297,13 +504,18 @@ class MessageStore {
    * vanished on the server, so it isn't yanked away mid-read.
    */
   async refresh(accountId: string, folderId: string) {
+    if (!this.shows(accountId, folderId)) return;
+    await this.reload();
+  }
+
+  /** Re-read the visible list (and loaded conversations) at its loaded depth. */
+  private async reload() {
     const ctx = this.context;
-    if (!ctx || !this.shows(accountId, folderId)) return;
+    if (!ctx) return;
+    this.refreshThreads();
     const limit = ctx.search ? SEARCH_LIMIT : Math.max(PAGE, this.loadedRows);
     try {
-      const rows = ctx.search
-        ? await api.searchMessages(accountId, ctx.search, ctx.query, limit)
-        : await api.listMessages(accountId, folderId, ctx.query, 0, limit);
+      const rows = await this.fetch(ctx, 0, limit);
       if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(rows);
       let list = this.visible(rows);
@@ -349,6 +561,12 @@ class MessageStore {
       }, delay * 1000);
     }
 
+    // Its conversation, for "You replied on ..." in the viewer.
+    const opened = this.find(id);
+    if (opened?.conversation_id && opened.thread_count > 1 && !this.threadOf(opened)) {
+      this.loadThread(opened.account_id, opened.conversation_id);
+    }
+
     try {
       const body = await api.getMessageBody(id);
       if (this.selectedId !== id) return;
@@ -377,16 +595,20 @@ class MessageStore {
 
   /** Mark read locally and on the server (no-op if already read). */
   private markRead(id: number) {
-    const msg = this.messages.find(m => m.id === id);
-    if (!msg || msg.is_read) return;
-    msg.is_read = true;
+    const copies = this.copies(id);
+    if (copies.length === 0 || copies.every(m => m.is_read)) return;
+    for (const m of copies) m.is_read = true;
     api.setMessageRead(id, true).catch(e => console.error('Failed to mark message as read:', e));
   }
 
   setRead(id: number, read: boolean) {
-    const msg = this.messages.find(m => m.id === id);
-    if (msg) msg.is_read = read;
+    for (const m of this.copies(id)) m.is_read = read;
     api.setMessageRead(id, read).catch(e => console.error('Failed to update read state:', e));
+  }
+
+  /** Every loaded row object for a message (the list and conversations hold their own). */
+  private copies(id: number): MessageSummary[] {
+    return [this.messages, ...Object.values(this.threads)].flatMap(list => list.filter(m => m.id === id));
   }
 
   /** Delete (move to Trash) one message. */
@@ -394,10 +616,14 @@ class MessageStore {
     return this.removeMany([id]);
   }
 
-  /** Delete the selected messages (or just the open one). */
+  /** Delete the selected rows (whole conversations), or the open message. */
   removeSelected() {
-    const ids = this.selection.size > 0 ? [...this.selection] : this.selectedId !== null ? [this.selectedId] : [];
-    return this.removeMany(ids);
+    return this.removeMany(this.selectedIds());
+  }
+
+  /** Delete a list row: the conversation's messages in this folder. */
+  removeRow(id: number) {
+    return this.removeMany(this.withConversations([id]));
   }
 
   /**
@@ -408,6 +634,9 @@ class MessageStore {
   async removeMany(ids: number[]) {
     const before = this.messages;
     const position = new Map(before.map((m, i) => [m.id, i]));
+    // Messages opened from a conversation (e.g. a reply in Sent).
+    const elsewhere = ids.filter(id => !position.has(id) && this.find(id));
+    if (elsewhere.length) this.removeFromThreads(elsewhere);
     const doomed = ids.filter(id => position.has(id));
     if (doomed.length === 0) return;
     const gone = new Set(doomed);
@@ -433,7 +662,7 @@ class MessageStore {
     // Deleting from Trash is permanent, so there's nothing to undo.
     const results = settleAll(doomed, 4, id => api.deleteMessage(id));
     const ctx = this.context;
-    const inTrash = ctx !== null && folderStore.findSpecial(ctx.accountId, 'Trash')?.id === ctx.folderId;
+    const inTrash = ctx !== null && !ctx.sources && folderStore.findSpecial(ctx.accountId, 'Trash')?.id === ctx.folderId;
     if (!inTrash) {
       const removed = doomed.map(id => ({ msg: before[position.get(id)!], index: position.get(id)! }));
       undoStore.push({
@@ -464,6 +693,40 @@ class MessageStore {
     this.actionError = failures.length === 1
       ? `Couldn't delete "${before[position.get(failures[0].id)!].subject || '(no subject)'}": ${reason}`
       : `Couldn't delete ${failures.length} messages: ${reason}`;
+  }
+
+  /** Delete messages that are only shown in a conversation, not the list. */
+  private async removeFromThreads(ids: number[]) {
+    const gone = new Set(ids);
+    const doomed = ids.map(id => this.find(id)!);
+    for (const [key, list] of Object.entries(this.threads)) {
+      this.threads[key] = list.filter(m => !gone.has(m.id));
+    }
+    if (this.selectedId !== null && gone.has(this.selectedId)) {
+      // Back to the conversation's row in the list, if it's there.
+      const open = doomed.find(m => m.id === this.selectedId);
+      const head = open?.conversation_id
+        ? this.rows.find(r => r.head.conversation_id && threadKey(r.head) === threadKey(open))?.head
+        : undefined;
+      if (head) this.select(head.id);
+      else this.clearSelection();
+    }
+
+    const results = settleAll(ids, 4, id => api.deleteMessage(id));
+    undoStore.push({
+      label: ids.length === 1 ? 'Message deleted' : `${ids.length} messages deleted`,
+      run: async () => {
+        const settled = await results;
+        const tokens = settled.flatMap(r => (r.status === 'fulfilled' && r.value ? [r.value as DeletedMessage] : []));
+        const restored = await settleAll(tokens, 4, token => api.undoDelete(token));
+        this.refreshThreads();
+        const failed = restored.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (failed) throw new Error(errorMessage(failed.reason));
+      },
+    });
+    const failed = (await results).find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    this.refreshThreads();
+    if (failed) this.actionError = `Couldn't delete: ${errorMessage(failed.reason)}`;
   }
 
   /** Move deleted messages back from Trash (Ctrl+Z after a delete). */
@@ -500,6 +763,8 @@ class MessageStore {
 
   clear() {
     this.clearSelection();
+    this.threads = {};
+    this.expanded.clear();
     this.searchText      = '';
     this.serverSearching = false;
     this.messages    = [];

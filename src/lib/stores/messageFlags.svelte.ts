@@ -79,7 +79,11 @@ class MessageFlagsStore {
   private pendingTagWrites = new Map<number, number>();
 
   /** Load saved tags.  Call once after `loadPersistedState()`. */
+  /** Tag lists are loaded into this instance (see `settingsStore`): only then are they saved. */
+  private hydrated = false;
+
   hydrate() {
+    this.hydrated = true;
     const flags: Record<number, MessageFlags> = {};
     for (const row of initialMessageTags()) {
       flags[row.message_id] = { ...emptyFlags(), tags: [...row.tags] };
@@ -91,6 +95,7 @@ class MessageFlagsStore {
   // ── private helpers ───────────────────────────────────────────────────────
 
   private saveTagStores() {
+    if (!this.hydrated) return;
     writePref(PREF_TAG_DEFS, this._tagStores);
   }
 
@@ -167,6 +172,23 @@ class MessageFlagsStore {
       api.setMessageFlagged(id, true).catch(logError('flag'));
     } else if (next === 'done') {
       // Completing also clears the flag on the server.
+      api.setMessageCompleted(id, true).catch(logError('complete'));
+    } else if (flags.flagState === 'done') {
+      api.setMessageCompleted(id, false).catch(logError('un-complete'));
+    } else {
+      api.setMessageFlagged(id, false).catch(logError('unflag'));
+    }
+  }
+
+  /** Set the follow-up state directly (context menu). */
+  setFlagState(id: number, next: FlagState) {
+    const flags = this.getFlags(id);
+    if (flags.flagState === next) return;
+    this.set(id, { ...flags, flagState: next });
+    if (next === 'flagged') {
+      if (flags.flagState === 'done') api.setMessageCompleted(id, false).catch(logError('un-complete'));
+      api.setMessageFlagged(id, true).catch(logError('flag'));
+    } else if (next === 'done') {
       api.setMessageCompleted(id, true).catch(logError('complete'));
     } else if (flags.flagState === 'done') {
       api.setMessageCompleted(id, false).catch(logError('un-complete'));

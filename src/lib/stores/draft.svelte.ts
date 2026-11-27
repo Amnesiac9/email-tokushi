@@ -1,16 +1,33 @@
-import { api, errorMessage, isErrorKind, type Draft as DraftRow } from '$lib/api';
+import {
+  api, errorMessage, isErrorKind,
+  type Draft as DraftRow, type DraftAttachment, type MessageSummary,
+} from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
+import { accountStore } from '$lib/stores/accounts.svelte';
+import { normalizeEmailColors } from '$lib/emailColors';
+import { replyAllRecipients } from '$lib/addresses';
+import { asEditorHtml } from '$lib/components/compose/editorExtensions';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
+
+/** What a draft is: a new email, a reply, or a forward. */
+export type DraftKind = 'new' | 'reply' | 'forward';
 
 export interface Draft {
   id:                    string;
   accountId:             string;
-  /** Local id of the message this replies to (null = new email). */
+  kind:                  DraftKind;
+  /** Local id of the message this replies to or forwards (null = new email). */
   replyToId:             number | null;
   /** Folder of the message this replies to. */
   folderId:              string | null;
   toAddress:             string;
+  ccAddress:             string;
+  bccAddress:            string;
+  /** Files sent with it (their data stays in the backend). */
+  attachments:           DraftAttachment[];
+  /** Files being read / uploaded to the backend. */
+  attaching?:            number;
   subject:               string;
   bodyHtml:              string;
   bodyText:              string;
@@ -60,7 +77,24 @@ function prepareHtmlForSending(html: string): string {
   while (doc.body.firstChild) wrapper.appendChild(doc.body.firstChild);
   doc.body.appendChild(wrapper);
 
-  return doc.body.innerHTML;
+  // Colours that read for light- and dark-mode recipients alike.
+  return normalizeEmailColors(doc.body.innerHTML);
+}
+
+/** Plain text (e.g. a mailto: body) as editor paragraphs. */
+function textToHtml(text: string): string {
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return text.split(/\r?\n/).map(line => `<p>${esc(line)}</p>`).join('');
+}
+
+/** A file's contents as base64 (no `data:` prefix). */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
 }
 
 // ── Store ─────────────────────────────────────────────────────────────────────
@@ -82,6 +116,8 @@ class DraftStore {
   sending         = $state(false);
   sendError       = $state<string | null>(null);
   sendErrorDetail = $state<string | null>(null);
+  /** A problem that isn't a failed send (e.g. a file that couldn't be attached). */
+  notice          = $state<string | null>(null);
 
   // ── Derived ────────────────────────────────────────────────────────────────
   activeDraft = $derived(
@@ -114,9 +150,13 @@ class DraftStore {
       const loaded: Draft[] = rows.map(r => ({
         id:                    r.id,
         accountId:             r.account_id,
+        kind:                  r.reply_to_id === null ? 'new' : r.in_reply_to ? 'reply' : 'forward',
         replyToId:             r.reply_to_id ?? null,
         folderId:              r.folder_id ?? null,
         toAddress:             r.to_address,
+        ccAddress:             r.cc_address,
+        bccAddress:            r.bcc_address,
+        attachments:           r.attachments,
         subject:               r.subject,
         bodyHtml:              r.body_html ?? '',
         bodyText:              r.body_text,
@@ -134,44 +174,59 @@ class DraftStore {
 
   // ── Open / restore ────────────────────────────────────────────────────────
 
-  /** Body a new email starts with for an account (its signature, if any). */
-  private newEmailBody(accountId: string): string {
-    const acctSettings = settingsStore.getAccountSettings(accountId);
-    const sig = acctSettings.signature && (acctSettings.signatureMode === 'new' || acctSettings.signatureMode === 'all')
-      ? acctSettings.signature
-      : '';
-    return sig ? `<p><br></p>${sig}` : '';
+  /** The account's signature for this kind of draft ('' if it has none or it isn't used here). */
+  signatureFor(accountId: string, kind: DraftKind): string {
+    const s = settingsStore.getAccountSettings(accountId);
+    if (!s.signature) return '';
+    return s.signatureMode === 'all' || (s.signatureMode === 'new' && kind === 'new') ? s.signature : '';
+  }
+
+  /** Body a draft starts with: a line to write on, then the signature. */
+  private startBody(accountId: string, kind: DraftKind): string {
+    const sig = this.signatureFor(accountId, kind);
+    return sig ? `<p></p>${sig}` : '';
   }
 
   /**
-   * Send a new email from another account.  An untouched body switches to
-   * the new account's signature; anything typed is kept.
+   * Send a draft from another account, keeping what's been written.  The
+   * old account's signature (where it was left untouched) becomes the new
+   * one's.  The old account's server copy is deleted on the next save.
    */
   changeAccount(id: string, accountId: string) {
     const draft = this.drafts.find(d => d.id === id);
-    if (!draft || draft.accountId === accountId || draft.replyToId !== null) return;
-    const untouched = draft.bodyHtml === this.newEmailBody(draft.accountId);
+    if (!draft || draft.accountId === accountId) return;
+    const oldSig = asEditorHtml(this.signatureFor(draft.accountId, draft.kind));
+    const newSig = asEditorHtml(this.signatureFor(accountId, draft.kind));
+    const body = draft.bodyHtml;
+    let next = body;
+    if (oldSig && body.endsWith(oldSig)) next = body.slice(0, body.length - oldSig.length) + newSig;
+    else if (oldSig && body.includes(oldSig)) next = body.replace(oldSig, newSig);
+    else if (!oldSig && newSig) next = `${body}${newSig}`;
     draft.accountId = accountId;
-    if (untouched) {
-      draft.bodyHtml = this.newEmailBody(accountId);
+    if (next !== body) {
+      draft.bodyHtml = next;
       draft.editorRevision = (draft.editorRevision ?? 0) + 1;
     }
     draft.isDirty = true;
     this.scheduleAutoSave(id);
   }
 
-  /** Open a blank new-email compose pane. */
-  openNew(accountId: string) {
+  /** Open a new email (optionally filled in, e.g. from a mailto: link). */
+  openNew(accountId: string, prefill?: { to?: string; cc?: string; bcc?: string; subject?: string; body?: string }) {
     const id = crypto.randomUUID();
     const useHtml = settingsStore.general.defaultFormat === 'html';
     const draft: Draft = {
       id,
       accountId,
+      kind:                  'new',
       replyToId:             null,
       folderId:              null,
-      toAddress:             '',
-      subject:               '',
-      bodyHtml:              this.newEmailBody(accountId),
+      toAddress:             prefill?.to ?? '',
+      ccAddress:             prefill?.cc ?? '',
+      bccAddress:            prefill?.bcc ?? '',
+      attachments:           [],
+      subject:               prefill?.subject ?? '',
+      bodyHtml:              (prefill?.body ? textToHtml(prefill.body) : '') + this.startBody(accountId, 'new'),
       bodyText:              '',
       inReplyTo:             null,
       isHtmlCapable:         useHtml,
@@ -184,64 +239,137 @@ class DraftStore {
     this.composeFullscreen = false;
   }
 
+  /** The address of the account a reply goes out from (left out of reply-all, as Outlook does). */
+  private accountAddress(accountId: string): string {
+    return accountStore.accounts.find(a => a.id === accountId)?.email ?? '';
+  }
+
   /**
-   * Open a reply compose pane.
-   * If a draft already exists for this message, restores it instead of creating
-   * a new one.
+   * Open a reply (to the sender, or with `all` to everyone).  An existing
+   * reply draft for the message is reopened instead.
    */
-  openReply(
-    accountId:     string,
-    msg:           { id: number; folder_id: string; from_address: string; subject: string },
-    isHtmlCapable: boolean,
-    inReplyTo:     string | null = null,
-  ) {
-    // Restore existing draft for this message
-    const existing = this.drafts.find(
-      d => d.accountId === accountId && d.replyToId === msg.id
-    );
+  openReply(accountId: string, msg: MessageSummary, isHtmlCapable: boolean, all = false) {
+    const existing = this.drafts.find(d => d.replyToId === msg.id && d.kind === 'reply');
     if (existing) {
       this.activeDraftId    = existing.id;
-      this.composeFullscreen = false;
+      this.composeFullscreen = settingsStore.general.replyFullPane;
       return;
     }
 
-    // Create a fresh draft
-    const id = crypto.randomUUID();
-    const cleanSubject = msg.subject.replace(/^(Re:\s*)+/i, '').trim();
-
-    const acctSettings  = settingsStore.getAccountSettings(accountId);
-    const replyFormat   = settingsStore.general.replyFormat;
-    const effectiveHtml = replyFormat === 'html' ? true : isHtmlCapable;
-    const sig = acctSettings.signature && acctSettings.signatureMode === 'all'
-      ? acctSettings.signature
-      : '';
-
-    const draft: Draft = {
-      id,
+    const sender = { name: msg.from_name, address: msg.from_address };
+    const self = this.accountAddress(accountId);
+    const mine = !!self && self.toLowerCase() === msg.from_address.toLowerCase();
+    let to = msg.from_address;
+    let cc = '';
+    if (all) {
+      ({ to, cc } = replyAllRecipients(sender, msg.to_addresses, msg.cc_addresses, [self]));
+      // Nobody left (a message to yourself): reply to the sender.
+      if (!to && !cc) to = msg.from_address;
+    } else if (mine && msg.to_addresses) {
+      // Replying to a message this account sent: to whoever it went to.
+      to = msg.to_addresses;
+    }
+    const base = msg.subject.replace(/^((re|fw|fwd)\s*:\s*)+/i, '').trim();
+    this.open({
       accountId,
-      replyToId:             msg.id,
-      folderId:              msg.folder_id,
-      toAddress:             msg.from_address,
-      subject:               `Re: ${cleanSubject}`,
-      bodyHtml:              sig ? `<p><br></p>${sig}` : '',
+      kind:          'reply',
+      replyToId:     msg.id,
+      folderId:      msg.folder_id,
+      toAddress:     to,
+      ccAddress:     cc,
+      subject:       `Re: ${base}`,
+      inReplyTo:     msg.internet_message_id,
+      isHtmlCapable: settingsStore.general.replyFormat === 'html' ? true : isHtmlCapable,
+    });
+  }
+
+  /** Forward a message: its text is quoted under yours and its files come along. */
+  openForward(accountId: string, msg: MessageSummary, isHtmlCapable: boolean) {
+    const existing = this.drafts.find(d => d.replyToId === msg.id && d.kind === 'forward');
+    if (existing) {
+      this.activeDraftId    = existing.id;
+      this.composeFullscreen = settingsStore.general.replyFullPane;
+      return;
+    }
+    const base = msg.subject.replace(/^((re|fw|fwd)\s*:\s*)+/i, '').trim();
+    const draft = this.open({
+      accountId,
+      kind:          'forward',
+      replyToId:     msg.id,
+      folderId:      msg.folder_id,
+      toAddress:     '',
+      ccAddress:     '',
+      subject:       `Fw: ${base}`,
+      inReplyTo:     null,
+      isHtmlCapable: settingsStore.general.replyFormat === 'html' ? true : isHtmlCapable,
+    });
+    if (!msg.has_attachments) return;
+    draft.attaching = (draft.attaching ?? 0) + 1;
+    api.forwardAttachments(msg.id, draft.id)
+      .then(files => { draft.attachments.push(...files); })
+      .catch(e => { this.notice = `Couldn't attach the original's files: ${errorMessage(e)}`; })
+      .finally(() => { draft.attaching = (draft.attaching ?? 1) - 1; });
+  }
+
+  private open(fields: Pick<Draft,
+    'accountId' | 'kind' | 'replyToId' | 'folderId' | 'toAddress' | 'ccAddress' | 'subject' | 'inReplyTo' | 'isHtmlCapable'
+  >): Draft {
+    const draft: Draft = {
+      ...fields,
+      id:                    crypto.randomUUID(),
+      bccAddress:            '',
+      attachments:           [],
+      bodyHtml:              this.startBody(fields.accountId, fields.kind),
       bodyText:              '',
-      inReplyTo,
-      isHtmlCapable:         effectiveHtml,
       plainTextWarningShown: false,
       savedAt:               null,
       isDirty:               false,
     };
-
     this.drafts.push(draft);
-    this.activeDraftId    = id;
-    this.composeFullscreen = false;
+    this.activeDraftId    = draft.id;
+    this.composeFullscreen = settingsStore.general.replyFullPane;
+    // `push` stores a reactive copy: hand back that one.
+    return this.drafts[this.drafts.length - 1];
+  }
+
+  // ── Attachments ───────────────────────────────────────────────────────────
+
+  /** Attach files (read here, stored by the backend with the draft). */
+  async attachFiles(id: string, files: File[]) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    draft.attaching = (draft.attaching ?? 0) + files.length;
+    for (const file of files) {
+      try {
+        const data = await readBase64(file);
+        const added = await api.addDraftAttachment(draft.id, file.name, file.type, data);
+        draft.attachments.push(added);
+        draft.isDirty = true;
+        this.scheduleAutoSave(id);
+      } catch (e) {
+        this.notice = `Couldn't attach ${file.name}: ${errorMessage(e)}`;
+      } finally {
+        draft.attaching = (draft.attaching ?? 1) - 1;
+      }
+    }
+  }
+
+  async removeAttachment(id: string, attachmentId: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    draft.attachments = draft.attachments.filter(a => a.id !== attachmentId);
+    draft.isDirty = true;
+    this.scheduleAutoSave(id);
+    await api.removeDraftAttachment(attachmentId).catch(e => console.error('[draftStore] remove attachment failed:', e));
   }
 
   /** Make a backgrounded draft active (opens the compose pane). */
   restoreDraft(id: string) {
-    if (this.drafts.some(d => d.id === id)) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (draft) {
       this.activeDraftId    = id;
-      this.composeFullscreen = false;
+      // Replies open the way the last one was left (full pane or split).
+      this.composeFullscreen = draft.replyToId !== null && settingsStore.general.replyFullPane;
     }
   }
 
@@ -267,7 +395,7 @@ class DraftStore {
   updateDraft(
     id: string,
     fields: Partial<Pick<Draft,
-      'toAddress' | 'subject' | 'bodyHtml' | 'bodyText' | 'plainTextWarningShown'
+      'toAddress' | 'ccAddress' | 'bccAddress' | 'subject' | 'bodyHtml' | 'bodyText' | 'plainTextWarningShown'
     >>,
   ) {
     const draft = this.drafts.find(d => d.id === id);
@@ -302,6 +430,8 @@ class DraftStore {
       reply_to_id:     draft.replyToId,
       folder_id:       draft.folderId,
       to_address:      draft.toAddress,
+      cc_address:      draft.ccAddress,
+      bcc_address:     draft.bccAddress,
       subject:         draft.subject,
       body_html:       draft.bodyHtml || null,
       body_text:       draft.bodyText,
@@ -411,6 +541,7 @@ class DraftStore {
 
   toggleFullscreen() {
     this.composeFullscreen = !this.composeFullscreen;
+    if (this.activeDraft?.replyToId != null) settingsStore.setGeneral({ replyFullPane: this.composeFullscreen });
   }
 
   // ── Send ──────────────────────────────────────────────────────────────────
@@ -428,10 +559,13 @@ class DraftStore {
       await api.sendMessage({
         account_id:  draft.accountId,
         to_address:  draft.toAddress,
+        cc_address:  draft.ccAddress,
+        bcc_address: draft.bccAddress,
         subject:     draft.subject,
         body_html:   draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
         body_text:   draft.bodyText || '(no content)',
         in_reply_to: draft.inReplyTo,
+        reply_to_id: draft.replyToId,
         draft_id:    draft.id,
       });
 

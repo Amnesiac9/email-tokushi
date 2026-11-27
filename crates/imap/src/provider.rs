@@ -15,7 +15,7 @@ use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
 use crate::keywords::{tag_keywords, tag_to_keyword};
-use crate::parse::{detect_special_use, parse_body_with_images};
+use crate::parse::{detect_special_use, parse_attachments, parse_body_with_images};
 use crate::pool::{self, ConnSlot};
 use crate::{smtp, sync};
 
@@ -87,6 +87,17 @@ impl MailProvider for ImapProvider {
         Ok(FetchedBody { body, inline_images })
     }
 
+    async fn fetch_attachments(&self, msg: &MessageRef) -> Result<Vec<tokushi_core::provider::FileAttachment>> {
+        let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
+        let raw = self
+            .run(FETCH_TIMEOUT, |s| {
+                let folder = folder.clone();
+                Box::pin(async move { download_raw(s, &folder, uid).await })
+            })
+            .await?;
+        parse_attachments(&raw)
+    }
+
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()> {
         let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
         let ops: Vec<(&'static str, bool)> = match change {
@@ -103,6 +114,30 @@ impl MailProvider for ImapProvider {
                 s.select(&folder).await.context("SELECT")?;
                 for (flag, add) in ops {
                     store_flag(s, uid, flag, add).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
+        let folder = folder_id.to_string();
+        self.run(WRITE_TIMEOUT, |s| {
+            let folder = folder.clone();
+            Box::pin(async move {
+                let mailbox = s.select(&folder).await.context("SELECT")?;
+                if mailbox.exists == 0 {
+                    return Ok(());
+                }
+                let responses = s
+                    .uid_store("1:*", "+FLAGS.SILENT (\\Seen)")
+                    .await
+                    .context("UID STORE")?
+                    .collect::<Vec<_>>()
+                    .await;
+                for r in responses {
+                    r.context("UID STORE")?;
                 }
                 Ok(())
             })
