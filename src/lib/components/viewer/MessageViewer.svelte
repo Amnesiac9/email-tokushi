@@ -34,7 +34,7 @@
   const darkMode = $derived(settingsStore.emailDark);
 
   const themeOptions: { value: EmailTheme; label: string }[] = [
-    { value: 'system', label: 'Follow system' },
+    { value: 'app',    label: 'Match app theme' },
     { value: 'light',  label: 'Light (as sent)' },
     { value: 'dark',   label: 'Dark' },
   ];
@@ -207,10 +207,10 @@
               title={opt.label}
               onclick={() => settingsStore.setGeneral({ emailTheme: opt.value })}
             >
-              {#if opt.value === 'system'}
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2" y="3" width="20" height="14" rx="2"/>
-                  <path d="M8 21h8M12 17v4"/>
+              {#if opt.value === 'app'}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="9"/>
+                  <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>
                 </svg>
               {:else if opt.value === 'light'}
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -425,7 +425,7 @@
   }
   .toolbar-btn-draft:hover {
     background: var(--accent);
-    color: var(--bg-base);
+    color: var(--on-accent);
     border-color: var(--accent);
   }
 
@@ -505,7 +505,7 @@
   }
   .draft-inline-edit:hover {
     background: var(--accent);
-    color: var(--bg-base);
+    color: var(--on-accent);
     border-color: var(--accent);
   }
 

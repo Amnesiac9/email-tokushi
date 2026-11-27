@@ -5,7 +5,7 @@ use chrono::NaiveDate;
 
 use super::{now_rfc3339, Store};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{Flags, MessageBody, MessageSummary, MessageTags};
+use crate::types::{Flags, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
 
 const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, subject, from_name, from_address, date_received,
      is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id";
@@ -55,13 +55,29 @@ impl Store {
         &self,
         account_id: &str,
         folder_id: &str,
+        query: MessageQuery,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
+        let mut filter = String::new();
+        if query.unread_only {
+            filter.push_str(" AND is_read = 0");
+        }
+        if query.flagged_only {
+            filter.push_str(" AND is_flagged = 1");
+        }
+        let order = match query.sort {
+            MessageSort::Newest => "date_received DESC, id DESC",
+            MessageSort::Oldest => "date_received ASC, id ASC",
+            MessageSort::Sender => {
+                "lower(COALESCE(NULLIF(trim(from_name), ''), from_address, '')) ASC, date_received DESC, id DESC"
+            }
+            MessageSort::Subject => "lower(COALESCE(subject, '')) ASC, date_received DESC, id DESC",
+        };
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
-             WHERE account_id = ? AND folder_id = ?
-             ORDER BY date_received DESC, id DESC
+             WHERE account_id = ? AND folder_id = ?{filter}
+             ORDER BY {order}
              LIMIT ? OFFSET ?"
         );
         let rows: Vec<SummaryRow> = sqlx::query_as(&sql)

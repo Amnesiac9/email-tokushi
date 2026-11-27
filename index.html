@@ -4,8 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tokushi</title>
+    <!-- First paint before settings load; app.css takes over once mounted. -->
+    <style>
+      body { background: #1a1c1e; margin: 0; overflow: hidden; }
+      @media (prefers-color-scheme: light) { body { background: #ffffff; } }
+    </style>
   </head>
-  <body style="background:#1a1c1e;margin:0;overflow:hidden">
+  <body>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

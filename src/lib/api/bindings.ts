@@ -22,8 +22,11 @@ export const commands = {
 	syncNow: (accountId: string, folderId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("sync_now", { accountId, folderId }, options),
 	getSyncStatus: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncStatus>("get_sync_status", { accountId }, options),
 	listFolders: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Folder[]>("list_folders", { accountId }, options),
-	/**  Cached messages, newest first.  Background sync keeps the cache current. */
-	listMessages: (accountId: string, folderId: string, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, offset, limit }, options),
+	/**
+	 *  Cached messages, sorted and filtered by `query`.  Background sync keeps
+	 *  the cache current.
+	 */
+	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
 	getMessageBody: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageBody>("get_message_body", { messageId }, options),
 	/**  `cid` → `data:` URI for the message's inline images (fast; cached with the body). */
 	getMessageImages: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("get_message_images", { messageId }, options),
@@ -146,6 +149,20 @@ export type MessageBody = {
 	html: string | null,
 	text: string | null,
 };
+
+/**  Which messages a list shows and in what order. */
+export type MessageQuery = {
+	sort: MessageSort,
+	unread_only: boolean,
+	flagged_only: boolean,
+};
+
+/**  Order of a message list. */
+export type MessageSort = "newest" | "oldest" | 
+/**  Sender name (or address), A–Z; newest first within a sender. */
+"sender" | 
+/**  Subject, A–Z; newest first within a subject. */
+"subject";
 
 /**  One row of a message list. */
 export type MessageSummary = {

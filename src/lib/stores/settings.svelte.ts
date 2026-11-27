@@ -1,8 +1,12 @@
 import { MediaQuery } from 'svelte/reactivity';
+import type { MessageSort } from '$lib/api';
 import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
 
-/** How email bodies are rendered: follow the OS, or force light / dark. */
-export type EmailTheme = 'system' | 'light' | 'dark';
+/** App colour theme: follow the OS, or force light / dark. */
+export type AppTheme = 'system' | 'light' | 'dark';
+
+/** How email bodies are rendered: match the app theme, or force light / dark. */
+export type EmailTheme = 'app' | 'light' | 'dark';
 
 // On Linux, tao copies the desktop portal's color-scheme into GTK, which
 // WebKitGTK reports here (live changes included).
@@ -18,7 +22,9 @@ export interface GeneralSettings {
   notificationPreview:   'full' | 'subject' | 'count';
   compactList:           boolean;
   dateFormat:            'relative' | 'absolute';
+  appTheme:              AppTheme;
   emailTheme:            EmailTheme;
+  listSort:              MessageSort;
 }
 
 export interface AccountSettings {
@@ -44,16 +50,21 @@ const DEFAULTS: StorageShape = {
     notificationPreview:  'full',
     compactList:          false,
     dateFormat:           'relative',
-    emailTheme:           'system',
+    appTheme:             'system',
+    emailTheme:           'app',
+    listSort:             'newest',
   },
   accounts: {},
 };
 
 function load(): StorageShape {
   const stored = readPref<Partial<StorageShape>>(PREF_SETTINGS);
+  const general = { ...DEFAULTS.general, ...(stored?.general ?? {}) };
+  // Briefly saved as 'system' before the app had its own theme.
+  if ((general.emailTheme as string) === 'system') general.emailTheme = 'app';
   return {
     defaultAccountId: stored?.defaultAccountId ?? null,
-    general:          { ...DEFAULTS.general, ...(stored?.general ?? {}) },
+    general,
     accounts:         stored?.accounts ?? {},
   };
 }
@@ -92,10 +103,16 @@ class SettingsStore {
     this._save();
   }
 
-  /** Whether email bodies render dark, resolving 'system' against the OS. */
+  /** Whether the app renders dark, resolving 'system' against the OS. */
+  get appDark(): boolean {
+    const theme = this.general.appTheme;
+    return theme === 'system' ? systemDark.current : theme === 'dark';
+  }
+
+  /** Whether email bodies render dark. */
   get emailDark(): boolean {
     const theme = this.general.emailTheme;
-    return theme === 'system' ? systemDark.current : theme === 'dark';
+    return theme === 'app' ? this.appDark : theme === 'dark';
   }
 
   // ── Per-account settings ───────────────────────────────────────────────────

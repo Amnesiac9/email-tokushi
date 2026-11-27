@@ -85,7 +85,7 @@
           value={settingsStore.general.dateFormat}
           onchange={(e) => settingsStore.setGeneral({ dateFormat: (e.target as HTMLSelectElement).value as 'relative' | 'absolute' })}
         >
-          <option value="relative">Relative (2h ago)</option>
+          <option value="relative">Relative (3:42 PM, Thu 3:42 PM, May 28)</option>
           <option value="absolute">Absolute (May 31)</option>
         </select>
       </div>

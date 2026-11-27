@@ -7,7 +7,8 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, ProviderKind, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    Draft, DraftInput, Folder, MessageBody, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput,
+    Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags, NewPasswordAccount,
+    OutgoingInput,
     SyncStatus,
 };
 use tokushi_core::ApiError;
@@ -99,17 +100,19 @@ pub async fn list_folders(state: State<'_, AppState>, account_id: String) -> Res
     state.service.folders(&account_id).await
 }
 
-/// Cached messages, newest first.  Background sync keeps the cache current.
+/// Cached messages, sorted and filtered by `query`.  Background sync keeps
+/// the cache current.
 #[tauri::command]
 #[specta::specta]
 pub async fn list_messages(
     state: State<'_, AppState>,
     account_id: String,
     folder_id: String,
+    query: MessageQuery,
     offset: u32,
     limit: u32,
 ) -> Res<Vec<MessageSummary>> {
-    state.service.messages(&account_id, &folder_id, offset, limit).await
+    state.service.messages(&account_id, &folder_id, query, offset, limit).await
 }
 
 #[tauri::command]

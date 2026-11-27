@@ -366,7 +366,7 @@
 
   .reply-send-btn:hover:not(:disabled) {
     background: var(--accent);
-    color: var(--bg-base);
+    color: var(--on-accent);
     border-color: var(--accent);
   }
 
@@ -401,7 +401,7 @@
   }
   :global(.modal-btn-primary:hover:not(:disabled)) {
     background: var(--accent);
-    color: var(--bg-base);
+    color: var(--on-accent);
     border-color: var(--accent);
   }
   :global(.modal-btn-primary:disabled) { opacity: 0.5; cursor: not-allowed; }

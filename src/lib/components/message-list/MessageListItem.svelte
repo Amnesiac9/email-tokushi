@@ -4,6 +4,8 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import TagPopover from './TagPopover.svelte';
+  import { formatListDate } from '$lib/messageList';
+  import { clock } from '$lib/stores/clock.svelte';
 
   let {
     message,
@@ -58,26 +60,7 @@
     tooltipPos     = null;
   }
 
-  function formatDate(iso: string): string {
-    const d = new Date(iso);
-    const now = new Date();
-
-    if (settingsStore.general.dateFormat === 'absolute') {
-      if (d.toDateString() === now.toDateString()) {
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      }
-      return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
-        ' at ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-
-    // relative
-    if (d.toDateString() === now.toDateString()) {
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-    const diffDays = (now.getTime() - d.getTime()) / 86400000;
-    if (diffDays < 7) return d.toLocaleDateString([], { weekday: 'short' });
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  }
+  const dateLabel = $derived(formatListDate(message.date, settingsStore.general.dateFormat, clock.today));
 
   function onPin(e: MouseEvent) {
     e.stopPropagation();
@@ -195,21 +178,6 @@
       {/if}
     </button>
 
-    <!-- Delete button -->
-    <button
-      class="msg-action-btn msg-delete-btn"
-      title="Delete"
-      aria-label="Delete"
-      onclick={onDelete}
-      type="button"
-    >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 6h18"/>
-        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
-        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-      </svg>
-    </button>
-
     {#if hasDraft}
       <span class="msg-draft-badge" title="Draft reply in progress">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -219,11 +187,26 @@
         Draft
       </span>
     {/if}
-    <span class="msg-time">{formatDate(message.date)}</span>
+    <span class="msg-time" title={new Date(message.date).toLocaleString()}>{dateLabel}</span>
   </div>
 
   <span class="msg-subject">{message.subject || '(no subject)'}</span>
   <span class="msg-preview">{message.preview}</span>
+
+  <!-- Full-height delete strip on the right edge -->
+  <button
+    class="msg-delete-strip"
+    title="Delete"
+    aria-label="Delete"
+    onclick={onDelete}
+    type="button"
+  >
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 6h18"/>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+    </svg>
+  </button>
 </div>
 
 <!-- Tag popover (opens on click) -->
@@ -307,7 +290,6 @@
   }
 
   /* Active / state-based always-visible */
-  .msg-delete-btn:hover svg              { color: var(--color-error, #d4614e); }
   .msg-action-btn.pin-active            { opacity: 1; }
   .msg-action-btn.pin-active svg        { color: var(--accent); }
   .msg-action-btn.pin-active:hover svg  { color: var(--accent-hover); }
@@ -349,6 +331,37 @@
     font-size: 7px;
     line-height: 1;
     color: var(--text-tertiary);
+  }
+
+  /* ── Delete strip ── */
+  .msg-delete-strip {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-left: 1px solid transparent;
+    background: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 80ms, background 80ms, color 80ms;
+  }
+
+  .msg-item:hover .msg-delete-strip,
+  .msg-delete-strip:focus-visible {
+    opacity: 1;
+  }
+
+  .msg-delete-strip:hover {
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    border-left-color: color-mix(in srgb, var(--color-error) 25%, transparent);
+    color: var(--color-error);
   }
 
   /* ── Time group ── */

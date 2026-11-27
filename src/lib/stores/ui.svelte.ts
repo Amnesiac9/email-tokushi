@@ -1,8 +1,13 @@
+import { SvelteSet } from 'svelte/reactivity';
+
 export type SettingsNav =
   | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'accounts' }
   | { type: 'account'; accountId: string };
 
 class UIStore {
+  /** Message-list groups the user collapsed (keys from `groupMessages`). */
+  collapsedGroups = new SvelteSet<string>();
+
   sidebarWidth = $state(220);
   listWidth = $state(320);
   sidebarCollapsed = $state(false);

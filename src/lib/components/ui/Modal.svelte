@@ -95,7 +95,7 @@
     position: fixed;
     inset: 0;
     z-index: 1000;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--backdrop);
     backdrop-filter: blur(1px);
     border: none;
     padding: 0;

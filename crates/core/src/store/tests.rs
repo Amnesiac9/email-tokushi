@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{Flags, Folder, MessageBody};
+use crate::types::{Flags, Folder, MessageBody, MessageQuery, MessageSort};
 
 fn remote(id: &str, date: &str) -> RemoteMessage {
     RemoteMessage {
@@ -124,7 +124,7 @@ async fn upsert_counts_new_and_preserves_bodies() {
         .unwrap();
     assert_eq!(n, 2);
 
-    let list = store.list_messages("a", "INBOX", 0, 10).await.unwrap();
+    let list = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap();
     assert_eq!(list.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 2", "msg 1"]);
     let id = list[1].id;
     store.cache_body(id, &MessageBody { html: Some("<b>x</b>".into()), text: None }, &HashMap::new()).await.unwrap();
@@ -140,7 +140,7 @@ async fn upsert_counts_new_and_preserves_bodies() {
 async fn remove_and_reset_cascade() {
     let store = store_with_account().await;
     store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
-    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
     store.set_tags(id, &["t".into()]).await.unwrap();
 
     store.remove_remote("a", "INBOX", &["1".into()]).await.unwrap();
@@ -160,7 +160,7 @@ async fn flag_changes_apply_locally() {
     let mut m = remote("1", "2026-01-01T00:00:00+00:00");
     m.flags.flagged = true;
     store.upsert_remote("a", "INBOX", &[m]).await.unwrap();
-    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
 
     store.apply_flag_change(id, FlagChange::Completed(true)).await.unwrap();
     let s = store.message(id).await.unwrap().unwrap().summary;
@@ -212,7 +212,7 @@ async fn prefs_and_tags_round_trip() {
     assert_eq!(store.prefs().await.unwrap()["settings"], serde_json::json!({"a": 2}));
 
     store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
-    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
     store.set_tags(id, &["b".into(), "a".into()]).await.unwrap();
     assert_eq!(store.all_tags().await.unwrap()[0].tags, ["b", "a"]);
 }
@@ -239,4 +239,32 @@ async fn real_db_copy_migrates() {
             println!("  folder {:?} cursor={:?}", f.id, store.folder_cursor(&account.id, &f.id).await.unwrap());
         }
     }
+}
+
+#[tokio::test]
+async fn list_sorts_and_filters() {
+    let store = store_with_account().await;
+    let mut a = remote("1", "2026-01-01T00:00:00+00:00");
+    a.from_name = "Zed".into();
+    a.flags.read = true;
+    let mut b = remote("2", "2026-01-02T00:00:00+00:00");
+    b.from_name = "amy".into();
+    b.flags.flagged = true;
+    let mut c = remote("3", "2026-01-03T00:00:00+00:00");
+    c.from_name = "Bob".into();
+    c.flags.read = true;
+    store.upsert_remote("a", "INBOX", &[a, b, c]).await.unwrap();
+
+    async fn subjects(store: &Store, query: MessageQuery) -> Vec<String> {
+        store.list_messages("a", "INBOX", query, 0, 10).await.unwrap().into_iter().map(|m| m.subject).collect()
+    }
+    let sorted = |sort| MessageQuery { sort, ..Default::default() };
+
+    assert_eq!(subjects(&store, sorted(MessageSort::Newest)).await, ["msg 3", "msg 2", "msg 1"]);
+    assert_eq!(subjects(&store, sorted(MessageSort::Oldest)).await, ["msg 1", "msg 2", "msg 3"]);
+    assert_eq!(subjects(&store, sorted(MessageSort::Sender)).await, ["msg 2", "msg 3", "msg 1"]);
+    let unread = MessageQuery { unread_only: true, ..Default::default() };
+    assert_eq!(subjects(&store, unread).await, ["msg 2"]);
+    let flagged = MessageQuery { flagged_only: true, ..Default::default() };
+    assert_eq!(subjects(&store, flagged).await, ["msg 2"]);
 }

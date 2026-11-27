@@ -7,6 +7,12 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import { clock } from '$lib/stores/clock.svelte';
+  import { groupMessages, type MessageGroup } from '$lib/messageList';
+  import type { ListFilter } from '$lib/stores/messages.svelte';
+  import type { MessageSort } from '$lib/api';
+  import { tick } from 'svelte';
 
   function selectMessage(id: number) {
     const aid = accountStore.activeAccountId;
@@ -34,28 +40,78 @@
     messageStore.select(id);
   }
 
-  // ── Pinned-first sort ─────────────────────────────────────────────────────
+  // ── Groups: pinned first, then by date (or sender) ───────────────────────
   const aid    = $derived(accountStore.activeAccountId ?? '');
   const folder = $derived(folderStore.activeFolder ?? '');
 
-  const pinnedMessages   = $derived(messageStore.messages.filter(m => messageFlagsStore.isPinned(m.id)));
-  const unpinnedMessages = $derived(messageStore.messages.filter(m => !messageFlagsStore.isPinned(m.id)));
+  const groups = $derived.by((): MessageGroup[] => {
+    const pinned = messageStore.messages.filter(m => messageFlagsStore.isPinned(m.id));
+    const rest   = messageStore.messages.filter(m => !messageFlagsStore.isPinned(m.id));
+    const grouped = groupMessages(rest, messageStore.sort, clock.today);
+    return pinned.length ? [{ key: 'pinned', label: 'Pinned', messages: pinned }, ...grouped] : grouped;
+  });
+
+  function toggleGroup(key: string) {
+    if (uiStore.collapsedGroups.has(key)) uiStore.collapsedGroups.delete(key);
+    else uiStore.collapsedGroups.add(key);
+  }
 
   /** Download progress while this folder's mail is still arriving. */
   const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
 
+  // ── Sort / filter popovers ───────────────────────────────────────────────
+  const sortOptions: { value: MessageSort; label: string }[] = [
+    { value: 'newest',  label: 'Newest first' },
+    { value: 'oldest',  label: 'Oldest first' },
+    { value: 'sender',  label: 'From' },
+    { value: 'subject', label: 'Subject' },
+  ];
+
+  const filterOptions: { key: keyof ListFilter; label: string }[] = [
+    { key: 'unreadOnly',  label: 'Unread' },
+    { key: 'flaggedOnly', label: 'Flagged' },
+  ];
+
+  let openMenu = $state<'sort' | 'filter' | null>(null);
+
+  function toggleMenu(menu: 'sort' | 'filter') {
+    openMenu = openMenu === menu ? null : menu;
+  }
+
+  function onWindowPointerDown(e: PointerEvent) {
+    if (openMenu && !(e.target as Element | null)?.closest('.list-tool')) openMenu = null;
+  }
+
+  const emptyText = $derived(
+    messageStore.filter.unreadOnly && messageStore.filter.flaggedOnly ? 'No unread flagged messages'
+      : messageStore.filter.unreadOnly ? 'No unread messages'
+      : messageStore.filter.flaggedOnly ? 'No flagged messages'
+      : 'No messages'
+  );
+
+  // ── Infinite scroll ──────────────────────────────────────────────────────
   let scrollEl = $state<HTMLDivElement | null>(null);
 
-  function onScroll() {
-    if (!scrollEl) return;
+  /** The last group is open, so scrolling to the end should load older mail. */
+  const tailOpen = $derived(!groups.length || !uiStore.collapsedGroups.has(groups[groups.length - 1].key));
+
+  function maybeLoadMore() {
+    if (!scrollEl || !tailOpen) return;
     const { scrollTop, scrollHeight, clientHeight } = scrollEl;
-    if (scrollHeight - scrollTop - clientHeight < 200) {
-      messageStore.loadMore();
-    }
+    if (scrollHeight - scrollTop - clientHeight < 200) messageStore.loadMore();
   }
+
+  // Collapsing groups (or a short filtered list) can leave nothing to scroll.
+  $effect(() => {
+    void groups;
+    void uiStore.collapsedGroups.size;
+    void messageStore.loadingMore;
+    tick().then(maybeLoadMore);
+  });
 
   // Delete key removes the open message (not while typing).
   function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
     if (e.key !== 'Delete' || messageStore.selectedId === null) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
@@ -64,10 +120,10 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onpointerdown={onWindowPointerDown} />
 
 <div class="message-list-header">
-  <span>{folderStore.activeFolderName}</span>
+  <span class="list-title">{folderStore.activeFolderName}</span>
   {#if progress}
     <span class="sync-progress" title="Downloading mail">
       <svg class="spin" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -75,11 +131,88 @@
       </svg>
       {progress.done.toLocaleString()}{progress.total !== null ? ` / ${progress.total.toLocaleString()}` : ''}
     </span>
-  {:else if messageStore.messages.length > 0}
-    <span style="font-size:var(--text-xs);color:var(--text-tertiary);font-weight:400">
-      {messageStore.messages.length}{messageStore.hasMore ? '+' : ''}
-    </span>
   {/if}
+
+  <div class="list-tools">
+    <div class="list-tool">
+      <button
+        type="button"
+        class="tool-btn"
+        class:active={messageStore.sort !== 'newest'}
+        aria-haspopup="menu"
+        aria-expanded={openMenu === 'sort'}
+        title="Sort: {sortOptions.find(o => o.value === messageStore.sort)?.label}"
+        onclick={() => toggleMenu('sort')}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m3 16 4 4 4-4"/><path d="M7 20V4"/>
+          <path d="m21 8-4-4-4 4"/><path d="M17 4v16"/>
+        </svg>
+      </button>
+      {#if openMenu === 'sort'}
+        <div class="tool-menu" role="menu" aria-label="Sort by">
+          <div class="tool-menu-title">Sort by</div>
+          {#each sortOptions as opt (opt.value)}
+            <button
+              type="button"
+              class="tool-menu-item"
+              role="menuitemradio"
+              aria-checked={messageStore.sort === opt.value}
+              onclick={() => { messageStore.setSort(opt.value); openMenu = null; }}
+            >
+              <span class="tool-check">{#if messageStore.sort === opt.value}✓{/if}</span>
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <div class="list-tool">
+      <button
+        type="button"
+        class="tool-btn"
+        class:active={messageStore.filterActive}
+        aria-haspopup="menu"
+        aria-expanded={openMenu === 'filter'}
+        title="Filter"
+        onclick={() => toggleMenu('filter')}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/>
+        </svg>
+        {#if messageStore.filterActive}<span class="tool-dot"></span>{/if}
+      </button>
+      {#if openMenu === 'filter'}
+        <div class="tool-menu" role="menu" aria-label="Filter">
+          <div class="tool-menu-title">Show only</div>
+          {#each filterOptions as opt (opt.key)}
+            <button
+              type="button"
+              class="tool-menu-item"
+              role="menuitemcheckbox"
+              aria-checked={messageStore.filter[opt.key]}
+              onclick={() => messageStore.setFilter({ [opt.key]: !messageStore.filter[opt.key] })}
+            >
+              <span class="tool-check">{#if messageStore.filter[opt.key]}✓{/if}</span>
+              {opt.label}
+            </button>
+          {/each}
+          <div class="tool-menu-sep"></div>
+          <button
+            type="button"
+            class="tool-menu-item"
+            role="menuitem"
+            disabled={!messageStore.filterActive}
+            onclick={() => { messageStore.setFilter({ unreadOnly: false, flaggedOnly: false }); openMenu = null; }}
+          >
+            <span class="tool-check"></span>
+            Clear filters
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
 </div>
 
 {#if messageStore.actionError}
@@ -89,53 +222,69 @@
   </div>
 {/if}
 
-<div style="overflow-y:auto;flex:1" bind:this={scrollEl} onscroll={onScroll}>
+<div class="list-scroll" bind:this={scrollEl} onscroll={maybeLoadMore}>
   {#if messageStore.loading && messageStore.messages.length === 0}
     <MessageListSkeleton />
-  {:else if messageStore.messages.length === 0 && progress}
+  {:else if messageStore.messages.length === 0 && progress && !messageStore.filterActive}
     <MessageListSkeleton />
   {:else if messageStore.messages.length === 0}
-    <div class="empty-state">
+    <div class="list-empty">
       <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.3">
         <rect x="2" y="4" width="20" height="16" rx="2"/>
         <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
       </svg>
-      <span>No messages</span>
+      <span>{emptyText}</span>
+      {#if messageStore.filterActive}
+        <button type="button" class="list-empty-clear" onclick={() => messageStore.setFilter({ unreadOnly: false, flaggedOnly: false })}>
+          Clear filters
+        </button>
+      {/if}
     </div>
   {:else}
-    <!-- Pinned section -->
-    {#if pinnedMessages.length > 0}
-      <div class="pin-section-divider">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="12" y1="17" x2="12" y2="22"/>
-          <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
-        </svg>
-        Pinned
-      </div>
-      {#each pinnedMessages as message (message.id)}
-        <MessageListItem
-          {message}
-          accountId={aid}
-          selected={messageStore.selectedId === message.id}
-          hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
-          onclick={() => selectMessage(message.id)}
-        />
-      {/each}
-    {/if}
-
-    <!-- Regular (unpinned) section -->
-    {#if pinnedMessages.length > 0 && unpinnedMessages.length > 0}
-      <div class="pin-section-divider pin-section-divider--rest">All</div>
-    {/if}
-    {#each unpinnedMessages as message (message.id)}
-      <MessageListItem
-        {message}
-        accountId={aid}
-        selected={messageStore.selectedId === message.id}
-        hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
-        onclick={() => selectMessage(message.id)}
-      />
+    {#each groups as group, gi (group.key)}
+      {@const collapsed = uiStore.collapsedGroups.has(group.key)}
+      <section class="msg-group">
+        {#if group.label}
+          <button
+            type="button"
+            class="msg-group-header"
+            aria-expanded={!collapsed}
+            onclick={() => toggleGroup(group.key)}
+          >
+            <svg class="msg-group-chevron" class:collapsed width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
+            {#if group.key === 'pinned'}
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="17" x2="12" y2="22"/>
+                <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+              </svg>
+            {/if}
+            <span class="msg-group-label">{group.label}</span>
+            {#if collapsed}
+              <span class="msg-group-count">
+                {group.messages.length}{gi === groups.length - 1 && messageStore.hasMore ? '+' : ''}
+              </span>
+            {/if}
+          </button>
+        {/if}
+        {#if !collapsed}
+          {#each group.messages as message (message.id)}
+            <MessageListItem
+              {message}
+              accountId={aid}
+              selected={messageStore.selectedId === message.id}
+              hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
+              onclick={() => selectMessage(message.id)}
+            />
+          {/each}
+        {/if}
+      </section>
     {/each}
+
+    {#if !tailOpen && messageStore.hasMore && !messageStore.loadingMore}
+      <button type="button" class="load-older" onclick={() => messageStore.loadMore()}>Load older messages</button>
+    {/if}
   {/if}
 
   {#if messageStore.loadingMore}
@@ -148,6 +297,201 @@
 </div>
 
 <style>
+  .list-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .list-tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .list-tool {
+    position: relative;
+  }
+
+  .tool-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 24px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: background 0.1s, color 0.1s;
+  }
+
+  .tool-btn:hover,
+  .tool-btn[aria-expanded='true'] {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .tool-btn.active {
+    color: var(--accent);
+  }
+
+  .tool-dot {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .tool-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 20;
+    min-width: 170px;
+    padding: 4px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    box-shadow: var(--shadow-md);
+    font-weight: var(--weight-normal);
+  }
+
+  .tool-menu-title {
+    padding: 4px 8px 4px;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+
+  .tool-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 8px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .tool-menu-item:hover:not(:disabled) {
+    background: var(--accent-dim);
+  }
+
+  .tool-menu-item:disabled {
+    color: var(--text-disabled);
+    cursor: default;
+  }
+
+  .tool-check {
+    width: 12px;
+    color: var(--accent);
+    font-size: var(--text-xs);
+  }
+
+  .tool-menu-sep {
+    height: 1px;
+    margin: 4px 2px;
+    background: var(--border-subtle);
+  }
+
+  .list-scroll {
+    overflow-y: auto;
+    flex: 1;
+  }
+
+  .list-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 56px 16px 24px;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+
+  .list-empty-clear,
+  .load-older {
+    border: 1px solid var(--border-muted);
+    border-radius: 4px;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+
+  .list-empty-clear:hover,
+  .load-older:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .load-older {
+    display: block;
+    margin: 12px auto;
+  }
+
+  /* ── Group headers (sticky within their group while scrolling) ── */
+  .msg-group-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 12px 5px 10px;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .msg-group-header:hover {
+    color: var(--text-primary);
+  }
+
+  .msg-group + .msg-group .msg-group-header {
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .msg-group-chevron {
+    flex-shrink: 0;
+    transition: transform 120ms;
+  }
+
+  .msg-group-chevron.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .msg-group-count {
+    margin-left: auto;
+    font-weight: var(--weight-normal);
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
   .sync-progress {
     display: inline-flex;
     align-items: center;

@@ -351,9 +351,9 @@
   .btn.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #1a1c1e;
+    color: var(--on-accent);
     font-weight: var(--weight-semibold, 600);
   }
 
-  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #1a1c1e; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
 </style>

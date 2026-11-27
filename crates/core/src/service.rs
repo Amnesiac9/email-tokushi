@@ -14,7 +14,8 @@ use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::Store;
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    Draft, DraftInput, Folder, MessageBody, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput,
+    Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags, NewPasswordAccount,
+    OutgoingInput,
     SyncStatus,
 };
 
@@ -234,8 +235,15 @@ impl MailService {
         Ok(folders)
     }
 
-    pub async fn messages(&self, account_id: &str, folder_id: &str, offset: u32, limit: u32) -> ApiResult<Vec<MessageSummary>> {
-        Ok(self.store.list_messages(account_id, folder_id, offset, limit.min(500)).await?)
+    pub async fn messages(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+        query: MessageQuery,
+        offset: u32,
+        limit: u32,
+    ) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.list_messages(account_id, folder_id, query, offset, limit.min(500)).await?)
     }
 
     async fn cached(&self, id: i64) -> ApiResult<crate::store::CachedMessage> {

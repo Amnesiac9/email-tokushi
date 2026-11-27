@@ -26,6 +26,27 @@ pub struct Flags {
     pub completed: bool,
 }
 
+/// Order of a message list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSort {
+    #[default]
+    Newest,
+    Oldest,
+    /// Sender name (or address), A–Z; newest first within a sender.
+    Sender,
+    /// Subject, A–Z; newest first within a subject.
+    Subject,
+}
+
+/// Which messages a list shows and in what order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct MessageQuery {
+    pub sort:         MessageSort,
+    pub unread_only:  bool,
+    pub flagged_only: bool,
+}
+
 /// One row of a message list.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct MessageSummary {

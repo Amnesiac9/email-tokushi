@@ -9,7 +9,11 @@
 @source not "./lib/**/*.svelte";
 
 /* ─── Color Palette ─────────────────────────────────────────────────── */
+/* Dark is the default; App.svelte sets data-theme="light" on <html> for the
+   light palette below. */
 :root {
+  color-scheme: dark;
+
   --bg-base:       #1a1c1e;
   --bg-elevated:   #202326;
   --bg-surface:    #252729;
@@ -37,6 +41,48 @@
 
   --shadow-sm: 0 1px 3px rgba(0,0,0,0.4);
   --shadow-md: 0 4px 12px rgba(0,0,0,0.5);
+
+  --on-accent:       #1a1c1e;   /* text on a solid accent background */
+  --scrollbar:       rgba(255,255,255,0.12);
+  --scrollbar-hover: rgba(255,255,255,0.22);
+  --backdrop:        rgba(0,0,0,0.55);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-base:       #ffffff;
+  --bg-elevated:   #f3f1ee;
+  --bg-surface:    #faf9f7;
+  --bg-overlay:    #ebe8e4;
+  --bg-inset:      #efece8;
+
+  --border-subtle: rgba(0,0,0,0.07);
+  --border-muted:  rgba(0,0,0,0.12);
+  --border-strong: rgba(0,0,0,0.22);
+
+  --text-primary:   #22201e;
+  --text-secondary: #5f5a55;
+  --text-tertiary:  #8a847e;
+  --text-disabled:  #bdb8b2;
+
+  --accent:         #8f6a3e;
+  --accent-hover:   #7a5a33;
+  --accent-dim:     rgba(143,106,62,0.12);
+  --accent-border:  rgba(143,106,62,0.32);
+
+  --color-unread:  #2f6fa8;
+  --color-error:   #c0432f;
+  --color-success: #3f8a4f;
+  --color-warning: #a8741f;
+
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.10);
+  --shadow-md: 0 4px 14px rgba(0,0,0,0.14);
+
+  --on-accent:       #ffffff;
+  --scrollbar:       rgba(0,0,0,0.16);
+  --scrollbar-hover: rgba(0,0,0,0.28);
+  --backdrop:        rgba(0,0,0,0.30);
 }
 
 /* ─── Typography ─────────────────────────────────────────────────────── */
@@ -90,8 +136,8 @@ html, body {
 /* ─── Scrollbars ─────────────────────────────────────────────────────── */
 ::-webkit-scrollbar        { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track  { background: transparent; }
-::-webkit-scrollbar-thumb  { background: rgba(255,255,255,0.12); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); }
+::-webkit-scrollbar-thumb  { background: var(--scrollbar); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
 
 /* ─── App shell / pane layout ────────────────────────────────────────── */
 .app-shell {
@@ -158,35 +204,17 @@ html, body {
   font-size: var(--text-xs);
   color: var(--color-unread);
   font-weight: var(--weight-semibold);
-  background: rgba(123,167,204,0.12);
+  background: color-mix(in srgb, var(--color-unread) 12%, transparent);
   padding: 1px 6px;
   border-radius: 9px;
 }
 
 /* ─── Message list ───────────────────────────────────────────────────── */
 
-/* Pin section dividers */
-.pin-section-divider {
-  padding: 4px 14px 3px 12px;
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-wide);
-  text-transform: uppercase;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  flex-shrink: 0;
-}
-
-.pin-section-divider--rest {
-  border-top: 1px solid var(--border-subtle);
-}
-
 .message-list-header {
-  padding: 12px 14px 10px;
+  padding: 8px 8px 8px 14px;
+  min-height: 42px;
+  gap: 8px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
@@ -202,7 +230,7 @@ html, body {
   grid-template-columns: 10px 1fr auto;
   grid-template-rows: auto auto auto;
   gap: 2px 8px;
-  padding: 10px 14px 10px 12px;
+  padding: 10px 32px 10px 12px;   /* right: room for the delete strip */
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
   transition: background 80ms;

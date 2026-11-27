@@ -62,7 +62,7 @@
   .settings-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--backdrop);
     backdrop-filter: blur(2px);
     z-index: 500;
     display: flex;

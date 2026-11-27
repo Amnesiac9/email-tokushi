@@ -1,8 +1,28 @@
-import { api, isErrorKind, type MessageBody, type MessageSummary } from '$lib/api';
+import { api, isErrorKind, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 
 const PAGE = 50;
+
+/** List filters (session only; the sort order is saved in settings). */
+export interface ListFilter {
+  unreadOnly:  boolean;
+  flaggedOnly: boolean;
+}
+
+/** What the visible list was loaded for; replaced whenever any part changes. */
+interface ListContext {
+  accountId: string;
+  folderId:  string;
+  query:     MessageQuery;
+}
+
+/** Put `msg` back at `index` (clamped), unless it's already there. */
+function reinsert(list: MessageSummary[], msg: MessageSummary, index: number): MessageSummary[] {
+  if (list.some(m => m.id === msg.id)) return list;
+  const at = Math.max(0, Math.min(index, list.length));
+  return [...list.slice(0, at), msg, ...list.slice(at)];
+}
 
 /**
  * The message list for the open folder.  Lists come from the local cache;
@@ -20,34 +40,86 @@ class MessageStore {
   bodyLoading    = $state(false);
   bodyError      = $state<string | null>(null);
   actionError    = $state<string | null>(null);
+  filter         = $state<ListFilter>({ unreadOnly: false, flaggedOnly: false });
 
-  /** Account and folder the list belongs to. */
-  private context: { accountId: string; folderId: string } | null = null;
+  private context: ListContext | null = null;
   private markReadTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Ids deleted this session.  Hidden from every list read so a refresh that
+   * races the server move can't bring them back (ids are never reused).
+   */
+  private deleted = new Set<number>();
+  /** Rows read from the cache so far (the offset for the next page). */
+  private loadedRows = 0;
 
   selectedMessage = $derived(this.messages.find(m => m.id === this.selectedId));
+
+  get sort(): MessageSort {
+    return settingsStore.general.listSort;
+  }
+
+  get filterActive(): boolean {
+    return this.filter.unreadOnly || this.filter.flaggedOnly;
+  }
+
+  private currentQuery(): MessageQuery {
+    return {
+      sort:         this.sort,
+      unread_only:  this.filter.unreadOnly,
+      flagged_only: this.filter.flaggedOnly,
+    };
+  }
 
   private isActive(accountId: string, folderId: string): boolean {
     return this.context?.accountId === accountId && this.context.folderId === folderId;
   }
 
+  private visible(list: MessageSummary[]): MessageSummary[] {
+    return list.filter(m => !this.deleted.has(m.id));
+  }
+
   /** Show a folder from the cache and ask sync to refresh it now. */
   async load(accountId: string, folderId: string) {
-    this.context = { accountId, folderId };
+    this.context = { accountId, folderId, query: this.currentQuery() };
+    await this.readFirstPage();
+    // New mail, deletions and flag changes arrive via `refresh`.
+    api.syncNow(accountId, folderId).catch(e => console.error('sync request failed:', e));
+  }
+
+  setSort(sort: MessageSort) {
+    if (sort === this.sort) return;
+    settingsStore.setGeneral({ listSort: sort });
+    this.requery();
+  }
+
+  setFilter(patch: Partial<ListFilter>) {
+    Object.assign(this.filter, patch);
+    this.requery();
+  }
+
+  /** Re-read the open folder after the sort or filter changed. */
+  private requery() {
+    if (!this.context) return;
+    this.context = { ...this.context, query: this.currentQuery() };
+    this.readFirstPage();
+  }
+
+  private async readFirstPage() {
+    const ctx = this.context;
+    if (!ctx) return;
     if (this.messages.length === 0) this.loading = true;
     try {
-      const list = await api.listMessages(accountId, folderId, 0, PAGE);
-      if (!this.isActive(accountId, folderId)) return;
+      const list = await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, 0, PAGE);
+      if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(list);
-      this.messages = list;
+      this.messages = this.visible(list);
+      this.loadedRows = list.length;
       this.hasMore = list.length >= PAGE;
     } catch (e) {
       console.error('Failed to load messages:', e);
     } finally {
-      if (this.isActive(accountId, folderId)) this.loading = false;
+      if (this.context === ctx) this.loading = false;
     }
-    // New mail, deletions and flag changes arrive via `refresh`.
-    api.syncNow(accountId, folderId).catch(e => console.error('sync request failed:', e));
   }
 
   async loadMore() {
@@ -55,14 +127,16 @@ class MessageStore {
     if (!ctx || this.loadingMore || this.loading || !this.hasMore) return;
     this.loadingMore = true;
     try {
-      const more = await api.listMessages(ctx.accountId, ctx.folderId, this.messages.length, PAGE);
-      if (!this.isActive(ctx.accountId, ctx.folderId)) return;
+      const more = await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, this.loadedRows, PAGE);
+      if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(more);
       const known = new Set(this.messages.map(m => m.id));
-      this.messages = [...this.messages, ...more.filter(m => !known.has(m.id))];
+      this.messages = [...this.messages, ...this.visible(more).filter(m => !known.has(m.id))];
+      this.loadedRows += more.length;
       this.hasMore = more.length >= PAGE;
     } catch (e) {
       console.error('Failed to load more messages:', e);
+      this.hasMore = false; // don't retry in a loop; the next refresh resets it
     } finally {
       this.loadingMore = false;
     }
@@ -74,20 +148,24 @@ class MessageStore {
    * vanished on the server, so it isn't yanked away mid-read.
    */
   async refresh(accountId: string, folderId: string) {
-    if (!this.isActive(accountId, folderId)) return;
-    const limit = Math.max(PAGE, this.messages.length);
+    const ctx = this.context;
+    if (!ctx || !this.isActive(accountId, folderId)) return;
+    const limit = Math.max(PAGE, this.loadedRows);
     try {
-      const list = await api.listMessages(accountId, folderId, 0, limit);
-      if (!this.isActive(accountId, folderId)) return;
-      messageFlagsStore.syncFromServer(list);
+      const rows = await api.listMessages(accountId, folderId, ctx.query, 0, limit);
+      if (this.context !== ctx) return;
+      messageFlagsStore.syncFromServer(rows);
+      let list = this.visible(rows);
+      // Keep the open message where it was (e.g. it was just read while
+      // "Unread" is filtered, or it vanished on the server mid-read).
       const sel = this.selectedId;
-      const keep = sel !== null && this.selectedBody !== null && !list.some(m => m.id === sel)
-        ? this.messages.find(m => m.id === sel)
-        : undefined;
-      this.messages = keep
-        ? [...list, keep].sort((a, b) => b.date.localeCompare(a.date))
-        : list;
-      this.hasMore = list.length >= limit;
+      const index = this.messages.findIndex(m => m.id === sel);
+      if (sel !== null && this.selectedBody !== null && index !== -1 && !this.deleted.has(sel)) {
+        list = reinsert(list, this.messages[index], index);
+      }
+      this.messages = list;
+      this.loadedRows = rows.length;
+      this.hasMore = rows.length >= limit;
       this.loading = false;
     } catch (e) {
       console.error('Failed to refresh messages:', e);
@@ -121,6 +199,7 @@ class MessageStore {
     } catch (e) {
       if (this.selectedId !== id) return;
       if (isErrorKind(e, 'not_found')) {
+        this.deleted.add(id);
         this.messages = this.messages.filter(m => m.id !== id);
         this.selectedId = null;
       } else {
@@ -161,6 +240,7 @@ class MessageStore {
     const removed = this.messages[index];
     const wasSelected = this.selectedId === id;
 
+    this.deleted.add(id);
     this.messages = this.messages.filter(m => m.id !== id);
     if (wasSelected) {
       const next = this.messages[index] ?? this.messages[index - 1];
@@ -174,9 +254,8 @@ class MessageStore {
     } catch (e) {
       console.error('Delete failed:', e);
       this.actionError = `Couldn't delete "${removed.subject || '(no subject)'}": ${e instanceof Error ? e.message : e}`;
-      if (!this.messages.some(m => m.id === id)) {
-        this.messages = [...this.messages, removed].sort((a, b) => b.date.localeCompare(a.date));
-      }
+      this.deleted.delete(id);
+      this.messages = reinsert(this.messages, removed, index);
     }
   }
 
@@ -191,6 +270,7 @@ class MessageStore {
   clear() {
     this.clearSelection();
     this.messages    = [];
+    this.loadedRows  = 0;
     this.hasMore     = true;
     this.loadingMore = false;
     this.context     = null;
