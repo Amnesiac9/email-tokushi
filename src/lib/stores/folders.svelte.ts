@@ -8,6 +8,8 @@ interface AccountFolderPrefs {
   favorites:    string[];   // ordered favorite folder ids
   order:        string[];   // custom order for non-favorite folders
   moreExpanded: boolean;    // whether the "More" section is open
+  /** Whether the account's folders are shown (undefined: not chosen yet). */
+  expanded?:    boolean;
 }
 
 type AllPrefs = Record<string, AccountFolderPrefs>;
@@ -158,6 +160,17 @@ class FolderStore {
 
   isMoreExpanded(accountId: string): boolean {
     return this._getPrefs(accountId).moreExpanded;
+  }
+
+  /** Saved expanded state of an account in the sidebar, if any. */
+  isAccountExpanded(accountId: string): boolean | undefined {
+    return this._getPrefs(accountId).expanded;
+  }
+
+  setAccountExpanded(accountId: string, expanded: boolean): void {
+    const p = this._getPrefs(accountId);
+    if (p.expanded === expanded) return;
+    this._setPrefs(accountId, { ...p, expanded });
   }
 
   // ── Mutations ──────────────────────────────────────────────────────────────

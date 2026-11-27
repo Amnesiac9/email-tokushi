@@ -20,24 +20,36 @@
     draftStore.openNew(accountId);
   }
 
-  // Which accounts have their folder sections expanded.
+  // Which accounts have their folder sections expanded (saved in folder prefs).
   let expanded = $state<Record<string, boolean>>({});
 
-  function toggleAccount(accountId: string) {
-    if (expanded[accountId]) {
-      expanded[accountId] = false;
-    } else {
-      expanded[accountId] = true;
-      if (!folderStore.folderCache[accountId]) {
-        folderStore.load(accountId);
-      }
-    }
+  function setExpanded(accountId: string, open: boolean) {
+    expanded[accountId] = open;
+    folderStore.setAccountExpanded(accountId, open);
+    if (open && !folderStore.folderCache[accountId]) folderStore.load(accountId);
   }
+
+  function toggleAccount(accountId: string) {
+    setExpanded(accountId, !expanded[accountId]);
+  }
+
+  // Restore saved expansion (accounts never toggled start expanded only if active).
+  $effect(() => {
+    for (const a of accountStore.accounts) {
+      untrack(() => {
+        if (a.id in expanded) return;
+        const saved = folderStore.isAccountExpanded(a.id);
+        if (saved === undefined) return;
+        expanded[a.id] = saved;
+        if (saved && !folderStore.folderCache[a.id]) folderStore.load(a.id);
+      });
+    }
+  });
 
   async function onAccountAdded(account: Account) {
     showAddAccount = false;
     accountStore.addAccount(account);
-    expanded[account.id] = true;
+    setExpanded(account.id, true);
     await syncStore.addAccount(account.id);
     await folderStore.load(account.id);
   }
@@ -46,7 +58,8 @@
     const id = accountStore.activeAccountId;
     if (!id) return;
     untrack(() => {
-      if (!expanded[id]) expanded[id] = true;
+      // Expand the active account unless the user collapsed it before.
+      if (expanded[id] === undefined && folderStore.isAccountExpanded(id) !== false) expanded[id] = true;
     });
     folderStore.load(id).then(() => openDefaultFolder(id));
     // Outlook categories → tag names and colours.

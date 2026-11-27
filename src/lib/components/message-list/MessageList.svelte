@@ -29,6 +29,11 @@
     const aid = accountStore.activeAccountId;
     if (!aid) return;
 
+    // A new email being written moves to the draft bar so the message shows.
+    if (draftStore.composeOpen && draftStore.activeDraft?.replyToId === null) {
+      draftStore.backgroundActive();
+    }
+
     // ── Drafts folder: open composer instead of raw email viewer ──────────────
     if (folderStore.isDraftsFolder) {
       const msg = messageStore.messages.find(m => m.id === id);

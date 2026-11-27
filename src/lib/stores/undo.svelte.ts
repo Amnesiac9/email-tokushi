@@ -12,8 +12,12 @@ const STACK_CAP = 20;
 const TOAST_MS  = 8000;
 
 class UndoStore {
-  /** The latest action, offered in the toast until it times out. */
-  toast   = $state<UndoAction | null>(null);
+  /**
+   * The latest action, offered in the toast until it times out.  Raw, so it
+   * stays the same object (a deep `$state` would hold a proxy, and the
+   * timeout's identity check would never match).
+   */
+  toast   = $state.raw<UndoAction | null>(null);
   error   = $state<string | null>(null);
   busy    = $state(false);
   private stack: UndoAction[] = [];

@@ -140,10 +140,12 @@ impl Store {
             }
             MessageSort::Subject => "lower(COALESCE(subject, '')) ASC, date_received DESC, id DESC",
         };
+        // Pinned first (as in Outlook), so they're in the first page however
+        // old they are.
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
              WHERE account_id = ?{filter}
-             ORDER BY {order}
+             ORDER BY is_pinned DESC, {order}
              LIMIT ? OFFSET ?"
         );
         let mut q = sqlx::query_as::<_, SummaryRow>(&sql).bind(account_id);

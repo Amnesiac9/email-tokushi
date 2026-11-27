@@ -393,3 +393,15 @@ async fn full_text_search_across_folders() {
     store.delete_message(id).await.unwrap();
     assert!(find("zebra").await.is_empty());
 }
+
+#[tokio::test]
+async fn pinned_messages_come_first_whatever_their_age() {
+    let store = store_with_account().await;
+    let mut old = remote("1", "2025-01-01T00:00:00+00:00");
+    old.flags.pinned = true;
+    store.upsert_remote("a", "INBOX", &[old, remote("2", "2026-01-02T00:00:00+00:00"), remote("3", "2026-01-03T00:00:00+00:00")]).await.unwrap();
+    let first = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap();
+    assert_eq!(first[0].subject, "msg 1");
+    let rest = store.list_messages("a", "INBOX", MessageQuery::default(), 1, 10).await.unwrap();
+    assert_eq!(rest.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 3", "msg 2"]);
+}
