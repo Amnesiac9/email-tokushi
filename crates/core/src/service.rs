@@ -423,6 +423,12 @@ impl MailService {
 
     /// Save locally, then upload to the server's Drafts folder in the background.
     pub async fn save_draft(&self, draft: DraftInput) -> ApiResult<()> {
+        // Switched to sending from another account: drop the old server copy.
+        if let Some((old_account, Some(old_remote))) = self.store.draft_owner(&draft.id).await? {
+            if old_account != draft.account_id {
+                self.delete_server_draft(&old_account, old_remote).await;
+            }
+        }
         self.store.upsert_draft(&draft).await?;
         if draft.to_address.trim().is_empty() || draft.subject.trim().is_empty() {
             return Ok(());
@@ -470,18 +476,22 @@ impl MailService {
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
         let remote_id = self.store.draft_remote_id(id).await?.flatten();
         self.store.delete_draft(account_id, id).await?;
-        let Some(remote_id) = remote_id else { return Ok(()) };
-        let Some(drafts_folder) = self.store.folder_by_special_use(account_id, "Drafts").await? else {
-            return Ok(());
-        };
-        let provider = self.provider(account_id).await?;
+        if let Some(remote_id) = remote_id {
+            self.delete_server_draft(account_id, remote_id).await;
+        }
+        Ok(())
+    }
+
+    /// Delete a draft's server copy in the background (best effort).
+    async fn delete_server_draft(&self, account_id: &str, remote_id: String) {
+        let Ok(Some(drafts_folder)) = self.store.folder_by_special_use(account_id, "Drafts").await else { return };
+        let Ok(provider) = self.provider(account_id).await else { return };
         tokio::spawn(async move {
             let mref = MessageRef { folder_id: drafts_folder.id, remote_id };
             if let Err(e) = provider.delete_permanently(&mref).await {
                 tracing::warn!(error = %format!("{e:#}"), "couldn't delete the server copy of a draft");
             }
         });
-        Ok(())
     }
 
     /// Send a message.  Returns the outbox id.

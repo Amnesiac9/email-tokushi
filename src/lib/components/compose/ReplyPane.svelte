@@ -80,7 +80,25 @@
     {#if isNewEmail}
       <div class="reply-field-row">
         <span class="reply-field-label">From</span>
-        <span class="reply-field-from">{fromEmail}</span>
+        {#if accountStore.accounts.length > 1}
+          <select
+            class="reply-field-from-select"
+            value={draft.accountId}
+            disabled={draftStore.sending}
+            onchange={(e) => draftStore.changeAccount(draft.id, (e.target as HTMLSelectElement).value)}
+            title="Send from"
+          >
+            {#each accountStore.accounts as account (account.id)}
+              <option value={account.id}>
+                {account.display_name && account.display_name !== account.email
+                  ? `${account.display_name} <${account.email}>`
+                  : account.email}
+              </option>
+            {/each}
+          </select>
+        {:else}
+          <span class="reply-field-from">{fromEmail}</span>
+        {/if}
       </div>
     {/if}
     <div class="reply-field-row">
@@ -124,14 +142,16 @@
 
   <!-- ── Editor area ─────────────────────────────────────────────────────────── -->
   <div class="reply-editor-area">
-    <RichTextEditor
-      plaintextMode={!draft.isHtmlCapable}
-      disabled={draftStore.sending}
-      initialHtml={draft.bodyHtml}
-      onUpdate={(html, text) => {
-        draftStore.updateDraft(draft.id, { bodyHtml: html, bodyText: text });
-      }}
-    />
+    {#key draft.editorRevision ?? 0}
+      <RichTextEditor
+        plaintextMode={!draft.isHtmlCapable}
+        disabled={draftStore.sending}
+        initialHtml={draft.bodyHtml}
+        onUpdate={(html, text) => {
+          draftStore.updateDraft(draft.id, { bodyHtml: html, bodyText: text });
+        }}
+      />
+    {/key}
   </div>
 
   <!-- ── Send footer ─────────────────────────────────────────────────────────── -->
@@ -139,7 +159,7 @@
     <button
       class="reply-send-btn"
       disabled={draftStore.sending}
-      onclick={() => draftStore.send(accountStore.activeAccountId ?? '')}
+      onclick={() => draftStore.send()}
     >
       {#if draftStore.sending}
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="spin">
@@ -182,7 +202,7 @@
       <button
         class="modal-btn modal-btn-primary"
         disabled={draftStore.sending}
-        onclick={() => draftStore.send(accountStore.activeAccountId ?? '')}
+        onclick={() => draftStore.send()}
       >Retry</button>
     {/snippet}
   </Modal>
@@ -292,6 +312,27 @@
   }
 
   .reply-field-input:disabled { opacity: 0.5; }
+
+  .reply-field-from-select {
+    flex: 1;
+    min-width: 0;
+    padding: 2px 4px;
+    margin-left: -4px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .reply-field-from-select:hover,
+  .reply-field-from-select:focus {
+    border-color: var(--border-muted);
+    background: var(--bg-overlay);
+    outline: none;
+  }
 
   .reply-field-from {
     flex: 1;

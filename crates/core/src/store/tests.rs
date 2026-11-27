@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{Flags, Folder, MessageBody, MessageQuery, MessageSort};
+use crate::types::{DraftInput, Flags, Folder, MessageBody, MessageQuery, MessageSort};
 
 fn remote(id: &str, date: &str) -> RemoteMessage {
     RemoteMessage {
@@ -404,4 +404,39 @@ async fn pinned_messages_come_first_whatever_their_age() {
     assert_eq!(first[0].subject, "msg 1");
     let rest = store.list_messages("a", "INBOX", MessageQuery::default(), 1, 10).await.unwrap();
     assert_eq!(rest.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 3", "msg 2"]);
+}
+
+#[tokio::test]
+async fn moving_a_draft_to_another_account_forgets_its_server_copy() {
+    let store = store_with_account().await;
+    store
+        .insert_account(&Account {
+            id: "b".into(),
+            email: "b@x.y".into(),
+            display_name: "B".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    let mut d = DraftInput {
+        id: "d1".into(),
+        account_id: "a".into(),
+        reply_to_id: None,
+        folder_id: None,
+        to_address: "x@y.z".into(),
+        subject: "hi".into(),
+        body_html: None,
+        body_text: "body".into(),
+        in_reply_to: None,
+        is_html_capable: true,
+    };
+    store.upsert_draft(&d).await.unwrap();
+    store.set_draft_remote_id("d1", "R1").await.unwrap();
+    store.upsert_draft(&d).await.unwrap();
+    assert_eq!(store.draft_owner("d1").await.unwrap(), Some(("a".into(), Some("R1".into()))), "same account keeps it");
+
+    d.account_id = "b".into();
+    store.upsert_draft(&d).await.unwrap();
+    assert_eq!(store.draft_owner("d1").await.unwrap(), Some(("b".into(), None)));
 }

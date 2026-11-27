@@ -16,6 +16,10 @@ impl Store {
                  body_html, body_text, in_reply_to, is_html_capable, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
              ON CONFLICT(id) DO UPDATE SET
+                -- Sending from another account: the old server copy isn't ours.
+                remote_id       = CASE WHEN drafts.account_id = excluded.account_id
+                                       THEN drafts.remote_id END,
+                account_id      = excluded.account_id,
                 to_address      = excluded.to_address,
                 subject         = excluded.subject,
                 body_html       = excluded.body_html,
@@ -37,6 +41,14 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Account and server id of a saved draft.
+    pub async fn draft_owner(&self, id: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(sqlx::query_as("SELECT account_id, remote_id FROM drafts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
     }
 
     /// The draft's server id: `None` if the draft no longer exists locally,

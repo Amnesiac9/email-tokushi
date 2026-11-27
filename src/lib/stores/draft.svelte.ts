@@ -19,6 +19,8 @@ export interface Draft {
   plainTextWarningShown: boolean;
   savedAt:               number | null;  // unix ms
   isDirty:               boolean;
+  /** Bumped when the body is replaced programmatically (editor remounts). */
+  editorRevision?:       number;
 }
 
 // ── HTML pre-processing for outbound email ────────────────────────────────────
@@ -132,14 +134,36 @@ class DraftStore {
 
   // ── Open / restore ────────────────────────────────────────────────────────
 
-  /** Open a blank new-email compose pane. */
-  openNew(accountId: string) {
-    const id = crypto.randomUUID();
+  /** Body a new email starts with for an account (its signature, if any). */
+  private newEmailBody(accountId: string): string {
     const acctSettings = settingsStore.getAccountSettings(accountId);
-    const useHtml = settingsStore.general.defaultFormat === 'html';
     const sig = acctSettings.signature && (acctSettings.signatureMode === 'new' || acctSettings.signatureMode === 'all')
       ? acctSettings.signature
       : '';
+    return sig ? `<p><br></p>${sig}` : '';
+  }
+
+  /**
+   * Send a new email from another account.  An untouched body switches to
+   * the new account's signature; anything typed is kept.
+   */
+  changeAccount(id: string, accountId: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft || draft.accountId === accountId || draft.replyToId !== null) return;
+    const untouched = draft.bodyHtml === this.newEmailBody(draft.accountId);
+    draft.accountId = accountId;
+    if (untouched) {
+      draft.bodyHtml = this.newEmailBody(accountId);
+      draft.editorRevision = (draft.editorRevision ?? 0) + 1;
+    }
+    draft.isDirty = true;
+    this.scheduleAutoSave(id);
+  }
+
+  /** Open a blank new-email compose pane. */
+  openNew(accountId: string) {
+    const id = crypto.randomUUID();
+    const useHtml = settingsStore.general.defaultFormat === 'html';
     const draft: Draft = {
       id,
       accountId,
@@ -147,7 +171,7 @@ class DraftStore {
       folderId:              null,
       toAddress:             '',
       subject:               '',
-      bodyHtml:              sig ? `<p><br></p>${sig}` : '',
+      bodyHtml:              this.newEmailBody(accountId),
       bodyText:              '',
       inReplyTo:             null,
       isHtmlCapable:         useHtml,
@@ -391,7 +415,8 @@ class DraftStore {
 
   // ── Send ──────────────────────────────────────────────────────────────────
 
-  async send(accountId: string) {
+  /** Send the open draft from its own account. */
+  async send() {
     const draft = this.activeDraft;
     if (!draft) return;
 
@@ -401,7 +426,7 @@ class DraftStore {
 
     try {
       await api.sendMessage({
-        account_id:  accountId,
+        account_id:  draft.accountId,
         to_address:  draft.toAddress,
         subject:     draft.subject,
         body_html:   draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
