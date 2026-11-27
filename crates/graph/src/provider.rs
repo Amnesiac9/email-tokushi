@@ -321,6 +321,11 @@ impl MailProvider for GraphProvider {
         self.create_draft(msg).await.map(Some)
     }
 
+    /// A delta request on an unchanged Inbox is a few hundred bytes.
+    fn inbox_check_interval(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(60))
+    }
+
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {
         // Send the server draft itself, so no stray copy stays in Drafts.
         if let Some(id) = draft_remote_id {

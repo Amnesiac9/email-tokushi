@@ -49,14 +49,25 @@ impl AccountEngine {
         self.publish(|s| s.last_synced_at = last);
 
         self.cycle().await;
+        let mut last_full = Instant::now();
 
         loop {
             let interval = match self.store.sync_settings(&self.account_id).await {
                 Ok(s) => s.sync_mode.poll_interval(),
                 Err(_) => Duration::from_secs(1800),
             };
+            let until_full = interval.saturating_sub(last_full.elapsed());
+            let check = inbox_check(self.provider.inbox_check_interval(), interval);
+            let wait = check.map_or(until_full, |c| c.min(until_full));
             tokio::select! {
-                _ = tokio::time::sleep(interval) => self.cycle().await,
+                _ = tokio::time::sleep(wait) => {
+                    if last_full.elapsed() >= interval {
+                        self.cycle().await;
+                        last_full = Instant::now();
+                    } else {
+                        self.check_inbox().await;
+                    }
+                }
                 trigger = self.trigger_rx.recv() => match trigger {
                     Some(first) => self.handle_triggers(first).await,
                     None => break,
@@ -100,6 +111,30 @@ impl AccountEngine {
                 self.sync_single(&id).await;
             }
         }
+    }
+
+    /// Quick Inbox sync between full cycles.  Quiet: no "syncing" state, so
+    /// the UI doesn't flicker every minute; only failures are reported.
+    async fn check_inbox(&mut self) {
+        let folders = self.store.folders(&self.account_id).await.unwrap_or_default();
+        let Some((inbox, _)) = sync_order(&folders).into_iter().next().filter(|(_, priority)| *priority) else {
+            return;
+        };
+        let inbox = inbox.clone();
+        let since = self.window().await;
+        if let Err(e) = self.sync_folder(&inbox, since, true).await {
+            tracing::warn!(account_id = %self.account_id, error = %format!("{e:#}"), "inbox check failed");
+            if fatal(&e) {
+                self.publish(|s| {
+                    s.state = SyncState::Error;
+                    s.error = Some(format!("{e:#}"));
+                });
+            }
+        }
+        self.publish(|s| {
+            s.folder_id = None;
+            s.progress = None;
+        });
     }
 
     /// One user-requested folder, outside a full cycle.
@@ -258,6 +293,13 @@ impl AccountEngine {
         }
         Ok(())
     }
+}
+
+/// Interval for quick Inbox checks: the provider's, when the user's polling
+/// mode is a frequent one (10 or 30 minutes) and the check is shorter.
+pub(crate) fn inbox_check(provider: Option<Duration>, full_interval: Duration) -> Option<Duration> {
+    let frequent_mode = full_interval <= Duration::from_secs(30 * 60);
+    provider.filter(|c| frequent_mode && *c < full_interval)
 }
 
 /// `first` followed by `queued`, without repeats, in arrival order.

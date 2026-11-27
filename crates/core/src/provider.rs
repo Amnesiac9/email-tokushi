@@ -167,6 +167,13 @@ pub trait MailProvider: Send + Sync {
     /// sent (from `save_draft`), which providers may send directly.
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
 
+    /// How often the Inbox can be checked between full sync cycles, for
+    /// providers where an up-to-date folder costs next to nothing to check
+    /// (Graph delta).  `None`: only full cycles.
+    fn inbox_check_interval(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}
 }
