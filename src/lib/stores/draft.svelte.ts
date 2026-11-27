@@ -1,4 +1,4 @@
-import { api, errorMessage, type Draft as DraftRow } from '$lib/api';
+import { api, errorMessage, isErrorKind, type Draft as DraftRow } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -419,7 +419,11 @@ class DraftStore {
       this.activeDraftId    = null;
       this.composeFullscreen = false;
     } catch (err) {
-      this.sendError       = 'Your reply could not be sent. Check your connection and try again.';
+      this.sendError = isErrorKind(err, 'auth')
+        ? 'Your message could not be sent: the account needs you to sign in again (Settings → account → Sign in again).'
+        : isErrorKind(err, 'network')
+          ? 'Your message could not be sent. Check your connection and try again.'
+          : 'Your message could not be sent.';
       this.sendErrorDetail = errorMessage(err);
     } finally {
       this.sending = false;
