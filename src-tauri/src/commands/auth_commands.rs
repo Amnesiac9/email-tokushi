@@ -62,7 +62,7 @@ pub async fn start_oauth(
 
     // Start background sync for the new account
     if let Err(e) = state.sync_manager.start_account(&account.id).await {
-        eprintln!("[sync] failed to start new account {}: {}", account.id, e);
+        tracing::warn!("failed to start new account {}: {}", account.id, e);
     }
 
     Ok(account)
@@ -140,10 +140,8 @@ pub async fn request_graph_consent(
         .await
         .map_err(|e| e.to_string())?;
 
-    eprintln!(
-        "[request_graph_consent] Graph consent obtained for account {}",
-        account_id
-    );
+    tracing::info!("Graph consent obtained for account {}",
+        account_id);
     Ok(())
 }
 

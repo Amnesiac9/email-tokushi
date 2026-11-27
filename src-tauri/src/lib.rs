@@ -19,16 +19,18 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 pub fn run() {
     init_tracing();
+    // Pin rustls to ring for any dependency that uses the process-default provider.
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            eprintln!("[single-instance] callback fired, argv = {:?}", argv);
+            tracing::debug!(args = argv.len(), "single-instance callback");
             // On Linux, the OS launches a new process for deep links — single-instance
             // forwards argv here so we can extract the tokushi:// URL ourselves.
             for arg in &argv {
                 if arg.starts_with("tokushi://") {
-                    eprintln!("[single-instance] found deep link: {}", arg);
+                    tracing::debug!("deep link forwarded from second instance");
                     handle_deep_link(app, arg);
                     break;
                 }
@@ -63,7 +65,7 @@ pub fn run() {
             // Bootstrap background sync for all accounts (non-blocking)
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = sync_manager.start_all().await {
-                    eprintln!("[sync] start_all failed: {}", e);
+                    tracing::warn!("start_all failed: {}", e);
                 }
             });
 
@@ -118,18 +120,18 @@ fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let default = if cfg!(debug_assertions) { "warn,tokushi_lib=debug" } else { "warn,tokushi_lib=info" };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
-    eprintln!("[deep-link] handle_deep_link called with: {}", url);
+    tracing::debug!("handling deep link");
     let parsed = match url::Url::parse(url) {
         Ok(u) => u,
-        Err(e) => { eprintln!("[deep-link] URL parse error: {}", e); return; }
+        Err(e) => { tracing::warn!("URL parse error: {}", e); return; }
     };
 
     if parsed.scheme() != "tokushi" {
-        eprintln!("[deep-link] wrong scheme: {}", parsed.scheme());
+        tracing::warn!("wrong scheme: {}", parsed.scheme());
         return;
     }
 
@@ -161,7 +163,7 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
         if is_graph {
             let mut guard = pending_graph_arc.lock().await;
             let Some(pending) = guard.take() else {
-                eprintln!("[deep-link] Graph consent callback but no pending_graph waiter");
+                tracing::warn!("Graph consent callback but no pending_graph waiter");
                 return;
             };
 
@@ -179,7 +181,7 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &str) {
         } else {
             let mut guard = pending_oauth_arc.lock().await;
             let Some(pending) = guard.take() else {
-                eprintln!("[deep-link] OAuth callback but no pending_oauth waiter");
+                tracing::warn!("OAuth callback but no pending_oauth waiter");
                 return;
             };
 

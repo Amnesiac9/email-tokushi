@@ -1,12 +1,33 @@
-use anyhow::Result;
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{Context, Result};
 use async_imap::Session;
 use tokio::net::TcpStream;
-use tokio_native_tls::TlsStream;
+use tokio_rustls::{client::TlsStream, rustls, TlsConnector};
 
 pub type ImapSession = Session<TlsStream<TcpStream>>;
 
 const IMAP_HOST: &str = "outlook.office365.com";
 const IMAP_PORT: u16 = 993;
+
+/// Shared rustls client config (ring provider + Mozilla root store).
+pub fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots = rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("ring supports the default TLS versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Arc::new(config)
+        })
+        .clone()
+}
 
 // ── XOAUTH2 SASL authenticator ────────────────────────────────────────────────
 
@@ -22,15 +43,10 @@ impl async_imap::Authenticator for XOAuth2 {
     fn process(&mut self, challenge: &[u8]) -> Self::Response {
         if !self.sent {
             self.sent = true;
-            eprintln!("[imap] process() called (challenge len={})", challenge.len());
-            let payload = format!(
-                "user={}\x01auth=Bearer {}\x01\x01",
-                self.user, self.access_token
-            );
-            eprintln!("[imap] sending payload len={}", payload.len());
-            payload.into_bytes()
+            format!("user={}\x01auth=Bearer {}\x01\x01", self.user, self.access_token).into_bytes()
         } else {
-            eprintln!("[imap] XOAUTH2 server error: {}", String::from_utf8_lossy(challenge));
+            // Second challenge = server error details (JSON); reply empty to finish.
+            tracing::warn!(details = %String::from_utf8_lossy(challenge), "XOAUTH2 rejected");
             b"*".to_vec()
         }
     }
@@ -39,17 +55,17 @@ impl async_imap::Authenticator for XOAuth2 {
 // ── Connect ───────────────────────────────────────────────────────────────────
 
 pub async fn connect(email: &str, access_token: &str) -> Result<ImapSession> {
-    eprintln!("[imap] TCP connecting to {}:{}", IMAP_HOST, IMAP_PORT);
-    let tcp = TcpStream::connect((IMAP_HOST, IMAP_PORT)).await
-        .map_err(|e| { eprintln!("[imap] TCP FAILED: {}", e); e })?;
+    tracing::debug!(host = IMAP_HOST, "IMAP connecting");
+    let tcp = TcpStream::connect((IMAP_HOST, IMAP_PORT))
+        .await
+        .context("IMAP TCP connect failed")?;
 
-    eprintln!("[imap] TCP OK, TLS handshake...");
-    let cx = native_tls::TlsConnector::new()?;
-    let cx = tokio_native_tls::TlsConnector::from(cx);
-    let tls = cx.connect(IMAP_HOST, tcp).await
-        .map_err(|e| { eprintln!("[imap] TLS FAILED: {}", e); e })?;
+    let server_name = rustls::pki_types::ServerName::try_from(IMAP_HOST.to_string())?;
+    let tls = TlsConnector::from(tls_config())
+        .connect(server_name, tcp)
+        .await
+        .context("IMAP TLS handshake failed")?;
 
-    eprintln!("[imap] TLS OK, reading greeting...");
     let mut client = async_imap::Client::new(tls);
 
     // async_imap requires the greeting to be consumed before any command is sent
@@ -57,9 +73,8 @@ pub async fn connect(email: &str, access_token: &str) -> Result<ImapSession> {
         .read_response()
         .await
         .ok_or_else(|| anyhow::anyhow!("IMAP: no greeting from server"))?
-        .map_err(|e| anyhow::anyhow!("IMAP greeting error: {}", e))?;
+        .context("IMAP greeting error")?;
 
-    eprintln!("[imap] greeting OK, XOAUTH2 authenticate...");
     let auth = XOAuth2 {
         user: email.to_string(),
         access_token: access_token.to_string(),
@@ -69,11 +84,18 @@ pub async fn connect(email: &str, access_token: &str) -> Result<ImapSession> {
     let session = client
         .authenticate("XOAUTH2", auth)
         .await
-        .map_err(|(err, _)| {
-            eprintln!("[imap] AUTH FAILED: {}", err);
-            anyhow::anyhow!("IMAP auth failed: {}", err)
-        })?;
+        .map_err(|(err, _)| anyhow::Error::new(err).context("IMAP auth failed"))?;
 
-    eprintln!("[imap] AUTH OK");
+    tracing::debug!("IMAP authenticated");
     Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tls_config_builds_and_is_shared() {
+        let a = super::tls_config();
+        let b = super::tls_config();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+    }
 }

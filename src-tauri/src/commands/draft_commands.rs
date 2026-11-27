@@ -48,7 +48,7 @@ pub async fn save_draft(
     .await
     .map_err(|e| format!("Failed to save draft locally: {}", e))?;
 
-    eprintln!("[save_draft] local persist ok, id={}", id);
+    tracing::debug!("local persist ok, id={}", id);
 
     // ── 2. IMAP UPSERT — best-effort, non-fatal ───────────────────────────────
     // Only attempt if we have enough info to build a valid RFC 2822 message.
@@ -85,11 +85,11 @@ async fn try_imap_append(
     // Sender info
     let accounts = match queries::get_accounts(&state.db).await {
         Ok(a) => a,
-        Err(e) => { eprintln!("[save_draft] account lookup failed: {}", e); return; }
+        Err(e) => { tracing::warn!("account lookup failed: {}", e); return; }
     };
     let account = match accounts.iter().find(|a| a.id == account_id) {
         Some(a) => a.clone(),
-        None => { eprintln!("[save_draft] account not found"); return; }
+        None => { tracing::warn!("account not found"); return; }
     };
 
     // Build RFC 2822 bytes via lettre
@@ -104,18 +104,18 @@ async fn try_imap_append(
     };
     let msg = match send::build_message(&params) {
         Ok(m) => m,
-        Err(e) => { eprintln!("[save_draft] build_message failed: {}", e); return; }
+        Err(e) => { tracing::warn!("build_message failed: {}", e); return; }
     };
     let bytes = msg.0.formatted();
 
     // Find the Drafts folder name from cache
     let folders = match queries::get_cached_folders(&state.db, account_id).await {
         Ok(f) => f,
-        Err(e) => { eprintln!("[save_draft] folder cache failed: {}", e); return; }
+        Err(e) => { tracing::warn!("folder cache failed: {}", e); return; }
     };
     let drafts_folder = match folders.iter().find(|f| f.special_use.as_deref() == Some("Drafts")) {
         Some(f) => f.name.clone(),
-        None => { eprintln!("[save_draft] no Drafts folder found in cache"); return; }
+        None => { tracing::warn!("no Drafts folder found in cache"); return; }
     };
 
     // UPSERT (delete previous copy, then append new one).  Idempotent: a
@@ -148,7 +148,7 @@ pub async fn delete_draft(
     queries::draft_delete(&state.db, &id, &account_id)
         .await
         .map_err(|e| format!("Failed to delete draft: {}", e))?;
-    eprintln!("[delete_draft] deleted id={}", id);
+    tracing::debug!("deleted id={}", id);
     Ok(())
 }
 

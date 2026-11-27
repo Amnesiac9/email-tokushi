@@ -79,9 +79,7 @@ pub async fn set_flag_status(
         .await?
         .error_for_status()?;
 
-    eprintln!(
-        "[graph::set_flag_status] flagStatus={:?} for msgId={:?} → ok",
-        flag_status, internet_message_id
-    );
+    tracing::debug!("flagStatus={:?} for msgId={:?} → ok",
+        flag_status, internet_message_id);
     Ok(())
 }

@@ -110,26 +110,22 @@ pub async fn set_message_completed(
                 let flag_status = if completed { "complete" } else { "notFlagged" };
                 if let Err(e) = graph::set_flag_status(&graph_token, message_id, flag_status).await {
                     // Non-fatal: Graph may not find the message (e.g. wrong folder/account).
-                    eprintln!("[set_message_completed] Graph update failed (non-fatal): {}", e);
+                    tracing::warn!("Graph update failed (non-fatal): {}", e);
                 }
             }
             Ok(None) => {
-                eprintln!(
-                    "[set_message_completed] Graph token unavailable for {} — \
+                tracing::warn!("Graph token unavailable for {} — \
                      re-authenticate to enable full new-Outlook sync",
-                    account_id
-                );
+                    account_id);
             }
             Err(e) => {
-                eprintln!("[set_message_completed] Graph token error (non-fatal): {}", e);
+                tracing::warn!("Graph token error (non-fatal): {}", e);
             }
         }
     } else {
-        eprintln!(
-            "[set_message_completed] no internet_message_id cached for uid={} — \
+        tracing::debug!("no internet_message_id cached for uid={} — \
              refresh the message list once to populate it",
-            uid
-        );
+            uid);
     }
 
     // ── 3. IMAP keyword (classic Outlook / other clients) ────────────────────

@@ -107,14 +107,14 @@ pub async fn send_reply(
             // Delete the local draft so it no longer appears as a backgrounded tab.
             if let Some(did) = &draft_id {
                 queries::draft_delete(&state.db, did, &account_id).await.ok();
-                eprintln!("[send_reply] draft {} deleted after send", did);
+                tracing::debug!("draft {} deleted after send", did);
             }
-            eprintln!("[send_reply] sent successfully, outbox_id={}", outbox_id);
+            tracing::info!("sent successfully, outbox_id={}", outbox_id);
             Ok(outbox_id)
         }
         Err(e) => {
             let msg = e.to_string();
-            eprintln!("[send_reply] SMTP error: {}", msg);
+            tracing::warn!("SMTP error: {}", msg);
             queries::outbox_set_status(&state.db, &outbox_id, "failed", Some(&msg))
                 .await
                 .ok();

@@ -30,3 +30,17 @@ pub async fn send_via_smtp(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// lettre must build its STARTTLS parameters with the rustls backend.
+    #[test]
+    fn smtp_transport_builds_with_rustls() {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(SMTP_HOST)
+            .expect("STARTTLS relay")
+            .port(SMTP_PORT)
+            .build::<Tokio1Executor>();
+    }
+}

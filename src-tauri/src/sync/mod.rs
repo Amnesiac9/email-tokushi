@@ -43,7 +43,7 @@ impl SyncManager {
         let accounts = queries::get_accounts(&self.db).await?;
         for account in accounts {
             if let Err(e) = self.start_account(&account.id).await {
-                eprintln!("[sync] failed to start account {}: {}", account.id, e);
+                tracing::warn!("failed to start account {}: {}", account.id, e);
             }
         }
         Ok(())

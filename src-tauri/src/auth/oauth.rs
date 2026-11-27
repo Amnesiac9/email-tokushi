@@ -274,10 +274,8 @@ pub async fn get_graph_token(account_id: &str) -> Result<Option<String>> {
     if !status.is_success() {
         // 400/403 usually means the user hasn't consented to Graph scopes yet.
         // Treat as "not available" rather than a hard error.
-        eprintln!(
-            "[get_graph_token] could not obtain Graph token for {}: {} — {}",
-            account_id, status, body
-        );
+        tracing::warn!("could not obtain Graph token for {}: {} — {}",
+            account_id, status, body);
         return Ok(None);
     }
 

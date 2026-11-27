@@ -184,10 +184,11 @@ pub async fn download_raw_body(
     // PEEK so opening a message doesn't implicitly set \Seen on the server;
     // read state is written explicitly according to the user's setting.
     let stream = session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?;
-    let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
-    let ok_fetches: Vec<_> = fetches.into_iter().filter_map(|r| r.ok()).collect();
+    // Propagate stream errors: a dropped connection must surface as a
+    // connection error (and be retried), not as "message not found".
+    let ok_fetches = stream.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>, _>>()?;
 
-    eprintln!("[download_raw_body] uid={} ok_fetches={}", uid, ok_fetches.len());
+    tracing::debug!("uid={} ok_fetches={}", uid, ok_fetches.len());
 
     let first = ok_fetches
         .into_iter()
@@ -199,7 +200,7 @@ pub async fn download_raw_body(
         ))?;
 
     let raw = first.body().map(|b| b.to_vec()).unwrap_or_default();
-    eprintln!("[download_raw_body] uid={} raw_len={}", uid, raw.len());
+    tracing::debug!("uid={} raw_len={}", uid, raw.len());
     Ok(raw)
 }
 
@@ -216,12 +217,10 @@ pub fn parse_body_with_images(
         .map_err(|e| anyhow::anyhow!("MIME parse error: {}", e))?;
 
     let (html, text) = extract_body_parts(&parsed);
-    eprintln!(
-        "[parse_body_with_images] ct={:?} html={} text={}",
+    tracing::debug!("ct={:?} html={} text={}",
         parsed.ctype.mimetype,
         html.as_deref().map(|s| s.len()).unwrap_or(0),
-        text.as_deref().map(|s| s.len()).unwrap_or(0),
-    );
+        text.as_deref().map(|s| s.len()).unwrap_or(0),);
 
     let mut cid_map = std::collections::HashMap::new();
     collect_cid_images_recursive(&parsed, &mut cid_map);
@@ -306,7 +305,7 @@ fn collect_cid_images_recursive(
         let b64      = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let mime_type = ct.split(';').next().unwrap_or("image/jpeg").trim();
         let data_uri = format!("data:{};base64,{}", mime_type, b64);
-        eprintln!("[collect_cid_images_recursive] cid={:?} mime={} b64_len={}", cid_key, mime_type, b64.len());
+        tracing::debug!("cid={:?} mime={} b64_len={}", cid_key, mime_type, b64.len());
         map.insert(cid_key, data_uri);
     }
 }
@@ -546,10 +545,8 @@ pub async fn store_message_flag(
         r.context("UID STORE failed")?;
     }
 
-    eprintln!(
-        "[store_message_flag] uid={} flag={} add={} → ok",
-        uid, flag, add
-    );
+    tracing::debug!("uid={} flag={} add={} → ok",
+        uid, flag, add);
     Ok(())
 }
 
@@ -587,22 +584,22 @@ pub async fn upsert_to_drafts(
             // Mark them \Deleted.
             match session.uid_store(&uid_set, "+FLAGS.SILENT (\\Deleted)").await {
                 Ok(stream) => { stream.for_each(|_| async {}).await; }
-                Err(e)     => { eprintln!("[upsert_to_drafts] uid_store failed (non-fatal): {}", e); }
+                Err(e)     => { tracing::warn!("uid_store failed (non-fatal): {}", e); }
             }
 
             // Expunge the marked messages.
             match session.expunge().await {
                 Ok(stream) => { stream.for_each(|_| async {}).await; }
-                Err(e)     => { eprintln!("[upsert_to_drafts] expunge failed (non-fatal): {}", e); }
+                Err(e)     => { tracing::warn!("expunge failed (non-fatal): {}", e); }
             }
 
-            eprintln!("[upsert_to_drafts] removed {} existing draft copy(ies)", uids.len());
+            tracing::debug!("removed {} existing draft copy(ies)", uids.len());
         }
         Ok(_)  => {} // no existing draft to replace
         Err(e) => {
             // Non-fatal: some servers may not support the HEADER search criterion.
             // We log and proceed — worst case the user gets one extra copy.
-            eprintln!("[upsert_to_drafts] SEARCH failed (non-fatal): {}", e);
+            tracing::warn!("SEARCH failed (non-fatal): {}", e);
         }
     }
 
@@ -615,7 +612,7 @@ pub async fn upsert_to_drafts(
         .await
         .context("IMAP APPEND failed")?;
 
-    eprintln!("[upsert_to_drafts] APPEND ok for draft_id={}", draft_id);
+    tracing::debug!("APPEND ok for draft_id={}", draft_id);
     Ok(())
 }
 
