@@ -104,7 +104,7 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
 
     let preview = fetch
         .text()
-        .map(|b| extract_preview_from_text_section(b))
+        .map(|text| preview_from_partial(fetch.header().unwrap_or_default(), text))
         .unwrap_or_default();
 
     // RFC 2822 Message-ID (e.g. "<ABC123@outlook.com>") — used for Graph API lookups.
@@ -240,79 +240,108 @@ fn collect_cid_images_recursive(
 
 // ── Preview extractor ─────────────────────────────────────────────────────────
 
-/// Build a short plain-text preview from raw `BODY[TEXT]` bytes.
-///
-/// For simple (non-multipart) messages, `BODY[TEXT]` is the HTML or plain-text
-/// body — easy.  For multipart messages it's the raw MIME body starting with a
-/// boundary marker (`--...`), which is not user-readable.  In that case we skip
-/// past boundary and header lines to reach the first content line.
-fn extract_preview_from_text_section(raw: &[u8]) -> String {
-    const MAX: usize = 160;
+/// What [`crate::sync`] fetches per message for the list: envelope, flags,
+/// the top-level content headers, and the first bytes of the body.
+pub(crate) const META_FETCH: &str = "(UID FLAGS ENVELOPE \
+    BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.4096>)";
 
-    let text = String::from_utf8_lossy(raw);
-    let trimmed = text.trim_start_matches(['\r', '\n'].as_slice());
-
-    if !trimmed.starts_with("--") {
-        // Not a MIME body — strip HTML tags and normalise whitespace.
-        return strip_html_for_preview(trimmed, MAX);
+/// Preview from the message's top-level content headers and the first bytes
+/// of its body (`BODY[TEXT]<0.N>`, so MIME parts may be cut off).
+/// Prefers a text/plain part; falls back to text/html.  Returns "" when
+/// nothing readable fits in the sample (e.g. an HTML head full of CSS); the
+/// preview is rebuilt from the full body when the message is opened.
+pub(crate) fn preview_from_partial(content_headers: &[u8], text: &[u8]) -> String {
+    let headers = mailparse::parse_headers(content_headers).map(|(h, _)| h).ok();
+    let get = |name: &str| headers.as_ref().and_then(|h| h.get_first_value(name)).unwrap_or_default();
+    let content_type = match get("Content-Type") {
+        ct if ct.trim().is_empty() => "text/plain".to_string(),
+        ct => ct,
+    };
+    let mut html_fallback = None;
+    if let Some(plain) = part_text(&content_type, &get("Content-Transfer-Encoding"), text, 0, &mut html_fallback) {
+        return plain;
     }
-
-    // Multipart MIME body: skip past boundary lines and per-part headers until
-    // we hit the first blank line that signals the start of an actual part body.
-    let mut past_headers = false;
-    let mut result = String::new();
-
-    'outer: for line in trimmed.lines() {
-        let l = line.trim();
-
-        if l.starts_with("--") {
-            // A new boundary (or closing boundary) — reset header-skip mode.
-            // If we already collected content, stop here.
-            if !result.is_empty() { break; }
-            past_headers = false;
-            continue;
-        }
-
-        if !past_headers {
-            if l.is_empty() {
-                past_headers = true;
-            }
-            continue;
-        }
-
-        // We are inside a part body.
-        // Skip HTML tags; treat everything else as potential preview text.
-        let plain = strip_html_for_preview(l, MAX);
-        if plain.is_empty() { continue; }
-
-        if !result.is_empty() { result.push(' '); }
-        result.push_str(&plain);
-
-        if result.len() >= MAX { break 'outer; }
-    }
-
-    result.chars().take(MAX).collect()
+    html_fallback.unwrap_or_default()
 }
 
-/// Very fast, heuristic HTML-tag stripper for preview generation.
-/// Does not need to be perfect — just readable.
-fn strip_html_for_preview(html: &str, max: usize) -> String {
-    let mut out = String::with_capacity(html.len().min(max * 2));
-    let mut in_tag = false;
+/// Walk a (possibly truncated) MIME entity.  Returns the first non-empty
+/// text/plain preview; remembers the first HTML preview in `html`.
+fn part_text(content_type: &str, cte: &str, body: &[u8], depth: u8, html: &mut Option<String>) -> Option<String> {
+    let ctype = mailparse::parse_content_type(content_type);
+    let mime = ctype.mimetype.to_ascii_lowercase();
 
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => { in_tag = false; out.push(' '); }
-            _ if !in_tag => out.push(c),
-            _ => {}
+    if mime.starts_with("multipart/") {
+        let boundary = ctype.params.get("boundary")?;
+        if depth > 4 {
+            return None;
         }
-        if out.len() > max * 2 { break; } // rough cap before whitespace collapse
+        let delimiter = format!("--{boundary}");
+        // The first chunk is the preamble ("This is a multi-part message...").
+        for chunk in split_bytes(body, delimiter.as_bytes()).skip(1) {
+            if chunk.starts_with(b"--") {
+                break; // closing delimiter
+            }
+            let chunk = chunk.strip_prefix(b"\r\n").or_else(|| chunk.strip_prefix(b"\n")).unwrap_or(chunk);
+            let Ok((headers, offset)) = mailparse::parse_headers(chunk) else { continue };
+            let ct = headers.get_first_value("Content-Type").unwrap_or_else(|| "text/plain".into());
+            let enc = headers.get_first_value("Content-Transfer-Encoding").unwrap_or_default();
+            if let Some(found) = part_text(&ct, &enc, &chunk[offset.min(chunk.len())..], depth + 1, html) {
+                return Some(found);
+            }
+        }
+        return None;
     }
 
-    // Collapse whitespace and trim
-    let collapsed: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(max).collect()
+    let is_html = mime == "text/html";
+    if mime != "text/plain" && !is_html {
+        return None; // attachments, images, message/rfc822, ...
+    }
+    let decoded = decode_part(content_type, cte, body)?;
+    if is_html {
+        if html.is_none() {
+            let text = tokushi_core::preview::snippet(&tokushi_core::preview::html_to_text(&decoded));
+            if !text.is_empty() {
+                *html = Some(text);
+            }
+        }
+        None
+    } else {
+        Some(tokushi_core::preview::snippet(&decoded)).filter(|t| !t.is_empty())
+    }
+}
+
+/// Decode a possibly truncated leaf part (transfer encoding + charset) by
+/// handing mailparse a minimal message built from its headers.
+fn decode_part(content_type: &str, cte: &str, body: &[u8]) -> Option<String> {
+    // Drop a partial last line so base64 / quoted-printable stay decodable.
+    let complete = match body.iter().rposition(|&b| b == b'\n') {
+        Some(i) if cte.trim().eq_ignore_ascii_case("base64") => &body[..=i],
+        _ => body,
+    };
+    let mut raw = format!("Content-Type: {content_type}\r\n").into_bytes();
+    if !cte.trim().is_empty() {
+        raw.extend_from_slice(format!("Content-Transfer-Encoding: {cte}\r\n").as_bytes());
+    }
+    raw.extend_from_slice(b"\r\n");
+    raw.extend_from_slice(complete);
+    mailparse::parse_mail(&raw).ok()?.get_body().ok()
+}
+
+fn split_bytes<'a>(haystack: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
+    let mut rest = Some(haystack);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        match current.windows(needle.len()).position(|w| w == needle) {
+            Some(i) => {
+                rest = Some(&current[i + needle.len()..]);
+                Some(&current[..i])
+            }
+            None => {
+                rest = None;
+                Some(current)
+            }
+        }
+    })
 }
 
 // ── Transfer encoding decoders (used by decode_mime_text only) ────────────────
@@ -444,6 +473,32 @@ fn parse_date(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_skips_html_head_and_decodes_quoted_printable() {
+        let headers = b"Content-Type: text/html; charset=windows-1252\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
+        let text = b"<html><head><title>Chewy.com =96 Autoship</title><style>body, table tr, table td, a,=\r\nspan { font-family: x }</style></head><body><p>Your Autoship order ships =\r\nsoon &amp; more</p>";
+        assert_eq!(preview_from_partial(headers, text), "Your Autoship order ships soon & more");
+    }
+
+    #[test]
+    fn preview_prefers_plain_part_of_multipart() {
+        let headers = b"Content-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n";
+        let text = b"This is a multi-part message in MIME format.\r\n--b1\r\nContent-Type: text/html\r\n\r\n<p>html version</p>\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gZnJvbSB0aGUgcGxhaW4gcGFydA==\r\n--b1--\r\n";
+        assert_eq!(preview_from_partial(headers, text), "Hello from the plain part");
+    }
+
+    #[test]
+    fn preview_handles_nested_and_truncated_parts() {
+        let headers = b"Content-Type: multipart/mixed; boundary=outer\r\n\r\n";
+        let text = b"--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<div>Only html, cut off mid-sent";
+        assert_eq!(preview_from_partial(headers, text), "Only html, cut off mid-sent");
+    }
+
+    #[test]
+    fn preview_without_content_headers_is_plain_text() {
+        assert_eq!(preview_from_partial(b"", b"Just   some\r\ntext"), "Just some text");
+    }
 
     #[test]
     fn parse_date_normalises_to_utc() {

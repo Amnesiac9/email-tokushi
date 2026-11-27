@@ -16,10 +16,15 @@ use tokushi_core::types::Flags;
 use tokushi_core::MailError;
 
 use crate::conn::ImapSession;
-use crate::parse::{flags_from_fetch, parse_message_meta};
+use crate::parse::{flags_from_fetch, parse_message_meta, META_FETCH};
 
 /// Messages fetched per round trip; each batch is shown as soon as it lands.
 const BATCH: usize = 100;
+
+/// Version of the metadata [`fetch_meta`] produces.  Bump it when parsing
+/// improves (e.g. previews): folders synced with an older version re-fetch
+/// metadata for their cached messages once.
+const META_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "since", rename_all = "snake_case")]
@@ -50,6 +55,9 @@ pub struct Cursor {
     /// before windows were tracked; those are assumed to match the current one.
     #[serde(default)]
     pub window:       Option<Window>,
+    /// [`META_VERSION`] the cached metadata was produced with.
+    #[serde(default)]
+    pub meta_version: u32,
 }
 
 fn imap_date(d: NaiveDate) -> String {
@@ -126,6 +134,13 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
                 fetch_into(session, uids, sink).await?;
             }
 
+            // ── Re-fetch cached metadata after a parser upgrade ──────────────
+            if c.meta_version < META_VERSION {
+                let cached: Vec<u32> = sink.cached_flags().await?.into_iter().filter_map(|(id, _)| id.parse().ok()).collect();
+                tracing::info!(folder = %folder_id, messages = cached.len(), "refreshing cached message metadata");
+                fetch_into(session, cached, sink).await?;
+            }
+
             // ── New mail ─────────────────────────────────────────────────────
             let mut last_uid = c.last_uid;
             if uid_next.is_none_or(|next| c.last_uid + 1 < next) {
@@ -148,7 +163,12 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
         }
     };
 
-    Ok(serde_json::to_value(Cursor { uid_validity: validity, last_uid, window: Some(window) })?)
+    Ok(serde_json::to_value(Cursor {
+        uid_validity: validity,
+        last_uid,
+        window: Some(window),
+        meta_version: META_VERSION,
+    })?)
 }
 
 async fn search(session: &mut ImapSession, criteria: &str) -> Result<Vec<u32>> {
@@ -178,7 +198,7 @@ async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, sink: &mut dy
 /// partial result never advances the cursor.
 pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str) -> Result<Vec<RemoteMessage>> {
     let fetches = session
-        .uid_fetch(uid_set, "(UID FLAGS ENVELOPE BODY.PEEK[TEXT]<0.200>)")
+        .uid_fetch(uid_set, META_FETCH)
         .await
         .context("UID FETCH")?
         .collect::<Vec<_>>()
@@ -259,7 +279,7 @@ mod tests {
     #[test]
     fn legacy_cursor_without_window_parses() {
         let c: Cursor = serde_json::from_value(serde_json::json!({"uid_validity": 9, "last_uid": 70})).unwrap();
-        assert_eq!((c.uid_validity, c.last_uid, c.window), (9, 70, None));
+        assert_eq!((c.uid_validity, c.last_uid, c.window, c.meta_version), (9, 70, None, 0));
         let round: Cursor = serde_json::from_value(serde_json::to_value(Cursor {
             window: Some(Window::Since(d("2026-02-03"))),
             ..c

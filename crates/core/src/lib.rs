@@ -9,6 +9,7 @@
 pub mod account;
 pub mod error;
 pub mod events;
+pub mod preview;
 pub mod provider;
 pub mod reconcile;
 pub mod secrets;

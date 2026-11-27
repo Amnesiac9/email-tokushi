@@ -137,7 +137,7 @@ impl Store {
                     is_pinned = excluded.is_pinned,
                     is_completed = excluded.is_completed,
                     has_attachments = excluded.has_attachments,
-                    preview = CASE WHEN excluded.preview = '' THEN preview ELSE excluded.preview END,
+                    preview = excluded.preview,
                     internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id)",
             )
             .bind(account_id)
@@ -305,6 +305,15 @@ impl Store {
             .await?;
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn set_preview(&self, id: i64, preview: &str) -> Result<()> {
+        sqlx::query("UPDATE messages SET preview = ? WHERE id = ?")
+            .bind(preview)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

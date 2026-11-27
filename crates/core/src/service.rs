@@ -255,6 +255,13 @@ impl MailService {
         match provider.fetch_body(&mref).await {
             Ok(fetched) => {
                 self.store.cache_body(id, &fetched.body, &fetched.inline_images).await?;
+                // The list preview came from a partial download; the full body
+                // gives an accurate one.
+                let preview = crate::preview::from_body(&fetched.body);
+                if !preview.is_empty() && preview != msg.summary.preview {
+                    self.store.set_preview(id, &preview).await?;
+                    self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
+                }
                 Ok(fetched.body)
             }
             Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => {
