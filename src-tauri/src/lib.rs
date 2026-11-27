@@ -8,7 +8,7 @@ mod state;
 mod sync;
 pub mod types;
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::Mutex;
 
@@ -18,6 +18,8 @@ use sync::SyncManager;
 use tauri_plugin_deep_link::DeepLinkExt;
 
 pub fn run() {
+    init_tracing();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -51,8 +53,8 @@ pub fn run() {
             let sync_manager = Arc::new(SyncManager::new(db.clone(), app.handle().clone()));
 
             app.manage(AppState {
-                db,
-                imap_sessions: Arc::new(Mutex::new(HashMap::new())),
+                db: db.clone(),
+                imap:          Arc::new(imap::pool::ImapPool::new(db.clone())),
                 pending_oauth: Arc::new(Mutex::new(None)),
                 pending_graph: Arc::new(Mutex::new(None)),
                 sync_manager:  sync_manager.clone(),
@@ -104,6 +106,14 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");
+}
+
+/// Log to stderr.  Override with `RUST_LOG`, e.g. `RUST_LOG=tokushi_lib=trace`.
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+    let default = if cfg!(debug_assertions) { "warn,tokushi_lib=debug" } else { "warn,tokushi_lib=info" };
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).try_init();
 }
 
 fn handle_deep_link(app: &tauri::AppHandle, url: &str) {

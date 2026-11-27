@@ -154,6 +154,7 @@ pub async fn remove_account(
 ) -> Result<(), String> {
     // Cancel background sync before removing the account from the DB
     state.sync_manager.stop_account(&account_id).await;
+    state.imap.evict(&account_id).await;
     keyring::delete_tokens(&account_id).await.ok();
     queries::delete_account(&state.db, &account_id)
         .await

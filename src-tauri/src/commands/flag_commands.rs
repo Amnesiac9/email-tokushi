@@ -5,40 +5,29 @@ use crate::{
     auth::oauth,
     db::queries,
     graph,
-    imap::{client, sync},
+    imap::sync,
     state::AppState,
 };
 
-// ── Shared session helper (same pattern as imap_commands) ─────────────────────
+const STORE_TIMEOUT: Duration = Duration::from_secs(15);
 
-async fn ensure_session(
+/// UID STORE a single flag through the account's pooled IMAP connection.
+async fn store_flag(
     state: &AppState,
     account_id: &str,
-    access_token: &str,
+    folder: &str,
+    uid: u32,
+    flag: &'static str,
+    add: bool,
 ) -> Result<(), String> {
-    let accounts = queries::get_accounts(&state.db)
+    state
+        .imap
+        .run(account_id, STORE_TIMEOUT, |s| {
+            let folder = folder.to_string();
+            Box::pin(async move { sync::store_message_flag(s, &folder, uid, flag, add).await })
+        })
         .await
-        .map_err(|e| e.to_string())?;
-
-    let email = accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .map(|a| a.email.clone())
-        .ok_or_else(|| "Account not found".to_string())?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    if !sessions.contains_key(account_id) {
-        let session = tokio::time::timeout(
-            Duration::from_secs(20),
-            client::connect(&email, access_token),
-        )
-        .await
-        .map_err(|_| "IMAP connect timed out after 20s".to_string())?
-        .map_err(|e| e.to_string())?;
-        sessions.insert(account_id.to_string(), session);
-    }
-
-    Ok(())
+        .map_err(|e| e.to_string())
 }
 
 // ── set_message_flagged ───────────────────────────────────────────────────────
@@ -61,24 +50,7 @@ pub async fn set_message_flagged(
         .map_err(|e| e.to_string())?;
 
     // Now write to IMAP.
-    let access_token = oauth::refresh_if_needed(&account_id)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
-
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        sync::store_message_flag(session, &folder, uid, "\\Flagged", flagged),
-    )
-    .await
-    .map_err(|_| "IMAP STORE timed out".to_string())?
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
+    store_flag(&state, &account_id, &folder, uid, "\\Flagged", flagged).await
 }
 
 // ── set_message_completed ─────────────────────────────────────────────────────
@@ -144,43 +116,13 @@ pub async fn set_message_completed(
     }
 
     // ── 3. IMAP keyword (classic Outlook / other clients) ────────────────────
-    let access_token = oauth::refresh_if_needed(&account_id)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
-
     if completed {
         // Remove the active follow-up flag, then add the completed keyword.
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            sync::store_message_flag(session, &folder, uid, "\\Flagged", false),
-        )
-        .await
-        .map_err(|_| "IMAP STORE timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            sync::store_message_flag(session, &folder, uid, "$FollowUpComplete", true),
-        )
-        .await
-        .map_err(|_| "IMAP STORE timed out".to_string())?
-        .map_err(|e| e.to_string())?;
+        store_flag(&state, &account_id, &folder, uid, "\\Flagged", false).await?;
+        store_flag(&state, &account_id, &folder, uid, "$FollowUpComplete", true).await
     } else {
-        tokio::time::timeout(
-            Duration::from_secs(15),
-            sync::store_message_flag(session, &folder, uid, "$FollowUpComplete", false),
-        )
-        .await
-        .map_err(|_| "IMAP STORE timed out".to_string())?
-        .map_err(|e| e.to_string())?;
+        store_flag(&state, &account_id, &folder, uid, "$FollowUpComplete", false).await
     }
-
-    Ok(())
 }
 
 // ── set_message_pinned ────────────────────────────────────────────────────────
@@ -201,22 +143,5 @@ pub async fn set_message_pinned(
         .await
         .map_err(|e| e.to_string())?;
 
-    let access_token = oauth::refresh_if_needed(&account_id)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
-
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        sync::store_message_flag(session, &folder, uid, "$Pinned", pinned),
-    )
-    .await
-    .map_err(|_| "IMAP STORE timed out".to_string())?
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
+    store_flag(&state, &account_id, &folder, uid, "$Pinned", pinned).await
 }

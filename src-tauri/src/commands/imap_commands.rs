@@ -2,44 +2,14 @@ use std::time::Duration;
 use tauri::State;
 
 use crate::{
-    auth::oauth,
     db::queries,
-    imap::{client, sync},
+    imap::sync,
     state::AppState,
     types::{Folder, MessageBody, MessageMeta},
 };
 
-// ── Shared helpers ────────────────────────────────────────────────────────────
-
-async fn ensure_session(
-    state: &AppState,
-    account_id: &str,
-    access_token: &str,
-) -> Result<(), String> {
-    let accounts = queries::get_accounts(&state.db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let email = accounts
-        .iter()
-        .find(|a| a.id == account_id)
-        .map(|a| a.email.clone())
-        .ok_or_else(|| "Account not found".to_string())?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    if !sessions.contains_key(account_id) {
-        let session = tokio::time::timeout(
-            Duration::from_secs(20),
-            client::connect(&email, access_token),
-        )
-        .await
-        .map_err(|_| "IMAP connect timed out after 20s".to_string())?
-        .map_err(|e| e.to_string())?;
-        sessions.insert(account_id.to_string(), session);
-    }
-
-    Ok(())
-}
+const LIST_TIMEOUT:  Duration = Duration::from_secs(20);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ── get_folders ───────────────────────────────────────────────────────────────
 
@@ -48,46 +18,25 @@ pub async fn get_folders(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<Vec<Folder>, String> {
-    eprintln!("[get_folders] refreshing token");
-    let access_token = oauth::refresh_if_needed(&account_id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let result = state
+        .imap
+        .run(&account_id, LIST_TIMEOUT, |s| Box::pin(sync::list_folders(s)))
+        .await;
 
-    eprintln!("[get_folders] ensuring IMAP session");
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
-
-    eprintln!("[get_folders] listing folders");
-    let imap_result = tokio::time::timeout(
-        Duration::from_secs(20),
-        sync::list_folders(session),
-    )
-    .await
-    .map_err(|_| "IMAP LIST timed out".to_string())
-    .and_then(|r| r.map_err(|e| e.to_string()));
-
-    match imap_result {
+    match result {
         Ok(folders) => {
-            eprintln!("[get_folders] got {} folders, caching", folders.len());
-            queries::cache_folders(&state.db, &account_id, &folders)
-                .await
-                .ok();
+            if let Err(e) = queries::replace_folders(&state.db, &account_id, &folders).await {
+                tracing::warn!(error = %e, "failed to cache folder list");
+            }
             Ok(folders)
         }
         Err(e) => {
-            // Try the local cache before returning an error
-            eprintln!("[get_folders] IMAP error: {}; trying cache", e);
+            // Fall back to the local cache before returning an error
+            tracing::warn!(error = %e, "IMAP LIST failed; trying cache");
             let cached = queries::get_cached_folders(&state.db, &account_id)
                 .await
                 .unwrap_or_default();
-            if !cached.is_empty() {
-                eprintln!("[get_folders] returning {} cached folders", cached.len());
-                Ok(cached)
-            } else {
-                Err(e)
-            }
+            if cached.is_empty() { Err(e.to_string()) } else { Ok(cached) }
         }
     }
 }
@@ -102,33 +51,28 @@ pub async fn get_messages(
     offset: u32,
     limit: u32,
 ) -> Result<Vec<MessageMeta>, String> {
-    let access_token = oauth::refresh_if_needed(&account_id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let result = state
+        .imap
+        .run(&account_id, FETCH_TIMEOUT, |s| {
+            let folder = folder.clone();
+            Box::pin(async move { sync::fetch_message_list(s, &folder, offset, limit).await })
+        })
+        .await;
 
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    let mut sessions = state.imap_sessions.lock().await;
-    let session = sessions.get_mut(&account_id).unwrap();
-
-    match sync::fetch_message_list(session, &folder, offset, limit).await {
+    match result {
         Ok(messages) => {
-            queries::cache_messages(&state.db, &account_id, &folder, &messages)
-                .await
-                .ok();
+            if let Err(e) = queries::cache_messages(&state.db, &account_id, &folder, &messages).await {
+                tracing::warn!(error = %e, "failed to cache message list");
+            }
             Ok(messages)
         }
         Err(e) => {
             // Fall back to the local cache so the UI isn't left empty
-            eprintln!("[get_messages] IMAP error: {}; trying cache", e);
+            tracing::warn!(error = %e, folder, "IMAP message list failed; trying cache");
             let cached = queries::get_cached_messages(&state.db, &account_id, &folder, offset, limit)
                 .await
                 .unwrap_or_default();
-            if !cached.is_empty() {
-                Ok(cached)
-            } else {
-                Err(e.to_string())
-            }
+            if cached.is_empty() { Err(e.to_string()) } else { Ok(cached) }
         }
     }
 }
@@ -162,43 +106,32 @@ pub async fn get_message_body(
     if let Ok(Some(body)) =
         queries::get_cached_body(&state.db, &account_id, &folder, uid).await
     {
-        eprintln!("[get_message_body] cache hit uid={}", uid);
+        tracing::debug!(uid, "body cache hit");
         return Ok(body);
     }
 
-    // ── 2. Cache miss → download raw bytes, then release the IMAP lock ────
-    eprintln!("[get_message_body] cache miss uid={}, fetching from IMAP", uid);
-
-    let access_token = oauth::refresh_if_needed(&account_id)
+    // ── 2. Cache miss → download raw bytes.  The pool releases the account's
+    //       connection as soon as the download finishes, so parsing and DB
+    //       writes below don't hold up other requests.
+    tracing::debug!(uid, "body cache miss, fetching from IMAP");
+    let raw: Vec<u8> = state
+        .imap
+        .run(&account_id, FETCH_TIMEOUT, |s| {
+            let folder = folder.clone();
+            Box::pin(async move { sync::download_raw_body(s, &folder, uid).await })
+        })
         .await
         .map_err(|e| e.to_string())?;
-
-    ensure_session(&state, &account_id, &access_token).await?;
-
-    // Download inside a scoped block so the session lock is released before
-    // any further work (parsing, DB writes).  This keeps the IMAP session free
-    // for other requests while we do CPU-only work.
-    let raw: Vec<u8> = {
-        let mut sessions = state.imap_sessions.lock().await;
-        let session = sessions.get_mut(&account_id).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            sync::download_raw_body(session, &folder, uid),
-        )
-        .await
-        .map_err(|_| "body fetch timed out".to_string())?
-        .map_err(|e| e.to_string())?
-    }; // ← IMAP session lock released here
 
     // ── 3. Parse HTML/text + extract inline images (no IMAP needed) ────────
     let (body, cid_map) = sync::parse_body_with_images(&raw).map_err(|e| e.to_string())?;
 
-    eprintln!(
-        "[get_message_body] parsed uid={}: html={} text={} cid_images={}",
+    tracing::debug!(
         uid,
-        body.html.as_deref().map(|s| s.len()).unwrap_or(0),
-        body.text.as_deref().map(|s| s.len()).unwrap_or(0),
-        cid_map.len(),
+        html = body.html.as_deref().map(|s| s.len()).unwrap_or(0),
+        text = body.text.as_deref().map(|s| s.len()).unwrap_or(0),
+        cid_images = cid_map.len(),
+        "parsed message body",
     );
 
     // ── 4. Persist body to cache ───────────────────────────────────────────

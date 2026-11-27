@@ -31,6 +31,14 @@ pub async fn get_accounts(pool: &SqlitePool) -> Result<Vec<Account>> {
         .collect())
 }
 
+pub async fn get_account_email(pool: &SqlitePool, account_id: &str) -> Result<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT email FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|(email,)| email))
+}
+
 pub async fn delete_account(pool: &SqlitePool, account_id: &str) -> Result<()> {
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
@@ -57,6 +65,37 @@ pub async fn cache_folders(pool: &SqlitePool, account_id: &str, folders: &[Folde
         .bind(folder.special_use.as_deref())
         .execute(pool)
         .await?;
+    }
+    Ok(())
+}
+
+/// Make the cached folder list match the server's: upsert every folder and
+/// drop folders (plus their cached messages and sync state) that no longer
+/// exist on the server.
+pub async fn replace_folders(pool: &SqlitePool, account_id: &str, folders: &[Folder]) -> Result<()> {
+    if folders.is_empty() {
+        // An empty LIST is almost certainly a server hiccup; never wipe the cache on it.
+        return Ok(());
+    }
+    cache_folders(pool, account_id, folders).await?;
+
+    let keep: std::collections::HashSet<&str> = folders.iter().map(|f| f.name.as_str()).collect();
+    let cached: Vec<(String,)> = sqlx::query_as("SELECT name FROM folders WHERE account_id = ?")
+        .bind(account_id)
+        .fetch_all(pool)
+        .await?;
+
+    for (name,) in cached.into_iter().filter(|(n,)| !keep.contains(n.as_str())) {
+        let mut tx = pool.begin().await?;
+        for sql in [
+            "DELETE FROM folders        WHERE account_id = ? AND name = ?",
+            "DELETE FROM messages       WHERE account_id = ? AND folder_name = ?",
+            "DELETE FROM message_images WHERE account_id = ? AND folder_name = ?",
+            "DELETE FROM sync_state     WHERE account_id = ? AND folder_name = ?",
+        ] {
+            sqlx::query(sql).bind(account_id).bind(&name).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
     }
     Ok(())
 }

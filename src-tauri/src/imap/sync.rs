@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::StreamExt;
 use mailparse::MailHeaderMap;
 use crate::types::{Folder, MessageMeta, MessageBody};
@@ -8,11 +8,12 @@ use super::client::ImapSession;
 
 pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
     let stream = session.list(Some(""), Some("*")).await?;
-    let names: Vec<_> = stream.collect::<Vec<_>>().await;
+    // Propagate per-item errors: callers prune folders missing from this list,
+    // so a silently truncated list would delete real folders from the cache.
+    let names = stream.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let folders = names
         .into_iter()
-        .filter_map(|r| r.ok())
         .map(|name| {
             let special_use = detect_special_use(name.name(), name.attributes());
             Folder {
@@ -556,9 +557,14 @@ pub async fn store_message_flag(
     let op    = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
     let query = format!("{} ({})", op, flag);
 
-    match session.uid_store(&uid.to_string(), &query).await {
-        Ok(stream) => { stream.for_each(|_| async {}).await; }
-        Err(e)     => return Err(anyhow::anyhow!("UID STORE failed: {}", e)),
+    let responses: Vec<_> = session
+        .uid_store(&uid.to_string(), &query)
+        .await
+        .context("UID STORE failed")?
+        .collect()
+        .await;
+    for r in responses {
+        r.context("UID STORE failed")?;
     }
 
     eprintln!(
@@ -628,7 +634,7 @@ pub async fn upsert_to_drafts(
     session
         .append(drafts_folder, &full_bytes)
         .await
-        .map_err(|e| anyhow::anyhow!("IMAP APPEND failed: {}", e))?;
+        .context("IMAP APPEND failed")?;
 
     eprintln!("[upsert_to_drafts] APPEND ok for draft_id={}", draft_id);
     Ok(())

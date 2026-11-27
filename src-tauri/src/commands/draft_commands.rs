@@ -1,17 +1,15 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
-use sqlx::SqlitePool;
+use std::time::Duration;
 use tauri::State;
-use tokio::sync::Mutex;
 
 use crate::{
-    auth::oauth,
     db::queries,
-    imap::{client, sync},
-    imap::client::ImapSession,
+    imap::sync,
     smtp::send,
     state::AppState,
     types::DraftRow,
 };
+
+const UPSERT_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ── save_draft ────────────────────────────────────────────────────────────────
 
@@ -55,9 +53,8 @@ pub async fn save_draft(
     // ── 2. IMAP UPSERT — best-effort, non-fatal ───────────────────────────────
     // Only attempt if we have enough info to build a valid RFC 2822 message.
     if !to_address.is_empty() && !subject.is_empty() {
-        let _ = try_imap_append(
-            &state.db,
-            Arc::clone(&state.imap_sessions),
+        try_imap_append(
+            &state,
             &account_id,
             &id,
             &to_address,
@@ -74,9 +71,9 @@ pub async fn save_draft(
 
 /// Attempt IMAP UPSERT (delete previous + append new) to the Drafts folder.
 /// Any error is logged and discarded — this is a best-effort sync.
+#[allow(clippy::too_many_arguments)]
 async fn try_imap_append(
-    db: &SqlitePool,
-    imap_sessions: Arc<Mutex<HashMap<String, ImapSession>>>,
+    state: &AppState,
     account_id: &str,
     draft_id: &str,
     to_address: &str,
@@ -85,14 +82,8 @@ async fn try_imap_append(
     body_text: &str,
     in_reply_to: Option<&str>,
 ) {
-    // Refresh token
-    let access_token = match oauth::refresh_if_needed(account_id).await {
-        Ok(t) => t,
-        Err(e) => { eprintln!("[save_draft] token refresh failed: {}", e); return; }
-    };
-
     // Sender info
-    let accounts = match queries::get_accounts(db).await {
+    let accounts = match queries::get_accounts(&state.db).await {
         Ok(a) => a,
         Err(e) => { eprintln!("[save_draft] account lookup failed: {}", e); return; }
     };
@@ -118,7 +109,7 @@ async fn try_imap_append(
     let bytes = msg.0.formatted();
 
     // Find the Drafts folder name from cache
-    let folders = match queries::get_cached_folders(db, account_id).await {
+    let folders = match queries::get_cached_folders(&state.db, account_id).await {
         Ok(f) => f,
         Err(e) => { eprintln!("[save_draft] folder cache failed: {}", e); return; }
     };
@@ -127,36 +118,22 @@ async fn try_imap_append(
         None => { eprintln!("[save_draft] no Drafts folder found in cache"); return; }
     };
 
-    // Ensure IMAP session
-    {
-        let mut sessions = imap_sessions.lock().await;
-        if !sessions.contains_key(account_id) {
-            match tokio::time::timeout(
-                Duration::from_secs(15),
-                client::connect(&account.email, &access_token),
-            )
-            .await
-            {
-                Ok(Ok(session)) => { sessions.insert(account_id.to_string(), session); }
-                Ok(Err(e)) => { eprintln!("[save_draft] IMAP connect failed: {}", e); return; }
-                Err(_)     => { eprintln!("[save_draft] IMAP connect timed out"); return; }
-            }
-        }
-    }
-
-    // UPSERT (delete previous copy, then append new one)
-    let mut sessions = imap_sessions.lock().await;
-    if let Some(session) = sessions.get_mut(account_id) {
-        match tokio::time::timeout(
-            Duration::from_secs(20),
-            sync::upsert_to_drafts(session, &drafts_folder, draft_id, &bytes),
-        )
-        .await
-        {
-            Ok(Ok(())) => eprintln!("[save_draft] IMAP upsert ok"),
-            Ok(Err(e)) => eprintln!("[save_draft] IMAP upsert failed: {}", e),
-            Err(_)     => eprintln!("[save_draft] IMAP upsert timed out"),
-        }
+    // UPSERT (delete previous copy, then append new one).  Idempotent: a
+    // retry after a dropped connection removes any copy the first attempt made.
+    let result = state
+        .imap
+        .run(account_id, UPSERT_TIMEOUT, |s| {
+            let drafts_folder = drafts_folder.clone();
+            let draft_id = draft_id.to_string();
+            let bytes = bytes.clone();
+            Box::pin(async move {
+                sync::upsert_to_drafts(s, &drafts_folder, &draft_id, &bytes).await
+            })
+        })
+        .await;
+    match result {
+        Ok(())  => tracing::debug!(draft_id, "IMAP draft upsert ok"),
+        Err(e)  => tracing::warn!(draft_id, error = %e, "IMAP draft upsert failed"),
     }
 }
 
