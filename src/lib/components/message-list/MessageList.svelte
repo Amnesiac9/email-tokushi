@@ -13,7 +13,7 @@
   import { groupMessages, type MessageGroup } from '$lib/messageList';
   import type { ListFilter } from '$lib/stores/messages.svelte';
   import type { MessageSort } from '$lib/api';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -98,8 +98,59 @@
     if (openMenu && !(e.target as Element | null)?.closest('.list-tool')) openMenu = null;
   }
 
+  // ── Search ───────────────────────────────────────────────────────────────
+  let searchOpen  = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  const showSearch = $derived(searchOpen || messageStore.searchText !== '');
+
+  async function openSearch() {
+    searchOpen = true;
+    await tick();
+    searchInput?.focus();
+    searchInput?.select();
+  }
+
+  function onSearchInput(text: string) {
+    messageStore.searchText = text;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => messageStore.search(text), 250);
+  }
+
+  function closeSearch() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchOpen = false;
+    messageStore.search('');
+  }
+
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeSearch();
+      searchInput?.blur();
+    } else if (e.key === 'Enter') {
+      if (searchTimer) clearTimeout(searchTimer);
+      messageStore.search(messageStore.searchText);
+    }
+  }
+
+  // Opening a folder ends a search.
+  $effect(() => {
+    void folder;
+    void aid;
+    untrack(() => { if (!messageStore.searchText) searchOpen = false; });
+  });
+
+  /** Folder name for search results (they span folders). */
+  function folderLabel(folderId: string): string | undefined {
+    if (!messageStore.searching) return undefined;
+    const f = folderStore.getFolders(aid).find(f => f.id === folderId);
+    return f ? (f.name.split(f.delimiter ?? '/').pop() ?? f.name) : undefined;
+  }
+
   const emptyText = $derived(
-    messageStore.filter.unreadOnly && messageStore.filter.flaggedOnly ? 'No unread flagged messages'
+    messageStore.searching ? `No messages match “${messageStore.searchText.trim()}”`
+      : messageStore.filter.unreadOnly && messageStore.filter.flaggedOnly ? 'No unread flagged messages'
       : messageStore.filter.unreadOnly ? 'No unread messages'
       : messageStore.filter.flaggedOnly ? 'No flagged messages'
       : 'No messages'
@@ -131,6 +182,11 @@
   // message.
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
+    if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !uiStore.settingsOpen) {
+      e.preventDefault();
+      openSearch();
+      return;
+    }
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (uiStore.settingsOpen) return;
@@ -153,7 +209,7 @@
 <svelte:window onkeydown={onKeydown} onpointerdown={onWindowPointerDown} />
 
 <div class="message-list-header">
-  <span class="list-title">{folderStore.activeFolderName}</span>
+  <span class="list-title">{messageStore.searching ? 'Search results' : folderStore.activeFolderName}</span>
   {#if progress}
     <span class="sync-progress" title="Downloading mail">
       <svg class="spin" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -164,6 +220,18 @@
   {/if}
 
   <div class="list-tools">
+    <button
+      type="button"
+      class="tool-btn"
+      class:active={messageStore.searching}
+      aria-expanded={showSearch}
+      title="Search (Ctrl+F)"
+      onclick={() => (showSearch ? closeSearch() : openSearch())}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+      </svg>
+    </button>
     <div class="list-tool">
       <button
         type="button"
@@ -245,6 +313,30 @@
   </div>
 </div>
 
+{#if showSearch}
+  <div class="search-row">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+    </svg>
+    <input
+      bind:this={searchInput}
+      class="search-input"
+      type="search"
+      placeholder="Search this account"
+      value={messageStore.searchText}
+      oninput={(e) => onSearchInput((e.target as HTMLInputElement).value)}
+      onkeydown={onSearchKeydown}
+    />
+    {#if messageStore.serverSearching}
+      <svg class="spin search-spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+        <title>Searching the server for older mail</title>
+        <path d="M21 12a9 9 0 1 1-9-9"/>
+      </svg>
+    {/if}
+    <button type="button" class="search-clear" aria-label="Close search" title="Close search (Esc)" onclick={closeSearch}>×</button>
+  </div>
+{/if}
+
 {#if messageStore.actionError}
   <div class="action-error" role="alert">
     <span>{messageStore.actionError}</span>
@@ -310,6 +402,7 @@
               {message}
               accountId={aid}
               selected={messageStore.isSelected(message.id)}
+              folderLabel={folderLabel(message.folder_id)}
               hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
               onclick={(e) => onRowClick(message.id, e)}
             />
@@ -392,6 +485,44 @@
   }
 
   .undo-close:hover { color: var(--text-primary); }
+
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px 6px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    user-select: text;
+  }
+
+  .search-input::-webkit-search-cancel-button { display: none; }
+
+  .search-spin { flex-shrink: 0; }
+
+  .search-clear {
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  .search-clear:hover { color: var(--text-primary); }
 
   .list-title {
     overflow: hidden;

@@ -66,6 +66,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | 4 | tauri-specta bindings; `src/lib/api` MailBackend layer; typed `ApiError` | ✅ Done 2026-11-26 |
 | UI | Add-account modal (Outlook / Gmail / Zoho / Other IMAP, advanced server settings, sync window); initial-sync progress with mail appearing as it loads; delete button and Delete key | ✅ Done 2026-11-26 |
 | 5b | Outlook pins and categories sync both ways (server wins); Ctrl+Z / Undo for deletes and read changes; multi-select | ✅ Done 2026-11-27 |
+| 5c | Folder unread counts; Outlook Inbox checked every minute; IMAP keyword tags (Gmail / Zoho); full-text search (local FTS5 + Graph `$search`) | ✅ Done 2026-11-27 |
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
 | 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (not yet tested against a live mailbox) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
@@ -107,12 +108,13 @@ The detailed record of what was delivered is in **Delivered** at the end.
   need a public endpoint, so keep delta polling on desktop.
 - **Load older on demand.** "Show older messages from server" beyond the sync
   window (fetch, don't persist past the next prune).
-- **Search.** SQLite FTS5 over subject, sender and body cache; server search
-  fallback (IMAP SEARCH / Graph `$search`).
+- **IMAP server search.** Search is local (FTS5) for IMAP accounts; Graph
+  also asks the server. IMAP could run `UID SEARCH TEXT` on Inbox/Archive.
+- **Gmail labels.** IMAP keywords work on Gmail but aren't Gmail labels;
+  `X-GM-LABELS` would make tags show up in Gmail.
 - **HTTP backend.** Axum server exposing `MailService` with the same command
   names and JSON shapes as the Tauri commands, plus a WebSocket for
   `CoreEvent`s; add `src/lib/api/http.ts` implementing `MailBackend`.
-- **IMAP tags.** Map tags to IMAP keywords (Graph already uses categories).
 
 ## Conventions
 
@@ -186,6 +188,21 @@ Behaviour worth knowing:
   tag edits PATCH it. The category list (`/me/outlook/masterCategories`,
   colours `preset0`–`preset24`) is merged into tag definitions; new tags
   are created there.
+- **Unread counts.** Each folder sync stores the server's unread count with
+  the cache's unread count at that moment (`folders.server_unread`,
+  `unread_base`); folders list `server + (cache now - base)`.
+- **Polling.** Providers may declare `inbox_check_interval` (Graph: 60 s);
+  the engine quietly syncs just the Inbox at that rate between full
+  cycles, for the 10/30-minute modes only.
+- **IMAP tags = keywords** where PERMANENTFLAGS has `\*` (`crates/imap/src/keywords.rs`:
+  space → `_`, other bytes → `=XX`; `$…` and junk keywords aren't tags).
+- **Search.** `messages_fts` (FTS5, external content, trigger-maintained;
+  migration 019) over subject, sender, preview and cached body text. Words
+  are quoted prefix terms, all required. Graph also runs `$search` and
+  caches new hits (pruned later if outside the window). Ctrl+F in the UI.
+- **IMAP sessions** are replaced after 20 minutes, and a SELECT without
+  UIDVALIDITY is treated as a dead connection (a new Zoho account's
+  session returned empty replies).
 - **Undo.** `delete_message` returns a `DeletedMessage`; `undo_delete` moves
   it back from Trash. Graph keeps the local row (id, tags, body) through
   both moves (`Store::move_local`); IMAP finds the message in Trash by

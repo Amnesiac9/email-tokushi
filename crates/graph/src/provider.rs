@@ -9,15 +9,16 @@ use serde_json::json;
 use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, SyncRequest, SyncSink,
+    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
+    SyncSink,
 };
 use tokushi_core::types::{Folder, MessageBody, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
 use crate::model::{
-    hex_to_preset, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch, Attachment, ItemBody,
-    MailFolder, OutlookCategory, Page, PINNED_TIME,
+    hex_to_preset, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch, Attachment, GraphMessage,
+    ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
 };
 use crate::sync;
 
@@ -319,6 +320,28 @@ impl MailProvider for GraphProvider {
             }
         }
         self.create_draft(msg).await.map(Some)
+    }
+
+    /// Graph `$search` over the whole mailbox (newest 50 matches).
+    async fn search(&self, text: &str) -> Result<Option<Vec<(String, RemoteMessage)>>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let quoted = format!("\"{}\"", text.replace('\\', " ").replace('"', " "));
+        let select = format!("{MESSAGE_SELECT},parentFolderId");
+        let url = url_with("/me/messages", &[("$search", &quoted), ("$select", &select), ("$top", "50")]);
+        let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+        let hits = page
+            .value
+            .into_iter()
+            .filter_map(|v| {
+                let folder = v["parentFolderId"].as_str()?.to_string();
+                let msg: GraphMessage = serde_json::from_value(v).ok()?;
+                Some((folder, msg.to_remote(false)?))
+            })
+            .collect();
+        Ok(Some(hits))
     }
 
     /// A delta request on an unchanged Inbox is a few hundred bytes.

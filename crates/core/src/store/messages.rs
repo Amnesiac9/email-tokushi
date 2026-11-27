@@ -35,6 +35,16 @@ fn summary_from_row(r: SummaryRow) -> MessageSummary {
     }
 }
 
+/// FTS5 query for free text: each word as a quoted prefix term (so
+/// punctuation can't be read as FTS syntax), all required.
+fn fts_query(text: &str) -> Option<String> {
+    let terms: Vec<String> = text
+        .split_whitespace()
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
 /// Same tags, ignoring order (server order needn't match the local one).
 fn same_tag_set(a: &[String], b: &[String]) -> bool {
     let mut a: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -84,7 +94,38 @@ impl Store {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
+        self.query_messages(account_id, Some(folder_id), None, query, offset, limit).await
+    }
+
+    /// Messages in any of the account's folders matching `text` (words are
+    /// prefix-matched, all must appear), sorted and filtered by `query`.
+    pub async fn search_messages(
+        &self,
+        account_id: &str,
+        text: &str,
+        query: MessageQuery,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        let Some(fts) = fts_query(text) else { return Ok(Vec::new()) };
+        self.query_messages(account_id, None, Some(&fts), query, 0, limit).await
+    }
+
+    async fn query_messages(
+        &self,
+        account_id: &str,
+        folder_id: Option<&str>,
+        fts: Option<&str>,
+        query: MessageQuery,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
         let mut filter = String::new();
+        if folder_id.is_some() {
+            filter.push_str(" AND folder_id = ?");
+        }
+        if fts.is_some() {
+            filter.push_str(" AND id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
+        }
         if query.unread_only {
             filter.push_str(" AND is_read = 0");
         }
@@ -101,17 +142,18 @@ impl Store {
         };
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
-             WHERE account_id = ? AND folder_id = ?{filter}
+             WHERE account_id = ?{filter}
              ORDER BY {order}
              LIMIT ? OFFSET ?"
         );
-        let rows: Vec<SummaryRow> = sqlx::query_as(&sql)
-            .bind(account_id)
-            .bind(folder_id)
-            .bind(limit as i64)
-            .bind(offset as i64)
-            .fetch_all(&self.pool)
-            .await?;
+        let mut q = sqlx::query_as::<_, SummaryRow>(&sql).bind(account_id);
+        if let Some(folder_id) = folder_id {
+            q = q.bind(folder_id);
+        }
+        if let Some(fts) = fts {
+            q = q.bind(fts);
+        }
+        let rows = q.bind(limit as i64).bind(offset as i64).fetch_all(&self.pool).await?;
         let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
         self.attach_tags(&mut list).await?;
         Ok(list)
@@ -138,6 +180,17 @@ impl Store {
             m.tags = tags.remove(&m.id).unwrap_or_default();
         }
         Ok(())
+    }
+
+    pub async fn has_remote(&self, account_id: &str, folder_id: &str, remote_id: &str) -> Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .bind(remote_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
     }
 
     pub async fn message(&self, id: i64) -> Result<Option<CachedMessage>> {

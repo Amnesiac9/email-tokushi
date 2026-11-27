@@ -11,12 +11,15 @@
     message,
     selected    = false,
     hasDraft    = false,
+    folderLabel,
     accountId,
     onclick,
   }: {
     message:    MessageSummary;
     selected?:  boolean;
     hasDraft?:  boolean;
+    /** Shown in search results, which span folders. */
+    folderLabel?: string;
     accountId:  string;
     /** Gets the event so the list can read Shift / Ctrl for multi-select. */
     onclick?:   (e: MouseEvent | KeyboardEvent) => void;
@@ -192,7 +195,9 @@
   </div>
 
   <span class="msg-subject">{message.subject || '(no subject)'}</span>
-  <span class="msg-preview">{message.preview}</span>
+  <span class="msg-preview">
+    {#if folderLabel}<span class="msg-folder">{folderLabel}</span>{/if}{message.preview}
+  </span>
 
   <!-- Full-height delete strip on the right edge -->
   <button
@@ -332,6 +337,18 @@
     font-size: 7px;
     line-height: 1;
     color: var(--text-tertiary);
+  }
+
+  .msg-folder {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 15px;
+    vertical-align: 1px;
   }
 
   /* ── Delete strip ── */

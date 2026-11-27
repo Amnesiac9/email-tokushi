@@ -257,6 +257,30 @@ impl MailService {
         Ok(self.store.list_messages(account_id, folder_id, query, offset, limit.min(500)).await?)
     }
 
+    /// Full-text search of the account's cached mail (all folders).
+    pub async fn search(&self, account_id: &str, text: &str, query: MessageQuery, limit: u32) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.search_messages(account_id, text, query, limit.min(500)).await?)
+    }
+
+    /// Ask the server too, caching hits that aren't cached yet (e.g. older
+    /// than the sync window; they're pruned again by a later sync).  Returns
+    /// how many were added, or `None` if the provider can't search.
+    pub async fn search_server(&self, account_id: &str, text: &str) -> ApiResult<Option<u32>> {
+        let provider = self.provider(account_id).await?;
+        let Some(hits) = provider.search(text).await? else { return Ok(None) };
+        let folders: std::collections::HashSet<String> =
+            self.store.folders(account_id).await?.into_iter().map(|f| f.id).collect();
+        let mut added = 0;
+        for (folder_id, msg) in hits {
+            // Cached copies are kept as they are (e.g. their local pin state).
+            if !folders.contains(&folder_id) || self.store.has_remote(account_id, &folder_id, &msg.remote_id).await? {
+                continue;
+            }
+            added += self.store.upsert_remote(account_id, &folder_id, &[msg]).await?;
+        }
+        Ok(Some(added))
+    }
+
     async fn cached(&self, id: i64) -> ApiResult<crate::store::CachedMessage> {
         self.store
             .message(id)

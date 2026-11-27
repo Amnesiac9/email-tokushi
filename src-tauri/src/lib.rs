@@ -45,6 +45,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_message_flagged,
             set_message_pinned,
             set_message_completed,
+            search_messages,
+            search_server,
             delete_message,
             undo_delete,
             clear_message_cache,

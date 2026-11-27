@@ -114,6 +114,27 @@ pub async fn list_messages(
     state.service.messages(&account_id, &folder_id, query, offset, limit).await
 }
 
+/// Full-text search of the account's cached mail across folders.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_messages(
+    state: State<'_, AppState>,
+    account_id: String,
+    text: String,
+    query: MessageQuery,
+    limit: u32,
+) -> Res<Vec<MessageSummary>> {
+    state.service.search(&account_id, &text, query, limit).await
+}
+
+/// Search the server as well (Graph), caching new hits.  Returns how many
+/// were added, or `null` when the account can't search its server.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_server(state: State<'_, AppState>, account_id: String, text: String) -> Res<Option<u32>> {
+    state.service.search_server(&account_id, &text).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_message_body(state: State<'_, AppState>, message_id: i64) -> Res<MessageBody> {

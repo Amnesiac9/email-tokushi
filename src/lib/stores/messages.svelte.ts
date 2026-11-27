@@ -9,6 +9,8 @@ import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 
 const PAGE = 50;
+/** Search results shown at once (no paging). */
+const SEARCH_LIMIT = 300;
 
 /** List filters (session only; the sort order is saved in settings). */
 export interface ListFilter {
@@ -19,8 +21,11 @@ export interface ListFilter {
 /** What the visible list was loaded for; replaced whenever any part changes. */
 interface ListContext {
   accountId: string;
+  /** Folder shown, and the one returned to when a search is cleared. */
   folderId:  string;
   query:     MessageQuery;
+  /** Full-text search across the account's folders instead of the folder. */
+  search?:   string;
 }
 
 /** Run `fn` over `items` with at most `limit` calls in flight. */
@@ -65,6 +70,10 @@ class MessageStore {
   bodyError      = $state<string | null>(null);
   actionError    = $state<string | null>(null);
   filter         = $state<ListFilter>({ unreadOnly: false, flaggedOnly: false });
+  /** Search box text; non-empty means the list shows search results. */
+  searchText     = $state('');
+  /** The server (Outlook) is being searched for older mail. */
+  serverSearching = $state(false);
   /** Selected rows (Ctrl/Shift-click).  `selectedId` is the message shown. */
   selection      = new SvelteSet<number>();
   /** Where a Shift-click range starts. */
@@ -176,6 +185,42 @@ class MessageStore {
     return this.context?.accountId === accountId && this.context.folderId === folderId;
   }
 
+  get searching(): boolean {
+    return !!this.context?.search;
+  }
+
+  /** Whether a change to this folder affects the visible list. */
+  shows(accountId: string, folderId: string): boolean {
+    if (this.context?.accountId !== accountId) return false;
+    return this.searching || this.context.folderId === folderId;
+  }
+
+  /**
+   * Show messages matching `text` across the account (cached mail first,
+   * then anything older the server finds).  Empty text returns to the folder.
+   */
+  async search(text: string) {
+    this.searchText = text;
+    const ctx = this.context;
+    if (!ctx) return;
+    const search = text.trim() || undefined;
+    if (search === ctx.search) return;
+    this.context = { ...ctx, search };
+    await this.readFirstPage();
+    if (!search) return;
+
+    const searchCtx = this.context;
+    this.serverSearching = true;
+    try {
+      const added = await api.searchServer(ctx.accountId, search);
+      if (added && this.context === searchCtx) await this.refresh(ctx.accountId, ctx.folderId);
+    } catch (e) {
+      console.error('Server search failed:', e);
+    } finally {
+      if (this.context === searchCtx) this.serverSearching = false;
+    }
+  }
+
   private visible(list: MessageSummary[]): MessageSummary[] {
     return list.filter(m => this.deleted.get(m.id) !== m.folder_id);
   }
@@ -211,12 +256,14 @@ class MessageStore {
     if (!ctx) return;
     if (this.messages.length === 0) this.loading = true;
     try {
-      const list = await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, 0, PAGE);
+      const list = ctx.search
+        ? await api.searchMessages(ctx.accountId, ctx.search, ctx.query, SEARCH_LIMIT)
+        : await api.listMessages(ctx.accountId, ctx.folderId, ctx.query, 0, PAGE);
       if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(list);
       this.messages = this.visible(list);
       this.loadedRows = list.length;
-      this.hasMore = list.length >= PAGE;
+      this.hasMore = !ctx.search && list.length >= PAGE;
     } catch (e) {
       console.error('Failed to load messages:', e);
     } finally {
@@ -251,10 +298,12 @@ class MessageStore {
    */
   async refresh(accountId: string, folderId: string) {
     const ctx = this.context;
-    if (!ctx || !this.isActive(accountId, folderId)) return;
-    const limit = Math.max(PAGE, this.loadedRows);
+    if (!ctx || !this.shows(accountId, folderId)) return;
+    const limit = ctx.search ? SEARCH_LIMIT : Math.max(PAGE, this.loadedRows);
     try {
-      const rows = await api.listMessages(accountId, folderId, ctx.query, 0, limit);
+      const rows = ctx.search
+        ? await api.searchMessages(accountId, ctx.search, ctx.query, limit)
+        : await api.listMessages(accountId, folderId, ctx.query, 0, limit);
       if (this.context !== ctx) return;
       messageFlagsStore.syncFromServer(rows);
       let list = this.visible(rows);
@@ -270,7 +319,7 @@ class MessageStore {
         if (!list.some(m => m.id === id)) this.selection.delete(id);
       }
       this.loadedRows = rows.length;
-      this.hasMore = rows.length >= limit;
+      this.hasMore = !ctx.search && rows.length >= limit;
       this.loading = false;
     } catch (e) {
       console.error('Failed to refresh messages:', e);
@@ -451,6 +500,8 @@ class MessageStore {
 
   clear() {
     this.clearSelection();
+    this.searchText      = '';
+    this.serverSearching = false;
     this.messages    = [];
     this.loadedRows  = 0;
     this.hasMore     = true;

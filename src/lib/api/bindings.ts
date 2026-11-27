@@ -35,6 +35,13 @@ export const commands = {
 	setMessagePinned: (messageId: number, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_pinned", { messageId, pinned }, options),
 	/**  "Mark as complete" (completing also clears the follow-up flag). */
 	setMessageCompleted: (messageId: number, completed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_completed", { messageId, completed }, options),
+	/**  Full-text search of the account's cached mail across folders. */
+	searchMessages: (accountId: string, text: string, query: MessageQuery, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("search_messages", { accountId, text, query, limit }, options),
+	/**
+	 *  Search the server as well (Graph), caching new hits.  Returns how many
+	 *  were added, or `null` when the account can't search its server.
+	 */
+	searchServer: (accountId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("search_server", { accountId, text }, options),
 	/**
 	 *  Move to Trash (or delete permanently if already in Trash).  Returns what
 	 *  `undo_delete` needs, or `null` when the delete was permanent.

@@ -172,6 +172,12 @@ pub trait MailProvider: Send + Sync {
     /// sent (from `save_draft`), which providers may send directly.
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
 
+    /// Search the server, including mail outside the cached window.  Returns
+    /// `(folder_id, message)` hits, or `None` if the provider can't search.
+    async fn search(&self, _text: &str) -> Result<Option<Vec<(String, RemoteMessage)>>> {
+        Ok(None)
+    }
+
     /// How often the Inbox can be checked between full sync cycles, for
     /// providers where an up-to-date folder costs next to nothing to check
     /// (Graph delta).  `None`: only full cycles.

@@ -357,3 +357,39 @@ async fn remote_tags_update_only_what_differs() {
     assert_eq!(store.message(id2).await.unwrap().unwrap().summary.tags, ["Work"]);
     assert_eq!(store.message(id1).await.unwrap().unwrap().summary.tags, ["b", "a"], "untouched, local order kept");
 }
+
+#[tokio::test]
+async fn full_text_search_across_folders() {
+    let store = store_with_account().await;
+    let mut a = remote("1", "2026-01-01T00:00:00+00:00");
+    a.subject = "Quarterly invoice".into();
+    a.from_name = "Acme Billing".into();
+    let mut b = remote("2", "2026-01-02T00:00:00+00:00");
+    b.subject = "Lunch?".into();
+    b.preview = "Café at noon, \"bring\" the invoices".into();
+    let mut c = remote("3", "2026-01-03T00:00:00+00:00");
+    c.subject = "Unrelated".into();
+    store.upsert_remote("a", "INBOX", &[a, c]).await.unwrap();
+    store.upsert_remote("a", "Archive", &[b]).await.unwrap();
+
+    let find = |text: &'static str| {
+        let store = store.clone();
+        async move {
+            store.search_messages("a", text, MessageQuery::default(), 50).await.unwrap()
+                .into_iter().map(|m| m.subject).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(find("invoice").await, ["Lunch?", "Quarterly invoice"], "prefix match, both folders, newest first");
+    assert_eq!(find("acme inv").await, ["Quarterly invoice"], "all words required");
+    assert_eq!(find("cafe").await, ["Lunch?"], "diacritics folded");
+    assert_eq!(find("\"bring\" OR").await, Vec::<String>::new(), "quotes and operators are just text");
+    assert!(find("   ").await.is_empty());
+
+    // Index follows updates and deletes.
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap()
+        .into_iter().find(|m| m.subject == "Unrelated").unwrap().id;
+    store.cache_body(id, &MessageBody { html: None, text: Some("the zebra report".into()) }, &HashMap::new()).await.unwrap();
+    assert_eq!(find("zebra").await, ["Unrelated"]);
+    store.delete_message(id).await.unwrap();
+    assert!(find("zebra").await.is_empty());
+}
