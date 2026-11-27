@@ -89,6 +89,11 @@ pub trait SyncSink: Send {
     async fn cached_flags(&mut self) -> Result<Vec<(String, Flags)>>;
     /// Download progress for the current folder.
     fn progress(&mut self, done: u32, total: Option<u32>);
+    /// Tags of cached messages as the server has them (`remote_id`, tags);
+    /// messages whose tags differ are updated.
+    async fn update_tags(&mut self, _tags: Vec<(String, Vec<String>)>) -> Result<()> {
+        Ok(())
+    }
     /// The server's unread count for the folder, reported after syncing it.
     async fn set_unread_count(&mut self, _unread: u32) -> Result<()> {
         Ok(())

@@ -35,6 +35,30 @@ fn summary_from_row(r: SummaryRow) -> MessageSummary {
     }
 }
 
+/// Same tags, ignoring order (server order needn't match the local one).
+fn same_tag_set(a: &[String], b: &[String]) -> bool {
+    let mut a: Vec<&str> = a.iter().map(String::as_str).collect();
+    let mut b: Vec<&str> = b.iter().map(String::as_str).collect();
+    a.sort_unstable();
+    a.dedup();
+    b.sort_unstable();
+    b.dedup();
+    a == b
+}
+
+async fn replace_tags(tx: &mut sqlx::SqliteConnection, message_id: i64, tags: &[String]) -> Result<()> {
+    sqlx::query("DELETE FROM message_tags WHERE message_id = ?").bind(message_id).execute(&mut *tx).await?;
+    for (position, tag) in tags.iter().enumerate() {
+        sqlx::query("INSERT OR IGNORE INTO message_tags (message_id, tag, position) VALUES (?, ?, ?)")
+            .bind(message_id)
+            .bind(tag)
+            .bind(position as i64)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
+}
+
 /// A cached message plus its provider identity.
 #[derive(Debug, Clone)]
 pub struct CachedMessage {
@@ -215,21 +239,9 @@ impl Store {
                         .bind(id)
                         .fetch_all(&mut *tx)
                         .await?;
-                let mut have: Vec<&str> = current.iter().map(|t| t.0.as_str()).collect();
-                let mut want: Vec<&str> = categories.iter().map(String::as_str).collect();
-                have.sort_unstable();
-                want.sort_unstable();
-                want.dedup();
-                if have != want {
-                    sqlx::query("DELETE FROM message_tags WHERE message_id = ?").bind(id).execute(&mut *tx).await?;
-                    for (position, tag) in categories.iter().enumerate() {
-                        sqlx::query("INSERT OR IGNORE INTO message_tags (message_id, tag, position) VALUES (?, ?, ?)")
-                            .bind(id)
-                            .bind(tag)
-                            .bind(position as i64)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
+                let have: Vec<String> = current.into_iter().map(|t| t.0).collect();
+                if !same_tag_set(&have, categories) {
+                    replace_tags(&mut tx, id, categories).await?;
                 }
             }
         }
@@ -265,6 +277,40 @@ impl Store {
             .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Apply server tags to cached messages (by `remote_id`) where they
+    /// differ.  Returns whether anything changed.
+    pub async fn update_remote_tags(&self, account_id: &str, folder_id: &str, tags: &[(String, Vec<String>)]) -> Result<bool> {
+        if tags.is_empty() {
+            return Ok(false);
+        }
+        let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT m.remote_id, m.id, t.tag FROM messages m
+             LEFT JOIN message_tags t ON t.message_id = m.id
+             WHERE m.account_id = ? AND m.folder_id = ? ORDER BY m.id, t.position",
+        )
+        .bind(account_id)
+        .bind(folder_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut current: HashMap<String, (i64, Vec<String>)> = HashMap::new();
+        for (remote_id, id, tag) in rows {
+            let entry = current.entry(remote_id).or_insert((id, Vec::new()));
+            entry.1.extend(tag);
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut changed = false;
+        for (remote_id, want) in tags {
+            if let Some((id, have)) = current.get(remote_id) {
+                if !same_tag_set(have, want) {
+                    replace_tags(&mut tx, *id, want).await?;
+                    changed = true;
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     pub async fn update_remote_flags(&self, account_id: &str, folder_id: &str, changes: &[(String, Flags)]) -> Result<()> {

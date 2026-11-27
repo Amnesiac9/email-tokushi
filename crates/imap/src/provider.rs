@@ -14,6 +14,7 @@ use tokushi_core::types::Folder;
 use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
+use crate::keywords::{tag_keywords, tag_to_keyword};
 use crate::parse::{detect_special_use, parse_body_with_images};
 use crate::pool::{self, ConnSlot};
 use crate::{smtp, sync};
@@ -129,6 +130,49 @@ impl MailProvider for ImapProvider {
         })
         .await?;
         Ok(None)
+    }
+
+    /// Tags as keywords where the folder accepts new ones; otherwise they
+    /// stay local.
+    async fn set_tags(&self, msg: &MessageRef, tags: &[String]) -> Result<()> {
+        let (folder, uid, want) = (msg.folder_id.clone(), parse_uid(msg)?, tags.to_vec());
+        self.run(WRITE_TIMEOUT, |s| {
+            let (folder, want) = (folder.clone(), want.clone());
+            Box::pin(async move {
+                let mailbox = s.select(&folder).await.context("SELECT")?;
+                if !mailbox.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate)) {
+                    return Ok(());
+                }
+                let fetches = s
+                    .uid_fetch(uid.to_string(), "(UID FLAGS)")
+                    .await
+                    .context("UID FETCH FLAGS")?
+                    .collect::<Vec<_>>()
+                    .await;
+                let mut have = Vec::new();
+                for fetch in fetches {
+                    let fetch = fetch.context("UID FETCH FLAGS")?;
+                    if fetch.uid == Some(uid) {
+                        have = tag_keywords(fetch.flags());
+                    }
+                }
+                let remove: Vec<&str> =
+                    have.iter().filter(|(tag, _)| !want.contains(tag)).map(|(_, kw)| kw.as_str()).collect();
+                let add: Vec<String> = want
+                    .iter()
+                    .filter(|tag| !have.iter().any(|(t, _)| t == *tag))
+                    .map(|tag| tag_to_keyword(tag))
+                    .collect();
+                if !remove.is_empty() {
+                    store_flag(s, uid, &remove.join(" "), false).await?;
+                }
+                if !add.is_empty() {
+                    store_flag(s, uid, &add.join(" "), true).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
     }
 
     async fn find_message(&self, folder_id: &str, internet_message_id: &str) -> Result<Option<String>> {

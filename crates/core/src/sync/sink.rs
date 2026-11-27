@@ -89,6 +89,13 @@ impl SyncSink for StoreSink {
         Ok(())
     }
 
+    async fn update_tags(&mut self, tags: Vec<(String, Vec<String>)>) -> Result<()> {
+        if self.store.update_remote_tags(&self.account_id, &self.folder_id, &tags).await? {
+            self.changed = true;
+        }
+        Ok(())
+    }
+
     async fn set_unread_count(&mut self, unread: u32) -> Result<()> {
         if self.store.set_folder_unread(&self.account_id, &self.folder_id, unread).await? {
             self.changed = true;

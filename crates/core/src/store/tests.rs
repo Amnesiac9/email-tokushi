@@ -340,3 +340,20 @@ async fn unread_count_follows_cache_between_server_counts() {
     store.upsert_remote("a", "INBOX", &[remote("4", "2026-01-04T00:00:00+00:00")]).await.unwrap();
     assert_eq!(unread(store.clone()).await, Some(11));
 }
+
+#[tokio::test]
+async fn remote_tags_update_only_what_differs() {
+    let store = store_with_account().await;
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00"), remote("2", "2026-01-02T00:00:00+00:00")]).await.unwrap();
+    let list = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap();
+    let (id2, id1) = (list[0].id, list[1].id);
+    store.set_tags(id1, &["b".into(), "a".into()]).await.unwrap();
+
+    let same = vec![("1".to_string(), vec!["a".to_string(), "b".to_string()]), ("2".to_string(), vec![])];
+    assert!(!store.update_remote_tags("a", "INBOX", &same).await.unwrap(), "same sets: no change");
+
+    let changed = vec![("2".to_string(), vec!["Work".to_string()]), ("gone".to_string(), vec!["x".to_string()])];
+    assert!(store.update_remote_tags("a", "INBOX", &changed).await.unwrap());
+    assert_eq!(store.message(id2).await.unwrap().unwrap().summary.tags, ["Work"]);
+    assert_eq!(store.message(id1).await.unwrap().unwrap().summary.tags, ["b", "a"], "untouched, local order kept");
+}

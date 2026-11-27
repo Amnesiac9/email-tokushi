@@ -16,6 +16,7 @@ use tokushi_core::types::Flags;
 use tokushi_core::MailError;
 
 use crate::conn::ImapSession;
+use crate::keywords::tags_from_flags;
 use crate::parse::{flags_from_fetch, parse_message_meta, META_FETCH};
 
 /// Messages fetched per round trip; each batch is shown as soon as it lands.
@@ -116,6 +117,8 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
     };
     let uid_next = mailbox.uid_next;
     let window = Window::from_since(req.since);
+    // Tags are kept as keywords where the folder accepts new ones (`\*`).
+    let keywords = mailbox.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate));
 
     // Cursors with UIDVALIDITY 0 were saved from such empty replies: start over.
     let mut cursor: Option<Cursor> =
@@ -134,21 +137,21 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
             let criteria = window.criteria().unwrap_or_else(|| "ALL".into());
             let uids = search(session, &criteria).await?;
             let max = uids.iter().copied().max().unwrap_or(0);
-            fetch_into(session, uids, sink).await?;
+            fetch_into(session, uids, keywords, sink).await?;
             max.max(uid_next.unwrap_or(1).saturating_sub(1))
         }
         Some(c) => {
             // ── Back-fill if the window grew ─────────────────────────────────
             if let Some(criteria) = backfill_criteria(c.window.unwrap_or(window), window) {
                 let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u <= c.last_uid).collect();
-                fetch_into(session, uids, sink).await?;
+                fetch_into(session, uids, keywords, sink).await?;
             }
 
             // ── Re-fetch cached metadata after a parser upgrade ──────────────
             if c.meta_version < META_VERSION {
                 let cached: Vec<u32> = sink.cached_flags().await?.into_iter().filter_map(|(id, _)| id.parse().ok()).collect();
                 tracing::info!(folder = %folder_id, messages = cached.len(), "refreshing cached message metadata");
-                fetch_into(session, cached, sink).await?;
+                fetch_into(session, cached, keywords, sink).await?;
             }
 
             // ── New mail ─────────────────────────────────────────────────────
@@ -161,13 +164,13 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
                 // `n:*` matches the newest message even when its UID < n.
                 let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u > c.last_uid).collect();
                 last_uid = uids.iter().copied().max().unwrap_or(last_uid);
-                fetch_into(session, uids, sink).await?;
+                fetch_into(session, uids, keywords, sink).await?;
             }
             last_uid = last_uid.max(uid_next.unwrap_or(1).saturating_sub(1));
 
             // ── Deletions, moves, flag changes ───────────────────────────────
             if req.full_reconcile {
-                reconcile_folder(session, mailbox.exists, sink).await?;
+                reconcile_folder(session, mailbox.exists, keywords, sink).await?;
             }
             last_uid
         }
@@ -193,7 +196,7 @@ async fn search(session: &mut ImapSession, criteria: &str) -> Result<Vec<u32>> {
 }
 
 /// Fetch metadata newest-first in batches, handing each batch to the sink.
-async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, sink: &mut dyn SyncSink) -> Result<()> {
+async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, keywords: bool, sink: &mut dyn SyncSink) -> Result<()> {
     if uids.is_empty() {
         return Ok(());
     }
@@ -202,7 +205,7 @@ async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, sink: &mut dy
     let mut done = 0;
     sink.progress(0, Some(total));
     for chunk in uids.chunks(BATCH) {
-        let messages = fetch_meta(session, &compress_uids(chunk.iter().copied())).await?;
+        let messages = fetch_meta(session, &compress_uids(chunk.iter().copied()), keywords).await?;
         done += chunk.len() as u32;
         sink.upsert(messages).await?;
         sink.progress(done, Some(total));
@@ -210,9 +213,9 @@ async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, sink: &mut dy
     Ok(())
 }
 
-/// UID FETCH envelopes + a preview snippet.  Fails if any item fails, so a
-/// partial result never advances the cursor.
-pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str) -> Result<Vec<RemoteMessage>> {
+/// UID FETCH envelopes + a preview snippet (and tags, when `keywords`).
+/// Fails if any item fails, so a partial result never advances the cursor.
+pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str, keywords: bool) -> Result<Vec<RemoteMessage>> {
     let fetches = session
         .uid_fetch(uid_set, META_FETCH)
         .await
@@ -221,14 +224,16 @@ pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str) -> Result<Vec<
         .await;
     let mut out = Vec::with_capacity(fetches.len());
     for fetch in fetches {
-        if let Some(meta) = parse_message_meta(&fetch.context("UID FETCH")?) {
+        let fetch = fetch.context("UID FETCH")?;
+        if let Some(mut meta) = parse_message_meta(&fetch) {
+            meta.categories = keywords.then(|| tags_from_flags(fetch.flags()));
             out.push(meta);
         }
     }
     Ok(out)
 }
 
-async fn reconcile_folder(session: &mut ImapSession, exists: u32, sink: &mut dyn SyncSink) -> Result<()> {
+async fn reconcile_folder(session: &mut ImapSession, exists: u32, keywords: bool, sink: &mut dyn SyncSink) -> Result<()> {
     let cached: Vec<(u32, Flags)> = sink
         .cached_flags()
         .await?
@@ -238,6 +243,11 @@ async fn reconcile_folder(session: &mut ImapSession, exists: u32, sink: &mut dyn
     let Some(min_uid) = cached.iter().map(|(uid, _)| *uid).min() else { return Ok(()) };
 
     let server = if exists == 0 { HashMap::new() } else { fetch_flags(session, min_uid).await? };
+    if keywords {
+        let tags = server.iter().map(|(uid, (_, tags))| (uid.to_string(), tags.clone())).collect();
+        sink.update_tags(tags).await?;
+    }
+    let server: HashMap<u32, Flags> = server.into_iter().map(|(uid, (flags, _))| (uid, flags)).collect();
     let plan = reconcile::plan(&cached, &server);
     if !plan.is_empty() {
         tracing::debug!(deleted = plan.deleted.len(), updated = plan.updated.len(), "reconciled folder");
@@ -247,9 +257,9 @@ async fn reconcile_folder(session: &mut ImapSession, exists: u32, sink: &mut dyn
     Ok(())
 }
 
-/// Current flags of every message with UID ≥ `min_uid`.  Must be complete: a
-/// UID missing from the result is treated as deleted.
-async fn fetch_flags(session: &mut ImapSession, min_uid: u32) -> Result<HashMap<u32, Flags>> {
+/// Current flags and tags of every message with UID ≥ `min_uid`.  Must be
+/// complete: a UID missing from the result is treated as deleted.
+async fn fetch_flags(session: &mut ImapSession, min_uid: u32) -> Result<HashMap<u32, (Flags, Vec<String>)>> {
     let fetches = session
         .uid_fetch(format!("{min_uid}:*"), "(UID FLAGS)")
         .await
@@ -261,7 +271,7 @@ async fn fetch_flags(session: &mut ImapSession, min_uid: u32) -> Result<HashMap<
         let fetch = fetch.context("UID FETCH FLAGS")?;
         // Responses to UID FETCH always carry UID; anything else is unsolicited.
         if let Some(uid) = fetch.uid {
-            out.insert(uid, flags_from_fetch(&fetch));
+            out.insert(uid, (flags_from_fetch(&fetch), tags_from_flags(fetch.flags())));
         }
     }
     Ok(out)

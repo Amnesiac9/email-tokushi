@@ -1,8 +1,8 @@
 //! IMAP + SMTP implementation of [`tokushi_core::provider::MailProvider`].
-//! Serves Gmail, Zoho, generic IMAP servers, and (until the Graph provider
-//! lands) Outlook.
+//! Serves Gmail, Zoho and generic IMAP servers (Outlook uses Graph).
 
 mod conn;
+mod keywords;
 mod parse;
 mod pool;
 mod provider;
