@@ -59,16 +59,32 @@
       .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`)/gi, '');
   }
 
-  // The email frame gets keyboard focus while the pointer is over it (so it
-  // scrolls without a click); this passes app shortcuts back to the app.
-  const KEY_BRIDGE = `(function () {
+  // Runs inside every email (see EmailWebView):
+  //  - "ready" once the HTML is parsed, so the email shows before its images
+  //    finish loading;
+  //  - "hover" on pointer movement or wheel, so the app can give the frame
+  //    keyboard focus (WebKitGTK only scrolls a focused frame), even when the
+  //    frame appeared under a pointer that never "entered" it;
+  //  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F) pressed while it has focus.
+  const FRAME_BRIDGE = `(function () {
+    function post(m) { parent.postMessage(m, '*'); }
+    document.addEventListener('DOMContentLoaded', function () {
+      setTimeout(function () { post({ tokushiReady: true }); }, 0);
+    });
+    var last = 0;
+    function hover() {
+      var now = Date.now();
+      if (now - last > 400) { last = now; post({ tokushiHover: true }); }
+    }
+    document.addEventListener('mousemove', hover, true);
+    document.addEventListener('wheel', hover, { capture: true, passive: true });
     document.addEventListener('keydown', function (e) {
       var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
       var app = e.key === 'Delete' || e.key === 'Escape'
         || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f'));
       if (!app) return;
       e.preventDefault();
-      parent.postMessage({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } }, '*');
+      post({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } });
     }, true);
   })();`;
 
@@ -85,7 +101,7 @@
         '  html, body { background: #1a1c1e !important; color: #e8e3dc !important; }',
         '</style>',
         script('__tokushi_dark_reader', darkReaderScript),
-        script('__tokushi_keys', KEY_BRIDGE),
+        script('__tokushi_bridge', FRAME_BRIDGE),
       ].join('\n');
     } else {
       return [
@@ -94,7 +110,7 @@
         `  :root { color-scheme: light !important; }`,
         LAYOUT_RESET,
         '</style>',
-        script('__tokushi_keys', KEY_BRIDGE),
+        script('__tokushi_bridge', FRAME_BRIDGE),
       ].join('\n');
     }
   }

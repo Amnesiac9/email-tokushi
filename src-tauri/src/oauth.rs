@@ -1,6 +1,9 @@
-//! Browser-based Microsoft sign-in.  The browser redirects to
-//! `tokushi://auth?code=...&state=...`; the OS hands that URL to the app
-//! (deep link), and we match it to the waiting flow by `state`.
+//! Browser-based Microsoft sign-in.  The browser normally returns to a
+//! one-shot local web server (`http://localhost:<port>`, see `loopback`),
+//! which ends the tab on a "you can close this tab" page.  If that server
+//! can't start, it redirects to `tokushi://auth?code=...&state=...` instead;
+//! the OS hands that URL to the app (deep link), and we match it to the
+//! waiting flow by `state`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -13,6 +16,7 @@ use tokushi_core::account::{preset_config, Account, ProviderKind, ServerConfig, 
 use tokushi_core::secrets::tokens_key;
 use tokushi_core::{ApiError, ErrorKind};
 
+use crate::loopback::Loopback;
 use crate::AppState;
 
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -23,33 +27,61 @@ type CodeResult = Result<String, String>;
 #[derive(Default)]
 pub struct PendingFlows(Mutex<HashMap<String, oneshot::Sender<CodeResult>>>);
 
+/// A finished browser sign-in: the code, the PKCE verifier and the
+/// redirect URI the code was issued for (the token exchange must repeat it).
+struct Authorized {
+    code:         String,
+    verifier:     String,
+    redirect_uri: String,
+}
+
 /// Open the browser and wait for the authorization code.
-async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft::Prompt) -> Result<(String, String), ApiError> {
-    let state = app.state::<AppState>();
+async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft::Prompt) -> Result<Authorized, ApiError> {
     let pkce = pkce::generate();
     let nonce = pkce::state("ms:");
-    let (tx, rx) = oneshot::channel();
-    state.flows.0.lock().await.insert(nonce.clone(), tx);
+    let open = |url: &str| {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|e| ApiError::new(ErrorKind::Other, format!("Couldn't open the browser: {e}")))
+    };
+    let timed_out = |_| ApiError::new(ErrorKind::Auth, "Sign-in timed out after 5 minutes");
 
-    let url = microsoft::authorize_url(&pkce.challenge, &nonce, login_hint, prompt);
-    if let Err(e) = app.opener().open_url(&url, None::<&str>) {
-        state.flows.0.lock().await.remove(&nonce);
-        return Err(ApiError::new(ErrorKind::Other, format!("Couldn't open the browser: {e}")));
-    }
-
-    let result = tokio::time::timeout(SIGN_IN_TIMEOUT, rx).await;
-    state.flows.0.lock().await.remove(&nonce);
-    let code = result
-        .map_err(|_| ApiError::new(ErrorKind::Auth, "Sign-in timed out after 5 minutes"))?
-        .map_err(|_| ApiError::new(ErrorKind::Auth, "Sign-in was cancelled"))?
-        .map_err(|e| ApiError::new(ErrorKind::Auth, e))?;
-    Ok((code, pkce.verifier))
+    let (code, redirect_uri) = match Loopback::bind().await {
+        Ok(server) => {
+            let redirect_uri = server.redirect_uri();
+            open(&microsoft::authorize_url(&pkce.challenge, &nonce, &redirect_uri, login_hint, prompt))?;
+            let result = tokio::time::timeout(SIGN_IN_TIMEOUT, server.wait(&nonce)).await.map_err(timed_out)?;
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
+            }
+            (result.map_err(|e| ApiError::new(ErrorKind::Auth, e))?, redirect_uri)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "local sign-in server unavailable; using the tokushi:// redirect");
+            let state = app.state::<AppState>();
+            let (tx, rx) = oneshot::channel();
+            state.flows.0.lock().await.insert(nonce.clone(), tx);
+            let url = microsoft::authorize_url(&pkce.challenge, &nonce, microsoft::REDIRECT_URI, login_hint, prompt);
+            if let Err(e) = open(&url) {
+                state.flows.0.lock().await.remove(&nonce);
+                return Err(e);
+            }
+            let result = tokio::time::timeout(SIGN_IN_TIMEOUT, rx).await;
+            state.flows.0.lock().await.remove(&nonce);
+            let code = result
+                .map_err(timed_out)?
+                .map_err(|_| ApiError::new(ErrorKind::Auth, "Sign-in was cancelled"))?
+                .map_err(|e| ApiError::new(ErrorKind::Auth, e))?;
+            (code, microsoft::REDIRECT_URI.to_string())
+        }
+    };
+    Ok(Authorized { code, verifier: pkce.verifier, redirect_uri })
 }
 
 /// Add a Microsoft account via browser sign-in.
 pub async fn add_microsoft_account(app: &AppHandle, lookback: SyncLookback) -> Result<Account, ApiError> {
-    let (code, verifier) = authorize(app, None, microsoft::Prompt::SelectAccount).await?;
-    let (tokens, email, display_name) = microsoft::exchange_code(&code, &verifier).await?;
+    let auth = authorize(app, None, microsoft::Prompt::SelectAccount).await?;
+    let (tokens, email, display_name) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri).await?;
 
     let state = app.state::<AppState>();
     let account = Account {
@@ -80,8 +112,8 @@ pub async fn reauthorize_microsoft(app: &AppHandle, account_id: &str) -> Result<
         .find(|a| a.id == account_id)
         .ok_or_else(|| ApiError::not_found("Account not found"))?;
 
-    let (code, verifier) = authorize(app, Some(&account.email), microsoft::Prompt::Consent).await?;
-    let (tokens, email, _) = microsoft::exchange_code(&code, &verifier).await?;
+    let auth = authorize(app, Some(&account.email), microsoft::Prompt::Consent).await?;
+    let (tokens, email, _) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri).await?;
     if !email.eq_ignore_ascii_case(&account.email) {
         return Err(ApiError::invalid(format!(
             "You signed in as {email}, but this account is {}",

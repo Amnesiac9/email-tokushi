@@ -16,6 +16,9 @@ use url::Url;
 
 /// Public client id of the Tokushi Azure app registration.
 pub const CLIENT_ID: &str = "363a731e-d276-427b-827f-27cf3bb3fa71";
+/// Deep-link redirect (fallback).  Sign-in normally returns to a local web
+/// server at `http://localhost:<port>` (any port matches the registered
+/// `http://localhost`), which can show a "you can close this tab" page.
 pub const REDIRECT_URI: &str = "tokushi://auth";
 
 const AUTH_ENDPOINT:  &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
@@ -76,13 +79,19 @@ pub enum Prompt {
 
 /// Browser URL for sign-in.  `login_hint` pre-fills the account when signing
 /// in again.
-pub fn authorize_url(challenge: &str, state: &str, login_hint: Option<&str>, prompt: Prompt) -> String {
+pub fn authorize_url(
+    challenge: &str,
+    state: &str,
+    redirect_uri: &str,
+    login_hint: Option<&str>,
+    prompt: Prompt,
+) -> String {
     let mut url = Url::parse(AUTH_ENDPOINT).expect("valid endpoint");
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("client_id", CLIENT_ID)
             .append_pair("response_type", "code")
-            .append_pair("redirect_uri", REDIRECT_URI)
+            .append_pair("redirect_uri", redirect_uri)
             .append_pair("scope", &format!("{OIDC_SCOPES} {GRAPH_SCOPES}"))
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256")
@@ -129,14 +138,15 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// Exchange an authorization code.  Returns the tokens plus the signed-in
-/// user's (email, display name) from the id_token.
-pub async fn exchange_code(code: &str, verifier: &str) -> Result<(StoredTokens, String, String)> {
+/// Exchange an authorization code.  `redirect_uri` must be the one the
+/// sign-in URL used.  Returns the tokens plus the signed-in user's (email,
+/// display name) from the id_token.
+pub async fn exchange_code(code: &str, verifier: &str, redirect_uri: &str) -> Result<(StoredTokens, String, String)> {
     let resp = token_request(&[
         ("client_id", CLIENT_ID),
         ("grant_type", "authorization_code"),
         ("code", code),
-        ("redirect_uri", REDIRECT_URI),
+        ("redirect_uri", redirect_uri),
         ("code_verifier", verifier),
         ("scope", &format!("{OIDC_SCOPES} {GRAPH_SCOPES}")),
     ])
@@ -264,11 +274,12 @@ mod tests {
 
     #[test]
     fn authorize_url_has_pkce_and_hint() {
-        let url = authorize_url("chal", "st", Some("me@corp.com"), Prompt::Consent);
+        let url = authorize_url("chal", "st", REDIRECT_URI, Some("me@corp.com"), Prompt::Consent);
         assert!(url.contains("code_challenge=chal") && url.contains("state=st"));
         assert!(url.contains("login_hint=me%40corp.com") && url.contains("prompt=consent"));
-        let add = authorize_url("chal", "st", None, Prompt::SelectAccount);
+        let add = authorize_url("chal", "st", "http://localhost:4242", None, Prompt::SelectAccount);
         assert!(add.contains("prompt=select_account") && !add.contains("login_hint"));
+        assert!(add.contains("redirect_uri=http%3A%2F%2Flocalhost%3A4242"));
     }
 
     #[tokio::test]

@@ -99,13 +99,9 @@ The detailed record of what was delivered is in **Delivered** at the end.
   user's own Google account, publishing status "In production" (Testing
   mode refresh tokens expire after 7 days; unverified apps show a warning
   and are capped at 100 users). Google requires a loopback redirect
-  (`http://127.0.0.1:<port>`), not `tokushi://`, so this goes with the
-  item below. Scope `https://mail.google.com/` for IMAP/SMTP XOAUTH2.
-- **Loopback sign-in redirect for Microsoft.** Receive the code on
-  `http://localhost:<port>` and show "Signed in, you can close this tab"
-  instead of leaving the consent page up. Requires `http://localhost`
-  under Authentication → Mobile and desktop applications in the Azure app
-  registration first (switching before that breaks sign-in).
+  (`http://127.0.0.1:<port>`), not `tokushi://`; reuse
+  `src-tauri/src/loopback.rs`. Scope `https://mail.google.com/` for
+  IMAP/SMTP XOAUTH2.
 - **Gmail OAuth (phase 6).** Needs a Google Cloud OAuth client. Gmail mail
   scopes are "restricted": public use requires Google verification plus an
   annual security assessment. Unverified apps in "Testing" mode get refresh
@@ -153,7 +149,7 @@ Where things live now:
 | OAuth + keyring | `crates/auth/src/` (`microsoft.rs`, `password.rs`, `keyring_store.rs`) |
 | Tauri commands | `src-tauri/src/commands.rs` (registered in `lib.rs::specta()`) |
 | Provider selection | `src-tauri/src/providers.rs` |
-| Browser sign-in + deep links | `src-tauri/src/oauth.rs` |
+| Browser sign-in (localhost redirect; `tokushi://` deep-link fallback) | `src-tauri/src/oauth.rs`, `loopback.rs` |
 | Frontend API | `src/lib/api/index.ts` (+ generated `bindings.ts`) |
 | Add-account dialog | `src/lib/components/accounts/AddAccountModal.svelte` |
 | Message list grouping / timestamps | `src/lib/messageList.ts` |

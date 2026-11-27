@@ -2,6 +2,7 @@
 //! `crates/core` (see docs/PLAN.md); this crate only adapts it.
 
 mod commands;
+mod loopback;
 mod events;
 mod oauth;
 mod providers;
