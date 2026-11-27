@@ -11,7 +11,7 @@ use tokushi_core::provider::{RemoteMessage, SyncRequest, SyncSink};
 use tokushi_core::types::{Flags, Folder};
 
 use crate::client::{response_error, GraphGet};
-use crate::sync::{sync_folder, Cursor};
+use crate::sync::{sync_folder, Cursor, CURSOR_VERSION};
 
 type Handler = Box<dyn Fn(&str) -> Result<Value> + Send + Sync>;
 
@@ -106,7 +106,7 @@ async fn run(api: &FakeGraph, sink: &mut FakeSink, cursor: Option<Value>, since:
 }
 
 fn cursor(link: &str, since: Option<NaiveDate>) -> Option<Value> {
-    Some(serde_json::to_value(Cursor { delta_link: link.into(), since }).unwrap())
+    Some(serde_json::to_value(Cursor { delta_link: link.into(), since, version: CURSOR_VERSION }).unwrap())
 }
 
 fn day(d: u32) -> Option<NaiveDate> {
@@ -116,7 +116,10 @@ fn day(d: u32) -> Option<NaiveDate> {
 #[tokio::test]
 async fn fresh_round_pages_through_and_reconciles() {
     let api = FakeGraph::new(|url| {
-        Ok(if url.contains("%24count=true") {
+        Ok(if url.contains("singleValueExtendedProperties") {
+            // Pinned in Outlook: only m1.
+            json!({ "value": [{ "id": "m1" }] })
+        } else if url.contains("%24count=true") {
             json!({ "@odata.count": 3, "value": [] })
         } else if url.contains("/messages/delta") {
             json!({ "value": [msg("m3", 27), msg("m2", 26)], "@odata.nextLink": "https://graph/next-1" })
@@ -133,11 +136,14 @@ async fn fresh_round_pages_through_and_reconciles() {
 
     let c = run(&api, &mut sink, None, day(1)).await;
 
-    assert_eq!(c, Cursor { delta_link: "https://graph/delta-1".into(), since: day(1) });
+    assert_eq!(c, Cursor { delta_link: "https://graph/delta-1".into(), since: day(1), version: CURSOR_VERSION });
     let ids: Vec<_> = sink.upserted.iter().map(|m| m.remote_id.as_str()).collect();
     assert_eq!(ids, ["m3", "m2", "m1"]);
     let m2 = sink.upserted.iter().find(|m| m.remote_id == "m2").unwrap();
-    assert!(m2.flags.pinned && !m2.flags.read, "pin kept locally, read state from server");
+    assert!(!m2.flags.read, "read state from server");
+    // Pins: the server wins (m1 pinned there; m2's local pin dropped).
+    assert!(sink.cached["m1"].pinned);
+    assert!(!sink.cached["m2"].pinned);
     assert_eq!(sink.removed, ["gone"]);
     assert_eq!(sink.progress.first(), Some(&(0, Some(3))));
     assert_eq!(sink.progress.last(), Some(&(3, Some(3))));
@@ -209,7 +215,7 @@ async fn changed_window_starts_a_fresh_round() {
 
     let c = run(&api, &mut sink, cursor("https://graph/delta-narrow", day(20)), day(1)).await;
 
-    assert_eq!(c, Cursor { delta_link: "https://graph/delta-wide".into(), since: day(1) });
+    assert_eq!(c, Cursor { delta_link: "https://graph/delta-wide".into(), since: day(1), version: CURSOR_VERSION });
     assert!(!api.requests().iter().any(|u| u.contains("delta-narrow")));
 }
 
@@ -231,4 +237,23 @@ async fn falls_back_when_orderby_is_rejected() {
 
     assert_eq!(c.delta_link, "https://graph/d");
     assert_eq!(sink.upserted.len(), 1);
+}
+
+#[tokio::test]
+async fn old_cursor_version_starts_a_fresh_round() {
+    let api = FakeGraph::new(|url| {
+        Ok(if url.contains("/messages/delta") {
+            json!({ "value": [msg("m1", 25)], "@odata.deltaLink": "https://graph/delta-v2" })
+        } else {
+            json!({ "totalItemCount": 1, "value": [] })
+        })
+    });
+    let mut sink = FakeSink::default();
+    // Written before categories were synced (no version field).
+    let old = Some(json!({ "delta_link": "https://graph/delta-v1", "since": null }));
+
+    let c = run(&api, &mut sink, old, None).await;
+
+    assert_eq!(c.version, CURSOR_VERSION);
+    assert!(!api.requests().iter().any(|u| u.contains("delta-v1")));
 }

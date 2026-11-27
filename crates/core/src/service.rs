@@ -14,8 +14,8 @@ use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::Store;
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags, NewPasswordAccount,
-    OutgoingInput,
+    DeletedMessage, Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags,
+    NewPasswordAccount, OutgoingInput, TagDefinition,
     SyncStatus,
 };
 
@@ -306,22 +306,71 @@ impl MailService {
         Ok(())
     }
 
-    /// Move to Trash, or delete permanently when already in Trash (or there is none).
-    pub async fn delete_message(&self, id: i64) -> ApiResult<()> {
+    /// Move to Trash, or delete permanently when already in Trash (or there is
+    /// none).  Returns what's needed to undo a move to Trash.
+    pub async fn delete_message(&self, id: i64) -> ApiResult<Option<DeletedMessage>> {
         let msg = self.cached(id).await?;
         let account_id = msg.summary.account_id.clone();
         let provider = self.provider(&account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
         let trash = self.store.folder_by_special_use(&account_id, "Trash").await?;
 
-        match &trash {
-            Some(t) if t.id != mref.folder_id => provider.move_message(&mref, &t.id).await?,
-            _ => provider.delete_permanently(&mref).await?,
+        let Some(trash) = trash.filter(|t| t.id != mref.folder_id) else {
+            provider.delete_permanently(&mref).await?;
+            self.store.delete_message(id).await?;
+            self.folder_changed(&account_id, &mref.folder_id);
+            return Ok(None);
+        };
+
+        let moved_id = provider.move_message(&mref, &trash.id).await?;
+        // Keep the row (id, tags, body) when we know where it went.
+        let kept = match &moved_id {
+            Some(remote_id) => self.store.move_local(id, &trash.id, remote_id).await.is_ok(),
+            None => false,
+        };
+        if !kept {
+            self.store.delete_message(id).await?;
         }
-        self.store.delete_message(id).await?;
         self.folder_changed(&account_id, &mref.folder_id);
-        if let Some(t) = trash {
-            self.sync.trigger(&account_id, Trigger::Folder(t.id)).await;
+        self.folder_changed(&account_id, &trash.id);
+        self.sync.trigger(&account_id, Trigger::Folder(trash.id.clone())).await;
+        Ok(Some(DeletedMessage {
+            account_id,
+            folder_id: mref.folder_id,
+            trash_folder_id: trash.id,
+            message_id: kept.then_some(id),
+            internet_message_id: msg.summary.internet_message_id,
+        }))
+    }
+
+    /// Move a deleted message back from Trash to where it was.
+    pub async fn undo_delete(&self, deleted: DeletedMessage) -> ApiResult<()> {
+        let provider = self.provider(&deleted.account_id).await?;
+        let gone = || ApiError::not_found("The message is no longer in Trash.");
+
+        // The row moved with it: move it back the same way.
+        if let Some(id) = deleted.message_id {
+            let msg = self.store.message(id).await?.filter(|m| m.summary.folder_id == deleted.trash_folder_id);
+            if let Some(msg) = msg {
+                let mref = MessageRef { folder_id: deleted.trash_folder_id.clone(), remote_id: msg.remote_id };
+                match provider.move_message(&mref, &deleted.folder_id).await? {
+                    Some(remote_id) => self.store.move_local(id, &deleted.folder_id, &remote_id).await?,
+                    None => self.store.delete_message(id).await?,
+                }
+                self.folder_changed(&deleted.account_id, &deleted.folder_id);
+                self.folder_changed(&deleted.account_id, &deleted.trash_folder_id);
+                self.sync.trigger(&deleted.account_id, Trigger::Folder(deleted.folder_id)).await;
+                return Ok(());
+            }
+        }
+
+        // Otherwise find it in Trash by Message-ID; it re-syncs under a new id.
+        let mid = deleted.internet_message_id.as_deref().ok_or_else(gone)?;
+        let remote_id = provider.find_message(&deleted.trash_folder_id, mid).await?.ok_or_else(gone)?;
+        let mref = MessageRef { folder_id: deleted.trash_folder_id.clone(), remote_id };
+        provider.move_message(&mref, &deleted.folder_id).await?;
+        for folder in [&deleted.folder_id, &deleted.trash_folder_id] {
+            self.sync.trigger(&deleted.account_id, Trigger::Folder(folder.clone())).await;
         }
         Ok(())
     }
@@ -460,7 +509,36 @@ impl MailService {
         Ok(self.store.all_tags().await?)
     }
 
+    /// Replace a message's tags locally, and on the server when the provider
+    /// has tags (Graph categories).
     pub async fn set_tags(&self, message_id: i64, tags: &[String]) -> ApiResult<()> {
-        Ok(self.store.set_tags(message_id, tags).await?)
+        self.store.set_tags(message_id, tags).await?;
+        let Some(msg) = self.store.message(message_id).await? else { return Ok(()) };
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
+        provider.set_tags(&mref, tags).await?;
+        Ok(())
+    }
+
+    /// The account's tag list from the server (empty when the provider has
+    /// none or access wasn't granted).
+    pub async fn tag_definitions(&self, account_id: &str) -> ApiResult<Vec<TagDefinition>> {
+        let provider = self.provider(account_id).await?;
+        match provider.tag_definitions().await {
+            Ok(defs) => Ok(defs.unwrap_or_default()),
+            Err(e) => {
+                tracing::info!(error = %format!("{e:#}"), "couldn't load the account's tag list");
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Add a tag to the account's server-side tag list (best effort).
+    pub async fn create_tag_definition(&self, account_id: &str, tag: TagDefinition) -> ApiResult<()> {
+        let provider = self.provider(account_id).await?;
+        if let Err(e) = provider.create_tag_definition(&tag).await {
+            tracing::info!(error = %format!("{e:#}"), tag = %tag.name, "couldn't add the tag on the server");
+        }
+        Ok(())
     }
 }

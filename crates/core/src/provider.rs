@@ -6,7 +6,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 
-use crate::types::{Flags, Folder, MessageBody};
+use crate::types::{Flags, Folder, MessageBody, TagDefinition};
 
 /// Identifies a message on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,9 @@ pub struct RemoteMessage {
     pub has_attachments:     bool,
     pub preview:             String,
     pub internet_message_id: Option<String>,
+    /// Server-side tags (Graph: categories).  `None` when the provider has
+    /// no such thing, so local tags are left alone.
+    pub categories:          Option<Vec<String>>,
 }
 
 pub struct FetchedBody {
@@ -116,7 +119,32 @@ pub trait MailProvider: Send + Sync {
 
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()>;
 
-    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<()>;
+    /// Move to another folder.  Returns the message's id there when the
+    /// provider knows it (Graph: the same immutable id); `None` otherwise.
+    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<Option<String>>;
+
+    /// Id of the message with this RFC 5322 Message-ID in a folder (used to
+    /// undo a delete when the moved message's id isn't known).
+    async fn find_message(&self, _folder_id: &str, _internet_message_id: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// Store a message's tags on the server, if the provider has tags
+    /// (Graph: categories).  Others keep tags local.
+    async fn set_tags(&self, _msg: &MessageRef, _tags: &[String]) -> Result<()> {
+        Ok(())
+    }
+
+    /// The account's tag list with colours (Graph: master categories), or
+    /// `None` if the provider has none.
+    async fn tag_definitions(&self) -> Result<Option<Vec<TagDefinition>>> {
+        Ok(None)
+    }
+
+    /// Add a tag to the account's tag list (no-op if it exists).
+    async fn create_tag_definition(&self, _tag: &TagDefinition) -> Result<()> {
+        Ok(())
+    }
 
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
 

@@ -46,6 +46,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_message_pinned,
             set_message_completed,
             delete_message,
+            undo_delete,
             clear_message_cache,
             load_drafts,
             save_draft,
@@ -55,6 +56,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_pref,
             list_message_tags,
             set_message_tags,
+            list_tag_definitions,
+            create_tag_definition,
         ])
         .typ::<CoreEvent>()
         .typ::<ApiError>()

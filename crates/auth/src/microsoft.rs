@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokushi_core::provider::{Credential, CredentialSource};
 use tokushi_core::secrets::{tokens_key, SecretStore};
-use tokushi_core::MailError;
+use tokushi_core::error::mail_error_kind;
+use tokushi_core::{ErrorKind, MailError};
 use url::Url;
 
 /// Public client id of the Tokushi Azure app registration.
@@ -23,13 +24,19 @@ const TOKEN_ENDPOINT: &str = "https://login.microsoftonline.com/common/oauth2/v2
 /// OIDC scopes: the id_token (email, name) and a refresh token.
 const OIDC_SCOPES: &str = "offline_access openid profile email";
 
-/// Graph mail access requested at sign-in.
-const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send";
+/// Graph access requested at sign-in.  MailboxSettings covers the category
+/// list (tag names and colours).
+const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite \
+    https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite";
 
-/// What accounts added before Graph sending was requested have consented to.
-/// Used when refreshing with [`GRAPH_SCOPES`] is refused, so reading keeps
-/// working until the user signs in again (sending then reports an auth error).
-const GRAPH_READ_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite";
+/// Scope sets earlier versions asked for, newest first.  A refresh asking for
+/// more than the user consented to is refused, so step down until one works;
+/// the missing features then report an auth error until the user signs in
+/// again.
+const OLDER_GRAPH_SCOPES: [&str; 2] = [
+    "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send",
+    "offline_access https://graph.microsoft.com/Mail.ReadWrite",
+];
 
 /// Tokens as stored in the keyring (JSON).  Older versions also stored an
 /// IMAP `access_token` / `expires_at`; unknown fields are ignored.
@@ -182,13 +189,17 @@ impl MicrosoftCredentials {
                 return Ok(t.clone());
             }
         }
-        let resp = match refresh_grant(&tokens.refresh_token, GRAPH_SCOPES).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::debug!(error = %format!("{e:#}"), "Graph token with send scope refused; trying read-only");
-                refresh_grant(&tokens.refresh_token, GRAPH_READ_SCOPES).await?
+        let mut result = refresh_grant(&tokens.refresh_token, GRAPH_SCOPES).await;
+        for scopes in OLDER_GRAPH_SCOPES {
+            match &result {
+                Err(e) if mail_error_kind(e) == Some(ErrorKind::Auth) => {
+                    tracing::debug!(error = %format!("{e:#}"), "Graph scopes refused; trying an older set");
+                    result = refresh_grant(&tokens.refresh_token, scopes).await;
+                }
+                _ => break,
             }
-        };
+        }
+        let resp = result?;
         let updated = StoredTokens {
             graph_access_token: Some(resp.access_token.clone()),
             graph_expires_at:   Some(now() + resp.expires_in as i64),

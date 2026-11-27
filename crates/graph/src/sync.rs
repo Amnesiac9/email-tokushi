@@ -15,23 +15,29 @@ use tokushi_core::provider::{SyncRequest, SyncSink};
 use tokushi_core::types::Flags;
 
 use crate::client::{get, segment, url_with, GraphError, GraphGet};
-use crate::model::{GraphMessage, Page, MESSAGE_SELECT};
+use crate::model::{GraphMessage, Page, MESSAGE_SELECT, PINNED_FILTER};
 
 /// Delta pages default to 10 items; ask for bigger ones.
 const PAGE_SIZE: &str = "odata.maxpagesize=100";
+
+/// Bump when a round must re-read every message (e.g. a newly synced field):
+/// older cursors then start a fresh round.  2: categories.
+pub const CURSOR_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {
     pub delta_link: String,
     /// Sync window the delta round was started with.
     pub since:      Option<NaiveDate>,
+    #[serde(default)]
+    pub version:    u32,
 }
 
 pub async fn sync_folder(api: &dyn GraphGet, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
     let previous = req
         .cursor
         .and_then(|v| serde_json::from_value::<Cursor>(v).ok())
-        .filter(|c| c.since == req.since);
+        .filter(|c| c.since == req.since && c.version == CURSOR_VERSION);
 
     let delta_link = match previous {
         Some(cursor) => match incremental(api, &cursor.delta_link, sink).await {
@@ -44,7 +50,44 @@ pub async fn sync_folder(api: &dyn GraphGet, req: SyncRequest<'_>, sink: &mut dy
         },
         None => fresh(api, &req.folder.id, req.since, sink).await?,
     };
-    Ok(serde_json::to_value(Cursor { delta_link, since: req.since })?)
+    if let Err(e) = reconcile_pins(api, &req.folder.id, sink).await {
+        // Some special folders reject the filter; only real failures are news.
+        if GraphError::of(&e).is_some_and(|g| g.status == 400) {
+            tracing::debug!(folder = %req.folder.name, error = %format!("{e:#}"), "folder can't list pins");
+        } else {
+            tracing::warn!(folder = %req.folder.name, error = %format!("{e:#}"), "couldn't sync pins");
+        }
+    }
+    Ok(serde_json::to_value(Cursor { delta_link, since: req.since, version: CURSOR_VERSION })?)
+}
+
+/// Pins aren't in delta responses (Graph rejects `$expand` there), so ask
+/// for the folder's pinned messages each round and make the cache match:
+/// the server wins.
+async fn reconcile_pins(api: &dyn GraphGet, folder_id: &str, sink: &mut dyn SyncSink) -> Result<()> {
+    let mut pinned: HashSet<String> = HashSet::new();
+    let mut next = Some(url_with(
+        &format!("/me/mailFolders/{}/messages", segment(folder_id)),
+        &[("$filter", PINNED_FILTER), ("$select", "id"), ("$top", "200")],
+    ));
+    while let Some(url) = next.take() {
+        let page: Page<serde_json::Value> = get(api, &url, &[]).await?;
+        pinned.extend(page.value.iter().filter_map(|m| m["id"].as_str().map(String::from)));
+        next = page.next_link;
+    }
+    let changes: Vec<(String, Flags)> = sink
+        .cached_flags()
+        .await?
+        .into_iter()
+        .filter_map(|(id, mut flags)| {
+            let want = pinned.contains(&id);
+            (flags.pinned != want).then(|| {
+                flags.pinned = want;
+                (id, flags)
+            })
+        })
+        .collect();
+    sink.update_flags(changes).await
 }
 
 /// The delta token is gone or invalid; only a new round can recover.

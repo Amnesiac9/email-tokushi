@@ -3,7 +3,6 @@
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import { accountStore } from '$lib/stores/accounts.svelte';
   import TagPopover from './TagPopover.svelte';
   import { formatListDate } from '$lib/messageList';
   import { clock } from '$lib/stores/clock.svelte';
@@ -28,8 +27,6 @@
   const isPinned  = $derived(flags.isPinned);
   const flagState = $derived(flags.flagState);
   const hasTags   = $derived(flags.tags.length > 0);
-  /** Graph has no pin, so Outlook pins stay in Tokushi. */
-  const pinIsLocal = $derived(accountStore.accounts.find(a => a.id === accountId)?.provider === 'outlook');
 
   // Tag defs for the applied tags (for tooltip + icon colour)
   const appliedTagDefs = $derived(
@@ -118,7 +115,7 @@
     <button
       class="msg-action-btn"
       class:pin-active={isPinned}
-      title={(isPinned ? 'Unpin' : 'Pin to top') + (pinIsLocal ? ' (only in Tokushi)' : '')}
+      title={isPinned ? 'Unpin' : 'Pin to top'}
       onclick={onPin}
       type="button"
     >

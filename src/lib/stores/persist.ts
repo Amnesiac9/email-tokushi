@@ -15,8 +15,9 @@ let messageTags: MessageTags[] = [];
 
 // Serialise writes so a later value can never be overwritten by an earlier one.
 let writeChain: Promise<void> = Promise.resolve();
-function enqueue(write: () => Promise<void>) {
+function enqueue(write: () => Promise<void>): Promise<void> {
   writeChain = writeChain.then(write).catch(e => console.error('[persist] write failed:', e));
+  return writeChain;
 }
 
 /** Plain JSON copy (strips Svelte `$state` proxies). */
@@ -38,9 +39,10 @@ export function initialMessageTags(): MessageTags[] {
   return messageTags;
 }
 
-export function writeMessageTags(messageId: number, tags: string[]) {
+/** Resolves once written (locally, and on the server for Graph accounts). */
+export function writeMessageTags(messageId: number, tags: string[]): Promise<void> {
   const copy = [...tags];
-  enqueue(() => api.setMessageTags(messageId, copy).then(() => undefined));
+  return enqueue(() => api.setMessageTags(messageId, copy).then(() => undefined));
 }
 
 /** Load everything from the backend, importing any legacy localStorage data. */

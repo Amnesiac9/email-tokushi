@@ -67,6 +67,29 @@ pub struct MessageSummary {
     pub preview:             String,
     /// RFC 2822 Message-ID (threading, Graph lookups).
     pub internet_message_id: Option<String>,
+    /// Tags in the order applied (Outlook categories for Graph accounts).
+    pub tags:                Vec<String>,
+}
+
+/// What a delete did, so it can be undone (moved back from Trash).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct DeletedMessage {
+    pub account_id:          String,
+    /// Folder the message was deleted from.
+    pub folder_id:           String,
+    pub trash_folder_id:     String,
+    /// Local id, kept when the provider reports the moved message's id
+    /// (Graph); otherwise the message re-syncs under a new id after undo.
+    pub message_id:          Option<i64>,
+    pub internet_message_id: Option<String>,
+}
+
+/// A tag the account defines (Outlook master category for Graph accounts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TagDefinition {
+    pub name:  String,
+    /// `#rrggbb`, or `None` when the server has no colour for it.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -1,10 +1,12 @@
 // ── Per-message flags, pins, and tags ────────────────────────────────────────
-// Flag / pin state mirrors the server: it's seeded from every message list
-// the UI loads (from the local cache) and changes are written to the server.
-// Tags are local-only, persisted in SQLite (`message_tags`), as are tag
-// definitions (`tag_defs` pref).  Everything is keyed by local message id.
+// Flag, pin and tag state mirrors the server: it's seeded from every message
+// list the UI loads (from the local cache) and changes are written back.
+// Tags are Outlook categories for Graph accounts and local-only otherwise
+// (SQLite `message_tags`).  Tag definitions (name + colour) live in the
+// `tag_defs` pref, merged with the server's list when there is one.
+// Everything is keyed by local message id.
 
-import { api, type MessageSummary } from '$lib/api';
+import { api, type MessageSummary, type TagDefinition } from '$lib/api';
 import { PREF_TAG_DEFS, initialMessageTags, readPref, writeMessageTags, writePref } from '$lib/stores/persist';
 
 export type FlagState = 'flagged' | 'done' | null;
@@ -66,9 +68,15 @@ function logError(what: string) {
   return (e: unknown) => console.error(`[messageFlags] ${what} failed:`, e);
 }
 
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
 class MessageFlagsStore {
   private _flags     = $state<Record<number, MessageFlags>>({});
   private _tagStores = $state<Record<string, TagStore>>({});
+  /** Messages with a tag write in flight; list reads don't override them. */
+  private pendingTagWrites = new Map<number, number>();
 
   /** Load saved tags.  Call once after `loadPersistedState()`. */
   hydrate() {
@@ -103,7 +111,12 @@ class MessageFlagsStore {
 
   private setTags(id: number, tags: string[]) {
     this.set(id, { ...this.getFlags(id), tags });
-    writeMessageTags(id, tags);
+    this.pendingTagWrites.set(id, (this.pendingTagWrites.get(id) ?? 0) + 1);
+    writeMessageTags(id, tags).finally(() => {
+      const n = (this.pendingTagWrites.get(id) ?? 1) - 1;
+      if (n > 0) this.pendingTagWrites.set(id, n);
+      else this.pendingTagWrites.delete(id);
+    });
   }
 
   // ── public read ───────────────────────────────────────────────────────────
@@ -162,15 +175,56 @@ class MessageFlagsStore {
     }
   }
 
-  /** Take the server's flag/pin state for messages just loaded from the cache. */
+  /** Take the cached (server) flag, pin and tag state for messages just loaded. */
   syncFromServer(messages: MessageSummary[]) {
+    const newTags = new Map<string, Set<string>>();
     for (const m of messages) {
       const flags = this.getFlags(m.id);
       const flagState: FlagState = m.is_completed ? 'done' : m.is_flagged ? 'flagged' : null;
-      if (flags.flagState !== flagState || flags.isPinned !== m.is_pinned) {
-        this.set(m.id, { ...flags, flagState, isPinned: m.is_pinned });
+      const tags = this.pendingTagWrites.has(m.id) ? flags.tags : m.tags;
+      if (flags.flagState !== flagState || flags.isPinned !== m.is_pinned || !sameList(flags.tags, tags)) {
+        this.set(m.id, { ...flags, flagState, isPinned: m.is_pinned, tags: [...tags] });
+      }
+      for (const t of m.tags) {
+        if (!this.getTagDefs(m.account_id).some(d => d.name === t)) {
+          if (!newTags.has(m.account_id)) newTags.set(m.account_id, new Set());
+          newTags.get(m.account_id)!.add(t);
+        }
       }
     }
+    // Tags first seen on a message (e.g. a category added in Outlook).
+    for (const [accountId, names] of newTags) {
+      this.mergeDefs(accountId, [...names].map(name => ({ name, color: null })));
+    }
+  }
+
+  /** Merge the server's tag list (Outlook categories): its colours win. */
+  async loadServerTagDefs(accountId: string) {
+    try {
+      const defs = await api.listTagDefinitions(accountId);
+      if (defs.length) this.mergeDefs(accountId, defs, true);
+    } catch (e) {
+      logError('load tag list')(e);
+    }
+  }
+
+  private mergeDefs(accountId: string, incoming: TagDefinition[], serverColors = false) {
+    const store = this.ensureTagStore(accountId);
+    const defs = [...store.defs];
+    let changed = false;
+    for (const { name, color } of incoming) {
+      const i = defs.findIndex(d => d.name === name);
+      if (i === -1) {
+        defs.push({ name, color: color ?? TAG_COLOR_PRESETS[defs.length % TAG_COLOR_PRESETS.length] });
+        changed = true;
+      } else if (serverColors && color && defs[i].color !== color) {
+        defs[i] = { name, color };
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this._tagStores = { ...this._tagStores, [accountId]: { ...store, defs } };
+    this.saveTagStores();
   }
 
   addTag(accountId: string, id: number, tag: string) {
@@ -200,6 +254,8 @@ class MessageFlagsStore {
         [accountId]: { ...store, defs: [...store.defs, { name: trimmed, color }] },
       };
       this.saveTagStores();
+      // Outlook: also add it to the account's categories (best effort).
+      api.createTagDefinition(accountId, { name: trimmed, color }).catch(logError('create tag'));
     }
     this.addTag(accountId, id, trimmed);
   }

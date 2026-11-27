@@ -7,7 +7,91 @@ use tokushi_core::types::Flags;
 
 /// Message fields requested for lists and delta sync.
 pub const MESSAGE_SELECT: &str =
-    "id,subject,from,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,internetMessageId";
+    "id,subject,from,receivedDateTime,sentDateTime,isRead,isDraft,flag,hasAttachments,bodyPreview,internetMessageId,categories";
+
+// ── Pins ─────────────────────────────────────────────────────────────────────
+// Graph has no pin property.  Outlook pins a message by setting both "renew
+// time" MAPI properties far into the future (seen on a real mailbox: pinned
+// messages carry 4500-09-01 in both; unpinned ones have 0x0F02 = received).
+
+pub const RENEW_TIME: &str = "SystemTime 0x0F01";
+pub const RENEW_TIME2: &str = "SystemTime 0x0F02";
+pub const PINNED_TIME: &str = "4500-09-01T00:00:00Z";
+/// Messages Outlook shows as pinned.  The `cast` is required: a plain string
+/// comparison on a SystemTime property is rejected.
+pub const PINNED_FILTER: &str =
+    "singleValueExtendedProperties/Any(ep: ep/id eq 'SystemTime 0x0F02' and cast(ep/value, Edm.DateTimeOffset) gt 4000-01-01T00:00:00Z)";
+
+/// PATCH body that pins (or, with the received time, unpins) a message.
+pub fn renew_time_patch(value: &str) -> Value {
+    json!({ "singleValueExtendedProperties": [
+        { "id": RENEW_TIME, "value": value },
+        { "id": RENEW_TIME2, "value": value },
+    ]})
+}
+
+// ── Categories ───────────────────────────────────────────────────────────────
+
+/// Outlook's category colour presets (approximate on-screen colours).
+const CATEGORY_PRESETS: [(&str, &str); 25] = [
+    ("preset0", "#e74c4c"),  // red
+    ("preset1", "#f0923a"),  // orange
+    ("preset2", "#a8714d"),  // brown
+    ("preset3", "#e6c84a"),  // yellow
+    ("preset4", "#5bb05f"),  // green
+    ("preset5", "#3fb3a8"),  // teal
+    ("preset6", "#8f9a45"),  // olive
+    ("preset7", "#4a90d9"),  // blue
+    ("preset8", "#9b6cc7"),  // purple
+    ("preset9", "#c8506e"),  // cranberry
+    ("preset10", "#8ea4b5"), // steel
+    ("preset11", "#52687a"), // dark steel
+    ("preset12", "#a3a3a3"), // gray
+    ("preset13", "#6e6e6e"), // dark gray
+    ("preset14", "#3a3a3a"), // black
+    ("preset15", "#9e2a2a"), // dark red
+    ("preset16", "#b8641c"), // dark orange
+    ("preset17", "#6b4429"), // dark brown
+    ("preset18", "#a8901e"), // dark yellow
+    ("preset19", "#2f7a3f"), // dark green
+    ("preset20", "#1f7a70"), // dark teal
+    ("preset21", "#5e6b2a"), // dark olive
+    ("preset22", "#2b5a99"), // dark blue
+    ("preset23", "#62408a"), // dark purple
+    ("preset24", "#8a2c49"), // dark cranberry
+];
+
+pub fn preset_to_hex(preset: &str) -> Option<String> {
+    CATEGORY_PRESETS.iter().find(|(p, _)| p.eq_ignore_ascii_case(preset)).map(|(_, hex)| hex.to_string())
+}
+
+fn rgb(hex: &str) -> Option<(i32, i32, i32)> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let c = |i: usize| i32::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((c(0)?, c(2)?, c(4)?))
+}
+
+/// The preset closest to a `#rrggbb` colour (`preset0` if it can't be read).
+pub fn hex_to_preset(hex: &str) -> &'static str {
+    let Some((r, g, b)) = rgb(hex) else { return "preset0" };
+    CATEGORY_PRESETS
+        .iter()
+        .min_by_key(|(_, p)| {
+            let (pr, pg, pb) = rgb(p).expect("valid preset");
+            (r - pr).pow(2) + (g - pg).pow(2) + (b - pb).pow(2)
+        })
+        .map_or("preset0", |(p, _)| p)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlookCategory {
+    pub display_name: String,
+    pub color:        Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Page<T> {
@@ -55,6 +139,7 @@ pub struct GraphMessage {
     pub has_attachments:     Option<bool>,
     pub body_preview:        Option<String>,
     pub internet_message_id: Option<String>,
+    pub categories:          Option<Vec<String>>,
 }
 
 impl GraphMessage {
@@ -88,6 +173,7 @@ impl GraphMessage {
             has_attachments:     self.has_attachments.unwrap_or(false),
             preview:             self.body_preview.as_deref().unwrap_or_default().trim().to_string(),
             internet_message_id: self.internet_message_id.clone(),
+            categories:          self.categories.clone(),
         })
     }
 }
@@ -206,6 +292,16 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0]["emailAddress"]["address"], "a@b.com");
         assert_eq!(r[1]["emailAddress"], json!({ "name": "Bo Li", "address": "bo@c.com" }));
+    }
+
+    #[test]
+    fn category_colours_round_trip() {
+        assert_eq!(preset_to_hex("preset7").as_deref(), Some("#4a90d9"));
+        assert_eq!(preset_to_hex("none"), None);
+        assert_eq!(hex_to_preset("#4a90d9"), "preset7");
+        assert_eq!(hex_to_preset("#d4614e"), "preset0", "Tokushi coral → red");
+        assert_eq!(hex_to_preset("#6aa876"), "preset4", "Tokushi sage → green");
+        assert_eq!(hex_to_preset("bad"), "preset0");
     }
 
     #[test]

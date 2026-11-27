@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -48,6 +49,8 @@
       if (!expanded[id]) expanded[id] = true;
     });
     folderStore.load(id).then(() => openDefaultFolder(id));
+    // Outlook categories → tag names and colours.
+    messageFlagsStore.loadServerTagDefs(id);
   });
 
   /** Show the Inbox if the open folder doesn't belong to this account. */

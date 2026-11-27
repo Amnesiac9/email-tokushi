@@ -8,6 +8,7 @@
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { undoStore } from '$lib/stores/undo.svelte';
   import { clock } from '$lib/stores/clock.svelte';
   import { groupMessages, type MessageGroup } from '$lib/messageList';
   import type { ListFilter } from '$lib/stores/messages.svelte';
@@ -124,8 +125,10 @@
     tick().then(maybeLoadMore);
   });
 
-  // List shortcuts (not while typing): Delete removes the selection, Ctrl+A
-  // selects every loaded row, Escape drops back to the open message.
+  // List shortcuts (not while typing, where Ctrl+Z belongs to the editor):
+  // Delete removes the selection, Ctrl+A selects every loaded row, Ctrl+Z
+  // undoes the last delete / read change, Escape drops back to the open
+  // message.
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
     const t = e.target as HTMLElement | null;
@@ -135,6 +138,9 @@
     if (e.key === 'Delete' && (messageStore.selection.size > 0 || messageStore.selectedId !== null)) {
       e.preventDefault();
       messageStore.removeSelected();
+    } else if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      undoStore.undo();
     } else if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       messageStore.selectAll(displayOrder);
@@ -245,6 +251,12 @@
     <button type="button" aria-label="Dismiss" onclick={() => (messageStore.actionError = null)}>×</button>
   </div>
 {/if}
+{#if undoStore.error}
+  <div class="action-error" role="alert">
+    <span>{undoStore.error}</span>
+    <button type="button" aria-label="Dismiss" onclick={() => (undoStore.error = null)}>×</button>
+  </div>
+{/if}
 
 <div class="list-scroll" bind:this={scrollEl} onscroll={maybeLoadMore}>
   {#if messageStore.loading && messageStore.messages.length === 0}
@@ -320,7 +332,67 @@
   {/if}
 </div>
 
+{#if undoStore.toast}
+  <div class="undo-toast" role="status">
+    <span>{undoStore.toast.label}</span>
+    <button type="button" class="undo-btn" onclick={() => undoStore.undo()} disabled={undoStore.busy}>
+      Undo <kbd>Ctrl+Z</kbd>
+    </button>
+    <button type="button" class="undo-close" aria-label="Dismiss" onclick={() => undoStore.dismiss()}>×</button>
+  </div>
+{/if}
+
 <style>
+  .undo-toast {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 8px 8px;
+    padding: 7px 8px 7px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-overlay);
+    box-shadow: var(--shadow-md);
+    font-size: var(--text-xs);
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .undo-toast span { flex: 1; }
+
+  .undo-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: none;
+    border-radius: 4px;
+    padding: 3px 8px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    font: inherit;
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+  }
+
+  .undo-btn:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+
+  .undo-btn kbd {
+    font-family: inherit;
+    font-weight: var(--weight-normal);
+    opacity: 0.7;
+  }
+
+  .undo-close {
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .undo-close:hover { color: var(--text-primary); }
+
   .list-title {
     overflow: hidden;
     text-overflow: ellipsis;

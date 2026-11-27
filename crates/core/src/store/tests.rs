@@ -18,6 +18,7 @@ fn remote(id: &str, date: &str) -> RemoteMessage {
         has_attachments: false,
         preview: String::new(),
         internet_message_id: None,
+        categories: None,
     }
 }
 
@@ -267,4 +268,51 @@ async fn list_sorts_and_filters() {
     assert_eq!(subjects(&store, unread).await, ["msg 2"]);
     let flagged = MessageQuery { flagged_only: true, ..Default::default() };
     assert_eq!(subjects(&store, flagged).await, ["msg 2"]);
+}
+
+#[tokio::test]
+async fn server_categories_replace_tags_but_keep_local_order() {
+    let store = store_with_account().await;
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
+    store.set_tags(id, &["b".into(), "a".into()]).await.unwrap();
+
+    let tags = |store: Store| async move { store.message(id).await.unwrap().unwrap().summary.tags };
+
+    // Providers without categories leave local tags alone.
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    assert_eq!(tags(store.clone()).await, ["b", "a"]);
+
+    // Same set from the server in another order: local order kept.
+    let mut m = remote("1", "2026-01-01T00:00:00+00:00");
+    m.categories = Some(vec!["a".into(), "b".into()]);
+    store.upsert_remote("a", "INBOX", &[m.clone()]).await.unwrap();
+    assert_eq!(tags(store.clone()).await, ["b", "a"]);
+
+    // Different set: the server wins.
+    m.categories = Some(vec!["Refund".into()]);
+    store.upsert_remote("a", "INBOX", &[m.clone()]).await.unwrap();
+    assert_eq!(tags(store.clone()).await, ["Refund"]);
+    assert_eq!(store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].tags, ["Refund"]);
+
+    m.categories = Some(vec![]);
+    store.upsert_remote("a", "INBOX", &[m]).await.unwrap();
+    assert!(tags(store.clone()).await.is_empty());
+}
+
+#[tokio::test]
+async fn move_local_keeps_id_and_replaces_synced_copy() {
+    let store = store_with_account().await;
+    store.upsert_remote("a", "INBOX", &[remote("x", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    // Trash sync already picked up the moved message.
+    store.upsert_remote("a", "Trash", &[remote("x", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
+    store.set_tags(id, &["keep".into()]).await.unwrap();
+
+    store.move_local(id, "Trash", "x").await.unwrap();
+
+    assert!(store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap().is_empty());
+    let trash = store.list_messages("a", "Trash", MessageQuery::default(), 0, 10).await.unwrap();
+    assert_eq!(trash.len(), 1);
+    assert_eq!((trash[0].id, trash[0].tags.clone()), (id, vec!["keep".to_string()]));
 }

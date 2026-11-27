@@ -126,6 +126,7 @@ pub(crate) fn parse_message_meta(fetch: &Fetch) -> Option<RemoteMessage> {
         has_attachments: false,
         preview,
         internet_message_id,
+        categories: None,
     })
 }
 

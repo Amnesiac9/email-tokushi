@@ -1,7 +1,12 @@
 import { SvelteSet } from 'svelte/reactivity';
-import { api, errorMessage, isErrorKind, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary } from '$lib/api';
+import {
+  api, errorMessage, isErrorKind,
+  type DeletedMessage, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary,
+} from '$lib/api';
+import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+import { folderStore } from '$lib/stores/folders.svelte';
 
 const PAGE = 50;
 
@@ -68,10 +73,12 @@ class MessageStore {
   private context: ListContext | null = null;
   private markReadTimer: ReturnType<typeof setTimeout> | null = null;
   /**
-   * Ids deleted this session.  Hidden from every list read so a refresh that
-   * races the server move can't bring them back (ids are never reused).
+   * Ids deleted this session → the folder they were deleted from.  Hidden
+   * from that folder's list so a refresh racing the server move can't bring
+   * them back (ids are never reused).  Graph keeps the id when a message
+   * moves to Trash, so it's only hidden where it was deleted.
    */
-  private deleted = new Set<number>();
+  private deleted = new Map<number, string>();
   /** Rows read from the cache so far (the offset for the next page). */
   private loadedRows = 0;
 
@@ -128,14 +135,22 @@ class MessageStore {
     else this.clearSelection();
   }
 
-  /** Mark every selected message read or unread. */
-  async setReadMany(ids: number[], read: boolean) {
+  /** Mark every selected message read or unread (undoable). */
+  async setReadMany(ids: number[], read: boolean, undoable = true) {
     const changed = ids.filter(id => {
       const msg = this.messages.find(m => m.id === id);
       if (!msg || msg.is_read === read) return false;
       msg.is_read = read;
       return true;
     });
+    if (changed.length === 0) return;
+    if (undoable) {
+      const n = changed.length;
+      undoStore.push({
+        label: `${n} message${n === 1 ? '' : 's'} marked as ${read ? 'read' : 'unread'}`,
+        run: () => this.setReadMany(changed, !read, false),
+      });
+    }
     const results = await settleAll(changed, 4, id => api.setMessageRead(id, read));
     const failed = results.filter(r => r.status === 'rejected').length;
     if (failed) this.actionError = `Couldn't update ${failed} message${failed === 1 ? '' : 's'}.`;
@@ -162,7 +177,7 @@ class MessageStore {
   }
 
   private visible(list: MessageSummary[]): MessageSummary[] {
-    return list.filter(m => !this.deleted.has(m.id));
+    return list.filter(m => this.deleted.get(m.id) !== m.folder_id);
   }
 
   /** Show a folder from the cache and ask sync to refresh it now. */
@@ -292,7 +307,8 @@ class MessageStore {
     } catch (e) {
       if (this.selectedId !== id) return;
       if (isErrorKind(e, 'not_found')) {
-        this.deleted.add(id);
+        const folder = this.messages.find(m => m.id === id)?.folder_id;
+        if (folder) this.deleted.set(id, folder);
         this.selection.delete(id);
         this.messages = this.messages.filter(m => m.id !== id);
         this.selectedId = null;
@@ -351,7 +367,7 @@ class MessageStore {
     const selectionHit = [...this.selection].some(id => gone.has(id));
 
     for (const id of doomed) {
-      this.deleted.add(id);
+      this.deleted.set(id, before[position.get(id)!].folder_id);
       this.selection.delete(id);
     }
     this.messages = before.filter(m => !gone.has(m.id));
@@ -365,9 +381,26 @@ class MessageStore {
       }
     }
 
-    const results = await settleAll(doomed, 4, id => api.deleteMessage(id));
+    // Deleting from Trash is permanent, so there's nothing to undo.
+    const results = settleAll(doomed, 4, id => api.deleteMessage(id));
+    const ctx = this.context;
+    const inTrash = ctx !== null && folderStore.findSpecial(ctx.accountId, 'Trash')?.id === ctx.folderId;
+    if (!inTrash) {
+      const removed = doomed.map(id => ({ msg: before[position.get(id)!], index: position.get(id)! }));
+      undoStore.push({
+        label: doomed.length === 1 ? 'Message deleted' : `${doomed.length} messages deleted`,
+        run: async () => {
+          const settled = await results;
+          const tokens = settled.flatMap((r, i) =>
+            r.status === 'fulfilled' && r.value ? [{ token: r.value as DeletedMessage, ...removed[i] }] : []);
+          await this.undoDeletes(tokens);
+        },
+      });
+    }
+
+    const settled = await results;
     const failures = doomed
-      .map((id, i) => ({ id, result: results[i] }))
+      .map((id, i) => ({ id, result: settled[i] }))
       .filter((f): f is { id: number; result: PromiseRejectedResult } => f.result.status === 'rejected');
     if (failures.length === 0) {
       this.actionError = null;
@@ -382,6 +415,28 @@ class MessageStore {
     this.actionError = failures.length === 1
       ? `Couldn't delete "${before[position.get(failures[0].id)!].subject || '(no subject)'}": ${reason}`
       : `Couldn't delete ${failures.length} messages: ${reason}`;
+  }
+
+  /** Move deleted messages back from Trash (Ctrl+Z after a delete). */
+  private async undoDeletes(items: { token: DeletedMessage; msg: MessageSummary; index: number }[]) {
+    const results = await settleAll(items, 4, item => api.undoDelete(item.token));
+    let restored = 0;
+    items.forEach(({ token, msg, index }, i) => {
+      if (results[i].status !== 'fulfilled') return;
+      restored++;
+      // Graph keeps the local id: show it again right away.  Otherwise the
+      // message comes back with the folder's next sync.
+      if (token.message_id === null) return;
+      this.deleted.delete(token.message_id);
+      if (this.isActive(token.account_id, token.folder_id)) {
+        this.messages = reinsert(this.messages, msg, index);
+      }
+    });
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) {
+      throw new Error(restored ? `${items.length - restored} couldn't be restored: ${errorMessage(failed.reason)}`
+                               : errorMessage(failed.reason));
+    }
   }
 
   clearSelection() {

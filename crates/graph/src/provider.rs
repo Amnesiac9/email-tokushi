@@ -11,11 +11,14 @@ use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
     CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, SyncRequest, SyncSink,
 };
-use tokushi_core::types::{Folder, MessageBody};
+use tokushi_core::types::{Folder, MessageBody, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
-use crate::model::{odata_string, outgoing_json, path_segment, Attachment, ItemBody, MailFolder, Page};
+use crate::model::{
+    hex_to_preset, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch, Attachment, ItemBody,
+    MailFolder, OutlookCategory, Page, PINNED_TIME,
+};
 use crate::sync;
 
 /// Graph well-known folder names → our `special_use` values.
@@ -237,17 +240,62 @@ impl MailProvider for GraphProvider {
             FlagChange::Read(read) => json!({ "isRead": read }),
             FlagChange::Flagged(on) => json!({ "flag": { "flagStatus": if on { "flagged" } else { "notFlagged" } } }),
             FlagChange::Completed(on) => json!({ "flag": { "flagStatus": if on { "complete" } else { "notFlagged" } } }),
-            // Graph v1.0 has no pin; it stays local.
-            FlagChange::Pinned(_) => return Ok(()),
+            FlagChange::Pinned(true) => renew_time_patch(PINNED_TIME),
+            // Unpinned messages carry their received time (as Outlook leaves them).
+            FlagChange::Pinned(false) => {
+                let url = url_with(&format!("/me/messages/{}", segment(&msg.remote_id)), &[("$select", "receivedDateTime")]);
+                let value = self.client.get_value(&url, &[]).await?;
+                let received = value["receivedDateTime"].as_str().ok_or_else(|| anyhow!("message has no received time"))?;
+                renew_time_patch(received)
+            }
         };
         self.client.patch(&format!("/me/messages/{}", segment(&msg.remote_id)), &patch).await
     }
 
-    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<()> {
-        self.client
+    /// Immutable ids normally survive the move; the response says for sure.
+    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<Option<String>> {
+        let moved = self
+            .client
             .post(&format!("/me/messages/{}/move", segment(&msg.remote_id)), &json!({ "destinationId": to_folder_id }))
-            .await
-            .map(drop)
+            .await?;
+        Ok(moved.as_ref().and_then(|m| m["id"].as_str()).map(String::from))
+    }
+
+    async fn find_message(&self, folder_id: &str, internet_message_id: &str) -> Result<Option<String>> {
+        let id = internet_message_id.trim();
+        let id = if id.starts_with('<') { id.to_string() } else { format!("<{id}>") };
+        let url = url_with(
+            &format!("/me/mailFolders/{}/messages", segment(folder_id)),
+            &[("$filter", &format!("internetMessageId eq {}", odata_string(&id))), ("$select", "id"), ("$top", "1")],
+        );
+        let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+        Ok(page.value.first().and_then(|m| m["id"].as_str()).map(String::from))
+    }
+
+    async fn set_tags(&self, msg: &MessageRef, tags: &[String]) -> Result<()> {
+        self.client.patch(&format!("/me/messages/{}", segment(&msg.remote_id)), &json!({ "categories": tags })).await
+    }
+
+    /// Master categories.  Needs MailboxSettings access; accounts that
+    /// haven't granted it get an auth error, which the service tolerates.
+    async fn tag_definitions(&self) -> Result<Option<Vec<TagDefinition>>> {
+        let page: Page<OutlookCategory> = get(&self.client, "/me/outlook/masterCategories", &[]).await?;
+        Ok(Some(
+            page.value
+                .into_iter()
+                .map(|c| TagDefinition { name: c.display_name, color: c.color.as_deref().and_then(preset_to_hex) })
+                .collect(),
+        ))
+    }
+
+    async fn create_tag_definition(&self, tag: &TagDefinition) -> Result<()> {
+        let color = tag.color.as_deref().map_or("preset0", hex_to_preset);
+        let body = json!({ "displayName": tag.name, "color": color });
+        match self.client.post("/me/outlook/masterCategories", &body).await {
+            // Already exists.
+            Err(e) if GraphError::of(&e).is_some_and(|g| g.status == 409) => Ok(()),
+            other => other.map(drop),
+        }
     }
 
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()> {

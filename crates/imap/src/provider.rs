@@ -109,7 +109,8 @@ impl MailProvider for ImapProvider {
         .await
     }
 
-    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<()> {
+    /// The new UID isn't reported (no COPYUID from async-imap), so `None`.
+    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<Option<String>> {
         let (folder, uid, dest) = (msg.folder_id.clone(), parse_uid(msg)?, to_folder_id.to_string());
         self.run(WRITE_TIMEOUT, |s| {
             let (folder, dest) = (folder.clone(), dest.clone());
@@ -126,7 +127,25 @@ impl MailProvider for ImapProvider {
                 Ok(())
             })
         })
-        .await
+        .await?;
+        Ok(None)
+    }
+
+    async fn find_message(&self, folder_id: &str, internet_message_id: &str) -> Result<Option<String>> {
+        let folder = folder_id.to_string();
+        // Quote for IMAP; Message-IDs don't contain quotes or backslashes.
+        let mid = internet_message_id.replace(['"', '\\'], "");
+        let uids = self
+            .run(LIST_TIMEOUT, |s| {
+                let (folder, mid) = (folder.clone(), mid.clone());
+                Box::pin(async move {
+                    s.select(&folder).await.context("SELECT")?;
+                    let found = s.uid_search(format!("HEADER Message-ID \"{mid}\"")).await.context("UID SEARCH")?;
+                    Ok(found)
+                })
+            })
+            .await?;
+        Ok(uids.into_iter().max().map(|uid| uid.to_string()))
     }
 
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()> {

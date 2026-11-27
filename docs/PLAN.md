@@ -65,6 +65,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | 3 | `MailProvider` trait; ImapProvider with configurable servers and OAuth or password auth; batched sync with progress; sync window prune/back-fill; delete (move to Trash) | ✅ Done 2026-11-26 |
 | 4 | tauri-specta bindings; `src/lib/api` MailBackend layer; typed `ApiError` | ✅ Done 2026-11-26 |
 | UI | Add-account modal (Outlook / Gmail / Zoho / Other IMAP, advanced server settings, sync window); initial-sync progress with mail appearing as it loads; delete button and Delete key | ✅ Done 2026-11-26 |
+| 5b | Outlook pins and categories sync both ways (server wins); Ctrl+Z / Undo for deletes and read changes; multi-select | ✅ Done 2026-11-27 |
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
 | 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (not yet tested against a live mailbox) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
@@ -78,22 +79,14 @@ The detailed record of what was delivered is in **Delivered** at the end.
   Check against a real mailbox: first sync after the switch (old IMAP
   folders are replaced by Graph folders and re-downloaded), flags, delete,
   inline images, drafts, replies and new mail.
-- **Existing Outlook accounts must sign in again once** (Settings → account
-  → Sign in again) to grant `Mail.Send`. Until then reading works (the token
-  falls back to `Mail.ReadWrite`) and sending reports an auth error.
-- **TODO: sync pins with Outlook (investigate first).** Graph v1.0 has no
-  pin property, but Outlook stores its pin on the message as an extended
-  MAPI property. Pin a message in Outlook, read it with
-  `$expand=singleValueExtendedProperties` to find the property, then map
-  `FlagChange::Pinned` to it (and request it in sync). If it can't be found,
-  a Tokushi-named extended property would at least sync pins between Tokushi
-  installs. **When this lands, the server wins:** the first sync takes pin
-  state from Outlook and drops local pins (current local pins are test data),
-  instead of carrying cached pins over as `crates/graph` does now.
+- **Sign in again once more** (Settings → account → Sign in again) to grant
+  `MailboxSettings.ReadWrite` (Outlook category list and colours). Until
+  then refresh falls back to the scopes already granted: categories still
+  sync on messages, but colours come from Tokushi and new tags aren't added
+  to Outlook's category list.
 - Folder counts: add `total_count` / `unread_count` to `Folder` from
   `totalItemCount` / `unreadItemCount`.
 - Batch flag writes through `/$batch` if bulk actions arrive.
-- `MailboxSettings.Read` was not requested (nothing uses it yet).
 
 ## Later
 
@@ -119,8 +112,7 @@ The detailed record of what was delivered is in **Delivered** at the end.
 - **HTTP backend.** Axum server exposing `MailService` with the same command
   names and JSON shapes as the Tauri commands, plus a WebSocket for
   `CoreEvent`s; add `src/lib/api/http.ts` implementing `MailBackend`.
-- **Server-side tags.** Map tags to Outlook categories (Graph) and IMAP
-  keywords.
+- **IMAP tags.** Map tags to IMAP keywords (Graph already uses categories).
 
 ## Conventions
 
@@ -177,11 +169,28 @@ Behaviour worth knowing:
   message ids survive moves. The folder cursor is `{ delta_link, since }`; an
   expired link (410) or a changed sync window starts a fresh delta round
   that upserts everything and removes cached messages it didn't see (cached
-  bodies survive). Pinned is local-only. Drafts keep the Graph message id in
+  bodies survive). Bump `CURSOR_VERSION` in `crates/graph/src/sync.rs` to
+  force one fresh round after adding a synced field. Drafts keep the Graph message id in
   `drafts.remote_id`; replies are created with `createReply` (so Outlook
   threads them) and a saved draft is sent with `/send`. `429/503/504` are
-  retried using `Retry-After`. Sign-in asks for `Mail.ReadWrite` and
-  `Mail.Send`; IMAP/SMTP scopes are no longer requested.
+  retried using `Retry-After`. Sign-in asks for `Mail.ReadWrite`,
+  `Mail.Send` and `MailboxSettings.ReadWrite`; IMAP/SMTP scopes are no
+  longer requested.
+- **Outlook pins.** Graph has no pin property; Outlook pins by setting MAPI
+  renew times `SystemTime 0x0F01` / `0x0F02` to `4500-09-01T00:00:00Z`
+  (unpinned: `0x0F02` = received time). Delta can't `$expand` extended
+  properties, so each folder sync lists pinned ids with a `cast(...)` filter
+  and makes the cache match (server wins). Pinning PATCHes both properties.
+- **Outlook categories = Tokushi tags.** `categories` is synced with each
+  message (server wins; local order kept when only the order differs) and
+  tag edits PATCH it. The category list (`/me/outlook/masterCategories`,
+  colours `preset0`–`preset24`) is merged into tag definitions; new tags
+  are created there.
+- **Undo.** `delete_message` returns a `DeletedMessage`; `undo_delete` moves
+  it back from Trash. Graph keeps the local row (id, tags, body) through
+  both moves (`Store::move_local`); IMAP finds the message in Trash by
+  Message-ID and it re-syncs under a new id. The frontend keeps an undo
+  stack (`src/lib/stores/undo.svelte.ts`): Ctrl+Z or the toast.
 
 Tests: `cargo test --workspace` covers the store (including migration 016 on
 old-shape data), the sync engine with a fake provider, IMAP sync helpers,
@@ -193,5 +202,6 @@ Known gaps:
 
 - No UI for "show older messages from server" beyond the sync window.
 - `has_attachments` is always false for IMAP (needs `BODYSTRUCTURE`).
-- Tags are lost when a message moves folders (keyed by local id).
+- Tags are lost when an IMAP message moves folders (keyed by local id;
+  Graph moves keep the local row).
 - Drafts are appended without the `\Draft` flag (async-imap 0.9 `APPEND` has no flags argument).

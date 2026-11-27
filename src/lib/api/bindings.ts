@@ -35,8 +35,13 @@ export const commands = {
 	setMessagePinned: (messageId: number, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_pinned", { messageId, pinned }, options),
 	/**  "Mark as complete" (completing also clears the follow-up flag). */
 	setMessageCompleted: (messageId: number, completed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_completed", { messageId, completed }, options),
-	/**  Move to Trash (or delete permanently if already in Trash). */
-	deleteMessage: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_message", { messageId }, options),
+	/**
+	 *  Move to Trash (or delete permanently if already in Trash).  Returns what
+	 *  `undo_delete` needs, or `null` when the delete was permanent.
+	 */
+	deleteMessage: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<DeletedMessage | null>("delete_message", { messageId }, options),
+	/**  Move a deleted message back from Trash. */
+	undoDelete: (deleted: DeletedMessage, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_delete", { deleted }, options),
 	/**  Drop cached bodies and images (they re-download on open). */
 	clearMessageCache: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_message_cache", { accountId }, options),
 	loadDrafts: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Draft[]>("load_drafts", { accountId }, options),
@@ -49,6 +54,13 @@ export const commands = {
 	listMessageTags: (options?: InvokeOptions) => __TAURI_INVOKE<MessageTags[]>("list_message_tags", undefined, options),
 	/**  Replace a message's tags (an empty list removes them). */
 	setMessageTags: (messageId: number, tags: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_tags", { messageId, tags }, options),
+	/**
+	 *  The account's tags as the server defines them (Outlook categories), with
+	 *  colours.  Empty for providers without server-side tags.
+	 */
+	listTagDefinitions: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<TagDefinition[]>("list_tag_definitions", { accountId }, options),
+	/**  Add a tag to the account's server-side tag list (best effort). */
+	createTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_tag_definition", { accountId, tag }, options),
 };
 
 /* Constants */
@@ -93,6 +105,20 @@ export type CoreEvent =
 { type: "folder_changed"; account_id: string; folder_id: string; new_messages: number } | 
 /**  The folder list of an account changed. */
 { type: "folders_changed"; account_id: string };
+
+/**  What a delete did, so it can be undone (moved back from Trash). */
+export type DeletedMessage = {
+	account_id: string,
+	/**  Folder the message was deleted from. */
+	folder_id: string,
+	trash_folder_id: string,
+	/**
+	 *  Local id, kept when the provider reports the moved message's id
+	 *  (Graph); otherwise the message re-syncs under a new id after undo.
+	 */
+	message_id: number | null,
+	internet_message_id: string | null,
+};
 
 export type Draft = {
 	id: string,
@@ -183,6 +209,8 @@ export type MessageSummary = {
 	preview: string,
 	/**  RFC 2822 Message-ID (threading, Graph lookups). */
 	internet_message_id: string | null,
+	/**  Tags in the order applied (Outlook categories for Graph accounts). */
+	tags: string[],
 };
 
 export type MessageTags = {
@@ -273,6 +301,13 @@ export type SyncStatus = {
 	/**  RFC 3339 UTC time of the last fully successful sync. */
 	last_synced_at: string | null,
 	error: string | null,
+};
+
+/**  A tag the account defines (Outlook master category for Graph accounts). */
+export type TagDefinition = {
+	name: string,
+	/**  `#rrggbb`, or `None` when the server has no colour for it. */
+	color: string | null,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };

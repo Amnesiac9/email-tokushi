@@ -7,9 +7,8 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags, NewPasswordAccount,
-    OutgoingInput,
-    SyncStatus,
+    DeletedMessage, Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags,
+    NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
@@ -153,11 +152,19 @@ pub async fn set_message_completed(state: State<'_, AppState>, message_id: i64, 
     state.service.set_flag(message_id, FlagChange::Completed(completed)).await
 }
 
-/// Move to Trash (or delete permanently if already in Trash).
+/// Move to Trash (or delete permanently if already in Trash).  Returns what
+/// `undo_delete` needs, or `null` when the delete was permanent.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_message(state: State<'_, AppState>, message_id: i64) -> Res<()> {
+pub async fn delete_message(state: State<'_, AppState>, message_id: i64) -> Res<Option<DeletedMessage>> {
     state.service.delete_message(message_id).await
+}
+
+/// Move a deleted message back from Trash.
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_delete(state: State<'_, AppState>, deleted: DeletedMessage) -> Res<()> {
+    state.service.undo_delete(deleted).await
 }
 
 /// Drop cached bodies and images (they re-download on open).
@@ -219,4 +226,19 @@ pub async fn list_message_tags(state: State<'_, AppState>) -> Res<Vec<MessageTag
 #[specta::specta]
 pub async fn set_message_tags(state: State<'_, AppState>, message_id: i64, tags: Vec<String>) -> Res<()> {
     state.service.set_tags(message_id, &tags).await
+}
+
+/// The account's tags as the server defines them (Outlook categories), with
+/// colours.  Empty for providers without server-side tags.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_tag_definitions(state: State<'_, AppState>, account_id: String) -> Res<Vec<TagDefinition>> {
+    state.service.tag_definitions(&account_id).await
+}
+
+/// Add a tag to the account's server-side tag list (best effort).
+#[tauri::command]
+#[specta::specta]
+pub async fn create_tag_definition(state: State<'_, AppState>, account_id: String, tag: TagDefinition) -> Res<()> {
+    state.service.create_tag_definition(&account_id, tag).await
 }

@@ -31,6 +31,7 @@ fn summary_from_row(r: SummaryRow) -> MessageSummary {
         has_attachments:     r.11,
         preview:             r.12.unwrap_or_default(),
         internet_message_id: r.13,
+        tags:                Vec::new(),
     }
 }
 
@@ -87,7 +88,32 @@ impl Store {
             .bind(offset as i64)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.into_iter().map(summary_from_row).collect())
+        let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
+        self.attach_tags(&mut list).await?;
+        Ok(list)
+    }
+
+    /// Fill in `tags` for summaries read from `messages`.
+    async fn attach_tags(&self, list: &mut [MessageSummary]) -> Result<()> {
+        if list.is_empty() {
+            return Ok(());
+        }
+        let placeholders = vec!["?"; list.len()].join(",");
+        let sql = format!(
+            "SELECT message_id, tag FROM message_tags WHERE message_id IN ({placeholders}) ORDER BY message_id, position"
+        );
+        let mut query = sqlx::query_as::<_, (i64, String)>(&sql);
+        for m in list.iter() {
+            query = query.bind(m.id);
+        }
+        let mut tags: HashMap<i64, Vec<String>> = HashMap::new();
+        for (id, tag) in query.fetch_all(&self.pool).await? {
+            tags.entry(id).or_default().push(tag);
+        }
+        for m in list.iter_mut() {
+            m.tags = tags.remove(&m.id).unwrap_or_default();
+        }
+        Ok(())
     }
 
     pub async fn message(&self, id: i64) -> Result<Option<CachedMessage>> {
@@ -95,10 +121,11 @@ impl Store {
         let row: Option<(i64, String, String, Option<String>, Option<String>, Option<String>, Option<String>,
                          bool, bool, bool, bool, bool, Option<String>, Option<String>, String)> =
             sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?;
-        Ok(row.map(|r| CachedMessage {
-            remote_id: r.14.clone(),
-            summary: summary_from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13)),
-        }))
+        let Some(r) = row else { return Ok(None) };
+        let mut summary = [summary_from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13))];
+        self.attach_tags(&mut summary).await?;
+        let [summary] = summary;
+        Ok(Some(CachedMessage { remote_id: r.14, summary }))
     }
 
     pub async fn count_messages(&self, account_id: &str, folder_id: &str) -> Result<i64> {
@@ -172,6 +199,39 @@ impl Store {
             .bind(&m.internet_message_id)
             .execute(&mut *tx)
             .await?;
+
+            // Server tags (Graph categories) win; keep the local order when
+            // only the order differs.
+            if let Some(categories) = &m.categories {
+                let (id,): (i64,) =
+                    sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                        .bind(account_id)
+                        .bind(folder_id)
+                        .bind(&m.remote_id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                let current: Vec<(String,)> =
+                    sqlx::query_as("SELECT tag FROM message_tags WHERE message_id = ? ORDER BY position")
+                        .bind(id)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                let mut have: Vec<&str> = current.iter().map(|t| t.0.as_str()).collect();
+                let mut want: Vec<&str> = categories.iter().map(String::as_str).collect();
+                have.sort_unstable();
+                want.sort_unstable();
+                want.dedup();
+                if have != want {
+                    sqlx::query("DELETE FROM message_tags WHERE message_id = ?").bind(id).execute(&mut *tx).await?;
+                    for (position, tag) in categories.iter().enumerate() {
+                        sqlx::query("INSERT OR IGNORE INTO message_tags (message_id, tag, position) VALUES (?, ?, ?)")
+                            .bind(id)
+                            .bind(tag)
+                            .bind(position as i64)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                }
+            }
         }
         let (after,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
@@ -181,6 +241,30 @@ impl Store {
                 .await?;
         tx.commit().await?;
         Ok((after - before).max(0) as u32)
+    }
+
+    /// Move a cached message to another folder (after a server move whose
+    /// destination id is known), keeping its local id, tags and body.  Drops
+    /// any copy sync may already have added there.
+    pub async fn move_local(&self, id: i64, to_folder_id: &str, remote_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM messages WHERE id != ?1 AND folder_id = ?2 AND remote_id = ?3
+               AND account_id = (SELECT account_id FROM messages WHERE id = ?1)",
+        )
+        .bind(id)
+        .bind(to_folder_id)
+        .bind(remote_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE messages SET folder_id = ?, remote_id = ? WHERE id = ?")
+            .bind(to_folder_id)
+            .bind(remote_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn update_remote_flags(&self, account_id: &str, folder_id: &str, changes: &[(String, Flags)]) -> Result<()> {
