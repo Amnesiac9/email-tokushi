@@ -1,12 +1,12 @@
-import type { Folder } from '$lib/utils/tauri';
-import { getFolders } from '$lib/utils/tauri';
+import { api, type Folder } from '$lib/api';
 import { PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
+/** Sidebar layout per account.  Folder entries are folder ids. */
 interface AccountFolderPrefs {
-  favorites:    string[];   // ordered list of favorited folder names
-  order:        string[];   // custom order for non-favorited folders
+  favorites:    string[];   // ordered favorite folder ids
+  order:        string[];   // custom order for non-favorite folders
   moreExpanded: boolean;    // whether the "More" section is open
 }
 
@@ -15,17 +15,15 @@ type AllPrefs = Record<string, AccountFolderPrefs>;
 // ── Store ──────────────────────────────────────────────────────────────────────
 
 class FolderStore {
-  // ── Active-account state (backward-compat with rest of app) ───────────────
-  folders      = $state<Folder[]>([]);
+  /** Id of the folder shown in the message list. */
   activeFolder = $state('INBOX');
   loading      = $state(false);
   error        = $state<string | null>(null);
 
-  // ── Per-account folder cache (drives multi-account sidebar) ───────────────
+  // ── Per-account folder cache (drives the multi-account sidebar) ───────────
   folderCache        = $state<Record<string, Folder[]>>({});
   folderLoadingCache = $state<Record<string, boolean>>({});
 
-  // ── Per-account sidebar prefs (favorites, ordering, expanded state) ────────
   private _prefs = $state<AllPrefs>({});
 
   /** Load saved sidebar prefs.  Call once after `loadPersistedState()`. */
@@ -34,24 +32,30 @@ class FolderStore {
   }
 
   // ── Derived ───────────────────────────────────────────────────────────────
-  /** True when the currently active folder is the Drafts mailbox. */
-  isDraftsFolder = $derived(
-    this.activeFolder.toLowerCase().includes('draft') ||
-    Object.values(this.folderCache).flat()
-      .find(f => f.name === this.activeFolder)
-      ?.special_use === 'Drafts'
+  private activeFolderInfo = $derived(
+    Object.values(this.folderCache).flat().find(f => f.id === this.activeFolder)
   );
+
+  /** True when the active folder is a Drafts mailbox. */
+  isDraftsFolder = $derived(this.activeFolderInfo?.special_use === 'Drafts');
+
+  /** Display name of the active folder (last path segment). */
+  activeFolderName = $derived.by(() => {
+    const f = this.activeFolderInfo;
+    if (!f) return this.activeFolder;
+    return f.name.split(f.delimiter ?? '/').pop() ?? f.name;
+  });
 
   // ── Folder loading ─────────────────────────────────────────────────────────
 
+  /** Load the cached folder list (background sync keeps it current). */
   async load(accountId: string) {
     this.loading = true;
     this.error   = null;
     this.folderLoadingCache[accountId] = true;
     try {
-      const loaded = await getFolders(accountId);
-      this.folders                    = loaded;
-      this.folderCache[accountId]     = loaded;
+      const loaded = await api.listFolders(accountId);
+      this.folderCache[accountId] = loaded;
       this._ensureDefaultFavorites(accountId, loaded);
     } catch (e) {
       this.error = String(e);
@@ -62,8 +66,17 @@ class FolderStore {
     }
   }
 
-  setActive(folderName: string) {
-    this.activeFolder = folderName;
+  setActive(folderId: string) {
+    this.activeFolder = folderId;
+  }
+
+  /** Id of the account's folder with this special use (Inbox, Trash, ...). */
+  findSpecial(accountId: string, use: string): Folder | undefined {
+    return this.getFolders(accountId).find(f => f.special_use === use);
+  }
+
+  forgetAccount(accountId: string) {
+    delete this.folderCache[accountId];
   }
 
   // ── Prefs internals ────────────────────────────────────────────────────────
@@ -81,56 +94,39 @@ class FolderStore {
     this._savePrefs();
   }
 
-  /**
-   * Auto-seed sensible default favorites for an account that has no prefs yet.
-   * Uses Inbox first, then Sent, then Drafts (by special_use).
-   */
+  /** Seed Inbox / Sent / Drafts as favorites for an account with no prefs yet. */
   private _ensureDefaultFavorites(accountId: string, folders: Folder[]): void {
-    if (this._getPrefs(accountId).favorites.length > 0) return;
-    const pick = (use: string) => folders.find(f => f.special_use === use)?.name;
-    const defaults = ['Inbox', 'Sent', 'Drafts']
-      .map(pick)
-      .filter(Boolean) as string[];
+    if (this._getPrefs(accountId).favorites.length > 0 || folders.length === 0) return;
+    const pick = (use: string) => folders.find(f => f.special_use === use)?.id;
+    const defaults = ['Inbox', 'Sent', 'Drafts'].map(pick).filter(Boolean) as string[];
     this._setPrefs(accountId, { favorites: defaults, order: [], moreExpanded: false });
   }
 
   // ── Public folder accessors ────────────────────────────────────────────────
 
-  /** All folders for an account (from cache, falling back to the active set). */
   getFolders(accountId: string): Folder[] {
-    return this.folderCache[accountId] ?? this.folders;
+    return this.folderCache[accountId] ?? [];
   }
 
   /** Folders marked as favorites, in saved order. */
   getFavorites(accountId: string): Folder[] {
     const { favorites } = this._getPrefs(accountId);
     const all = this.getFolders(accountId);
-    return favorites
-      .map(n => all.find(f => f.name === n))
-      .filter(Boolean) as Folder[];
+    return favorites.map(id => all.find(f => f.id === id)).filter(Boolean) as Folder[];
   }
 
-  /**
-   * Non-favorite folders in custom order.
-   * Folders not yet in the order list (newly discovered) appear at the end.
-   */
+  /** Non-favorite folders in custom order; newly discovered ones at the end. */
   getMore(accountId: string): Folder[] {
     const { favorites, order } = this._getPrefs(accountId);
     const all  = this.getFolders(accountId);
     const favs = new Set(favorites);
-
-    const ordered = order
-      .map(n => all.find(f => f.name === n))
-      .filter(f => f && !favs.has(f.name)) as Folder[];
-
+    const ordered = order.map(id => all.find(f => f.id === id)).filter(f => f && !favs.has(f.id)) as Folder[];
     const seen = new Set([...favorites, ...order]);
-    const rest = all.filter(f => !seen.has(f.name));
-
-    return [...ordered, ...rest];
+    return [...ordered, ...all.filter(f => !seen.has(f.id))];
   }
 
-  isFavorite(accountId: string, folderName: string): boolean {
-    return this._getPrefs(accountId).favorites.includes(folderName);
+  isFavorite(accountId: string, folderId: string): boolean {
+    return this._getPrefs(accountId).favorites.includes(folderId);
   }
 
   isMoreExpanded(accountId: string): boolean {
@@ -139,21 +135,19 @@ class FolderStore {
 
   // ── Mutations ──────────────────────────────────────────────────────────────
 
-  toggleFavorite(accountId: string, folderName: string): void {
+  toggleFavorite(accountId: string, folderId: string): void {
     const p = this._getPrefs(accountId);
-    if (p.favorites.includes(folderName)) {
-      // Unfavorite → move to top of "more"
+    if (p.favorites.includes(folderId)) {
       this._setPrefs(accountId, {
         ...p,
-        favorites: p.favorites.filter(n => n !== folderName),
-        order:     [folderName, ...p.order.filter(n => n !== folderName)],
+        favorites: p.favorites.filter(n => n !== folderId),
+        order:     [folderId, ...p.order.filter(n => n !== folderId)],
       });
     } else {
-      // Favorite → remove from "more" order
       this._setPrefs(accountId, {
         ...p,
-        favorites: [...p.favorites, folderName],
-        order:     p.order.filter(n => n !== folderName),
+        favorites: [...p.favorites, folderId],
+        order:     p.order.filter(n => n !== folderId),
       });
     }
   }
@@ -163,32 +157,22 @@ class FolderStore {
     this._setPrefs(accountId, { ...p, moreExpanded: !p.moreExpanded });
   }
 
-  /**
-   * Move `fromName` to just before `insertBeforeName` in the favorites list.
-   * Pass `null` to append at the end.
-   */
-  reorderFavorites(accountId: string, fromName: string, insertBeforeName: string | null): void {
+  /** Move `fromId` before `insertBeforeId` in favorites (`null` = end). */
+  reorderFavorites(accountId: string, fromId: string, insertBeforeId: string | null): void {
     const p    = this._getPrefs(accountId);
-    const list = p.favorites.filter(n => n !== fromName);
-    const idx  = insertBeforeName === null
-      ? list.length
-      : list.indexOf(insertBeforeName);
-    list.splice(idx === -1 ? list.length : idx, 0, fromName);
+    const list = p.favorites.filter(n => n !== fromId);
+    const idx  = insertBeforeId === null ? list.length : list.indexOf(insertBeforeId);
+    list.splice(idx === -1 ? list.length : idx, 0, fromId);
     this._setPrefs(accountId, { ...p, favorites: list });
   }
 
-  /**
-   * Move `fromName` to just before `insertBeforeName` in the "more" list.
-   * Pass `null` to append at the end.
-   */
-  reorderMore(accountId: string, fromName: string, insertBeforeName: string | null): void {
-    const p     = this._getPrefs(accountId);
-    const names = this.getMore(accountId).map(f => f.name).filter(n => n !== fromName);
-    const idx   = insertBeforeName === null
-      ? names.length
-      : names.indexOf(insertBeforeName);
-    names.splice(idx === -1 ? names.length : idx, 0, fromName);
-    this._setPrefs(accountId, { ...p, order: names });
+  /** Move `fromId` before `insertBeforeId` in "more" (`null` = end). */
+  reorderMore(accountId: string, fromId: string, insertBeforeId: string | null): void {
+    const p   = this._getPrefs(accountId);
+    const ids = this.getMore(accountId).map(f => f.id).filter(n => n !== fromId);
+    const idx = insertBeforeId === null ? ids.length : ids.indexOf(insertBeforeId);
+    ids.splice(idx === -1 ? ids.length : idx, 0, fromId);
+    this._setPrefs(accountId, { ...p, order: ids });
   }
 }
 

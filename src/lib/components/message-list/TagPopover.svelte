@@ -3,14 +3,12 @@
 
   let {
     accountId,
-    folderName,
-    uid,
+    messageId,
     anchorEl,
     onclose,
   }: {
     accountId:  string;
-    folderName: string;
-    uid:        number;
+    messageId:  number;
     anchorEl:   HTMLElement;
     onclose:    () => void;
   } = $props();
@@ -24,7 +22,7 @@
   const top   = rect.bottom + 4;
   const right = window.innerWidth - rect.right;
 
-  const appliedTags = $derived(messageFlagsStore.getFlags(accountId, folderName, uid).tags);
+  const appliedTags = $derived(messageFlagsStore.getFlags(messageId).tags);
   const tagDefs     = $derived(messageFlagsStore.getTagDefs(accountId));
   const recentTags  = $derived(messageFlagsStore.getRecentTags(accountId));
 
@@ -45,13 +43,13 @@
   );
 
   function toggleTag(name: string) {
-    messageFlagsStore.toggleTag(accountId, folderName, uid, name);
+    messageFlagsStore.toggleTag(accountId, messageId, name);
   }
 
   function createTag() {
     const name = query.trim();
     if (!name) return;
-    messageFlagsStore.createAndAddTag(accountId, folderName, uid, name, selectedColor);
+    messageFlagsStore.createAndAddTag(accountId, messageId, name, selectedColor);
     query         = '';
     selectedColor = TAG_COLOR_PRESETS[0];
     inputEl?.focus();

@@ -1,0 +1,242 @@
+use std::collections::HashMap;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+use super::*;
+use crate::account::{preset_config, Account, AuthKind, ProviderKind};
+use crate::provider::{FlagChange, RemoteMessage};
+use crate::types::{Flags, Folder, MessageBody};
+
+fn remote(id: &str, date: &str) -> RemoteMessage {
+    RemoteMessage {
+        remote_id: id.into(),
+        subject: format!("msg {id}"),
+        from_name: String::new(),
+        from_address: String::new(),
+        date: date.into(),
+        flags: Flags::default(),
+        has_attachments: false,
+        preview: String::new(),
+        internet_message_id: None,
+    }
+}
+
+fn folder(id: &str) -> Folder {
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None }
+}
+
+async fn store_with_account() -> Store {
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@example.com".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn migration_016_carries_old_data_over() {
+    let options = SqliteConnectOptions::new().in_memory(true).foreign_keys(true);
+    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
+    let migrator = sqlx::migrate!("./migrations");
+    let apply = |up_to: i64| {
+        let pool = pool.clone();
+        let sqls: Vec<String> = migrator
+            .iter()
+            .filter(|m| (up_to < 16 && m.version <= up_to) || (up_to >= 16 && m.version >= 16 && m.version <= up_to))
+            .map(|m| m.sql.to_string())
+            .collect();
+        async move {
+            for sql in sqls {
+                sqlx::raw_sql(&sql).execute(&pool).await.unwrap();
+            }
+        }
+    };
+    apply(15).await;
+
+    // Old-shape data, as written by the pre-016 app.
+    sqlx::raw_sql(
+        "INSERT INTO accounts (id, email, display_name) VALUES ('acc', 'me@corp.com', 'Me');
+         INSERT INTO folders (account_id, name, delimiter, special_use) VALUES ('acc', 'Inbox', '/', 'Inbox');
+         INSERT INTO messages (id, account_id, folder_name, uid, subject, date_received, is_read, is_flagged, body_html)
+             VALUES (42, 'acc', 'Inbox', 7, 'Hello', '2026-01-01T00:00:00+00:00', 1, 1, '<p>hi</p>');
+         INSERT INTO message_images (account_id, folder_name, uid, content_id, data_uri)
+             VALUES ('acc', 'Inbox', 7, 'logo', 'data:image/png;base64,AA');
+         INSERT INTO message_tags (account_id, folder_name, uid, tag, position)
+             VALUES ('acc', 'Inbox', 7, 'work', 0), ('acc', 'Inbox', 99, 'orphan', 0);
+         INSERT INTO sync_state (account_id, folder_name, last_uid, uid_validity, last_synced_at)
+             VALUES ('acc', 'Inbox', 7, 1234, '2026-01-02T00:00:00Z');
+         INSERT INTO drafts (id, account_id, reply_to_uid, folder_name, to_address, subject, body_text)
+             VALUES ('d1', 'acc', 7, 'Inbox', 'x@y.z', 'Re: Hello', 'text');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    apply(99).await;
+    let store = Store { pool };
+
+    let account = store.account("acc").await.unwrap().unwrap();
+    assert_eq!(account.provider, ProviderKind::Outlook);
+    assert_eq!(account.config.auth, AuthKind::Microsoft);
+    assert_eq!(account.config.username, "me@corp.com");
+
+    assert_eq!(store.folders("acc").await.unwrap()[0].id, "Inbox");
+
+    let msg = store.message(42).await.unwrap().unwrap();
+    assert_eq!(msg.remote_id, "7");
+    assert_eq!(msg.summary.folder_id, "Inbox");
+    assert!(msg.summary.is_read && msg.summary.is_flagged);
+    assert_eq!(store.cached_body(42).await.unwrap().unwrap().html.as_deref(), Some("<p>hi</p>"));
+    assert_eq!(store.images(42).await.unwrap()["logo"], "data:image/png;base64,AA");
+
+    let tags = store.all_tags().await.unwrap();
+    assert_eq!(tags.len(), 1, "tags for uncached messages are dropped");
+    assert_eq!(tags[0].message_id, 42);
+
+    let cursor = store.folder_cursor("acc", "Inbox").await.unwrap().unwrap();
+    assert_eq!(cursor["uid_validity"], 1234);
+    assert_eq!(cursor["last_uid"], 7);
+    assert_eq!(store.last_synced_at("acc").await.unwrap().as_deref(), Some("2026-01-02T00:00:00Z"));
+
+    let drafts = store.drafts("acc").await.unwrap();
+    assert_eq!(drafts[0].reply_to_id, Some(42));
+    assert_eq!(drafts[0].folder_id.as_deref(), Some("Inbox"));
+
+    // Images and tags now cascade with their message.
+    store.delete_message(42).await.unwrap();
+    assert!(store.images(42).await.unwrap().is_empty());
+    assert!(store.all_tags().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn upsert_counts_new_and_preserves_bodies() {
+    let store = store_with_account().await;
+    let n = store
+        .upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00"), remote("2", "2026-01-02T00:00:00+00:00")])
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+
+    let list = store.list_messages("a", "INBOX", 0, 10).await.unwrap();
+    assert_eq!(list.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 2", "msg 1"]);
+    let id = list[1].id;
+    store.cache_body(id, &MessageBody { html: Some("<b>x</b>".into()), text: None }, &HashMap::new()).await.unwrap();
+
+    let mut updated = remote("1", "2026-01-01T00:00:00+00:00");
+    updated.flags.read = true;
+    assert_eq!(store.upsert_remote("a", "INBOX", &[updated]).await.unwrap(), 0);
+    assert!(store.message(id).await.unwrap().unwrap().summary.is_read);
+    assert!(store.cached_body(id).await.unwrap().is_some(), "re-sync keeps the cached body");
+}
+
+#[tokio::test]
+async fn remove_and_reset_cascade() {
+    let store = store_with_account().await;
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+    store.set_tags(id, &["t".into()]).await.unwrap();
+
+    store.remove_remote("a", "INBOX", &["1".into()]).await.unwrap();
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 0);
+    assert!(store.all_tags().await.unwrap().is_empty());
+
+    store.upsert_remote("a", "INBOX", &[remote("2", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    store.set_folder_cursor("a", "INBOX", Some(&serde_json::json!({"x": 1})), "now").await.unwrap();
+    store.reset_folder("a", "INBOX").await.unwrap();
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 0);
+    assert!(store.folder_cursor("a", "INBOX").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn flag_changes_apply_locally() {
+    let store = store_with_account().await;
+    let mut m = remote("1", "2026-01-01T00:00:00+00:00");
+    m.flags.flagged = true;
+    store.upsert_remote("a", "INBOX", &[m]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+
+    store.apply_flag_change(id, FlagChange::Completed(true)).await.unwrap();
+    let s = store.message(id).await.unwrap().unwrap().summary;
+    assert!(s.is_completed && !s.is_flagged, "completing clears the flag");
+
+    store.apply_flag_change(id, FlagChange::Read(true)).await.unwrap();
+    assert!(store.message(id).await.unwrap().unwrap().summary.is_read);
+}
+
+#[tokio::test]
+async fn replace_folders_prunes_and_reports_changes() {
+    let store = store_with_account().await;
+    assert!(store.replace_folders("a", &[folder("INBOX"), folder("Old")]).await.unwrap());
+    assert!(!store.replace_folders("a", &[folder("INBOX"), folder("Old")]).await.unwrap(), "no-op is not a change");
+    store.upsert_remote("a", "Old", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+
+    assert!(store.replace_folders("a", &[folder("INBOX"), folder("New")]).await.unwrap());
+    let ids: Vec<_> = store.folders("a").await.unwrap().into_iter().map(|f| f.id).collect();
+    assert_eq!(ids, ["INBOX", "New"]);
+    assert_eq!(store.count_messages("a", "Old").await.unwrap(), 0);
+
+    assert!(!store.replace_folders("a", &[]).await.unwrap(), "empty list is ignored");
+    assert_eq!(store.folders("a").await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn prune_before_drops_old_mail_only() {
+    let store = store_with_account().await;
+    store
+        .upsert_remote(
+            "a",
+            "INBOX",
+            &[remote("old", "2025-01-01T00:00:00+00:00"), remote("new", "2026-06-01T00:00:00+00:00"), remote("odd", "not a date")],
+        )
+        .await
+        .unwrap();
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let pruned = store.prune_before("a", since).await.unwrap();
+    assert_eq!(pruned, vec![PrunedFolder { folder_id: "INBOX".into(), removed: 1 }]);
+    let left: Vec<_> = store.cached_flags("a", "INBOX").await.unwrap().into_iter().map(|(id, _)| id).collect();
+    assert!(left.contains(&"new".to_string()) && left.contains(&"odd".to_string()) && left.len() == 2);
+}
+
+#[tokio::test]
+async fn prefs_and_tags_round_trip() {
+    let store = store_with_account().await;
+    store.set_pref("settings", &serde_json::json!({"a": 1})).await.unwrap();
+    store.set_pref("settings", &serde_json::json!({"a": 2})).await.unwrap();
+    assert_eq!(store.prefs().await.unwrap()["settings"], serde_json::json!({"a": 2}));
+
+    store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    let id = store.list_messages("a", "INBOX", 0, 1).await.unwrap()[0].id;
+    store.set_tags(id, &["b".into(), "a".into()]).await.unwrap();
+    assert_eq!(store.all_tags().await.unwrap()[0].tags, ["b", "a"]);
+}
+
+/// Manual check against a copy of a real database:
+/// `TOKUSHI_DB_COPY=/dir/with/tokushi.db cargo test -p tokushi-core real_db -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs TOKUSHI_DB_COPY"]
+async fn real_db_copy_migrates() {
+    let dir = std::env::var("TOKUSHI_DB_COPY").expect("TOKUSHI_DB_COPY");
+    let store = Store::open(std::path::Path::new(&dir)).await.unwrap();
+    for account in store.accounts().await.unwrap() {
+        let folders = store.folders(&account.id).await.unwrap();
+        let mut total = 0;
+        for f in &folders {
+            total += store.count_messages(&account.id, &f.id).await.unwrap();
+        }
+        println!(
+            "account provider={:?} auth={:?} folders={} messages={} tags={} last_sync={:?}",
+            account.provider, account.config.auth, folders.len(), total,
+            store.all_tags().await.unwrap().len(), store.last_synced_at(&account.id).await.unwrap(),
+        );
+        for f in folders.iter().take(3) {
+            println!("  folder {:?} cursor={:?}", f.id, store.folder_cursor(&account.id, &f.id).await.unwrap());
+        }
+    }
+}

@@ -1,0 +1,372 @@
+use std::collections::HashMap;
+
+use anyhow::Result;
+use chrono::NaiveDate;
+
+use super::{now_rfc3339, Store};
+use crate::provider::{FlagChange, RemoteMessage};
+use crate::types::{Flags, MessageBody, MessageSummary, MessageTags};
+
+const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, subject, from_name, from_address, date_received,
+     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id";
+
+type SummaryRow = (
+    i64, String, String, Option<String>, Option<String>, Option<String>, Option<String>,
+    bool, bool, bool, bool, bool, Option<String>, Option<String>,
+);
+
+fn summary_from_row(r: SummaryRow) -> MessageSummary {
+    MessageSummary {
+        id:                  r.0,
+        account_id:          r.1,
+        folder_id:           r.2,
+        subject:             r.3.unwrap_or_default(),
+        from_name:           r.4.unwrap_or_default(),
+        from_address:        r.5.unwrap_or_default(),
+        date:                r.6.unwrap_or_default(),
+        is_read:             r.7,
+        is_flagged:          r.8,
+        is_pinned:           r.9,
+        is_completed:        r.10,
+        has_attachments:     r.11,
+        preview:             r.12.unwrap_or_default(),
+        internet_message_id: r.13,
+    }
+}
+
+/// A cached message plus its provider identity.
+#[derive(Debug, Clone)]
+pub struct CachedMessage {
+    pub summary:   MessageSummary,
+    pub remote_id: String,
+}
+
+/// Messages removed from one folder by [`Store::prune_before`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrunedFolder {
+    pub folder_id: String,
+    pub removed:   u64,
+}
+
+impl Store {
+    // ── Reads ────────────────────────────────────────────────────────────────
+
+    pub async fn list_messages(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE account_id = ? AND folder_id = ?
+             ORDER BY date_received DESC, id DESC
+             LIMIT ? OFFSET ?"
+        );
+        let rows: Vec<SummaryRow> = sqlx::query_as(&sql)
+            .bind(account_id)
+            .bind(folder_id)
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(summary_from_row).collect())
+    }
+
+    pub async fn message(&self, id: i64) -> Result<Option<CachedMessage>> {
+        let sql = format!("SELECT {SUMMARY_COLUMNS}, remote_id FROM messages WHERE id = ?");
+        let row: Option<(i64, String, String, Option<String>, Option<String>, Option<String>, Option<String>,
+                         bool, bool, bool, bool, bool, Option<String>, Option<String>, String)> =
+            sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?;
+        Ok(row.map(|r| CachedMessage {
+            remote_id: r.14.clone(),
+            summary: summary_from_row((r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8, r.9, r.10, r.11, r.12, r.13)),
+        }))
+    }
+
+    pub async fn count_messages(&self, account_id: &str, folder_id: &str) -> Result<i64> {
+        let (n,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(n)
+    }
+
+    pub async fn cached_flags(&self, account_id: &str, folder_id: &str) -> Result<Vec<(String, Flags)>> {
+        let rows: Vec<(String, bool, bool, bool, bool)> = sqlx::query_as(
+            "SELECT remote_id, is_read, is_flagged, is_pinned, is_completed
+             FROM messages WHERE account_id = ? AND folder_id = ?",
+        )
+        .bind(account_id)
+        .bind(folder_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, read, flagged, pinned, completed)| (id, Flags { read, flagged, pinned, completed }))
+            .collect())
+    }
+
+    // ── Sync writes ──────────────────────────────────────────────────────────
+
+    /// Insert or update messages from the server.  Returns how many were new.
+    pub async fn upsert_remote(&self, account_id: &str, folder_id: &str, msgs: &[RemoteMessage]) -> Result<u32> {
+        let mut tx = self.pool.begin().await?;
+        let (before,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        for m in msgs {
+            sqlx::query(
+                "INSERT INTO messages
+                    (account_id, folder_id, remote_id, subject, from_name, from_address, date_received,
+                     is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(account_id, folder_id, remote_id) DO UPDATE SET
+                    subject = excluded.subject,
+                    from_name = excluded.from_name,
+                    from_address = excluded.from_address,
+                    date_received = excluded.date_received,
+                    is_read = excluded.is_read,
+                    is_flagged = excluded.is_flagged,
+                    is_pinned = excluded.is_pinned,
+                    is_completed = excluded.is_completed,
+                    has_attachments = excluded.has_attachments,
+                    preview = CASE WHEN excluded.preview = '' THEN preview ELSE excluded.preview END,
+                    internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id)",
+            )
+            .bind(account_id)
+            .bind(folder_id)
+            .bind(&m.remote_id)
+            .bind(&m.subject)
+            .bind(&m.from_name)
+            .bind(&m.from_address)
+            .bind(&m.date)
+            .bind(m.flags.read)
+            .bind(m.flags.flagged)
+            .bind(m.flags.pinned)
+            .bind(m.flags.completed)
+            .bind(m.has_attachments)
+            .bind(&m.preview)
+            .bind(&m.internet_message_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let (after,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok((after - before).max(0) as u32)
+    }
+
+    pub async fn update_remote_flags(&self, account_id: &str, folder_id: &str, changes: &[(String, Flags)]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for (remote_id, f) in changes {
+            sqlx::query(
+                "UPDATE messages SET is_read = ?, is_flagged = ?, is_pinned = ?, is_completed = ?
+                 WHERE account_id = ? AND folder_id = ? AND remote_id = ?",
+            )
+            .bind(f.read)
+            .bind(f.flagged)
+            .bind(f.pinned)
+            .bind(f.completed)
+            .bind(account_id)
+            .bind(folder_id)
+            .bind(remote_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Remove messages (images and tags cascade).
+    pub async fn remove_remote(&self, account_id: &str, folder_id: &str, remote_ids: &[String]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for remote_id in remote_ids {
+            sqlx::query("DELETE FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .bind(remote_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Forget everything cached for a folder, including its sync cursor.
+    pub async fn reset_folder(&self, account_id: &str, folder_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for sql in [
+            "DELETE FROM messages    WHERE account_id = ? AND folder_id = ?",
+            "DELETE FROM folder_sync WHERE account_id = ? AND folder_id = ?",
+        ] {
+            sqlx::query(sql).bind(account_id).bind(folder_id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Drop cached mail older than the sync window.  Returns per-folder counts.
+    pub async fn prune_before(&self, account_id: &str, since: NaiveDate) -> Result<Vec<PrunedFolder>> {
+        // Dates are stored as RFC 3339 UTC, so a string comparison is a time comparison.
+        let cutoff = format!("{}T00:00:00+00:00", since.format("%Y-%m-%d"));
+        let mut tx = self.pool.begin().await?;
+        let folders: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT folder_id, COUNT(*) FROM messages
+             WHERE account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'
+             GROUP BY folder_id",
+        )
+        .bind(account_id)
+        .bind(&cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM messages WHERE account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'",
+        )
+        .bind(account_id)
+        .bind(&cutoff)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(folders
+            .into_iter()
+            .map(|(folder_id, n)| PrunedFolder { folder_id, removed: n as u64 })
+            .collect())
+    }
+
+    // ── Local edits (optimistic, before the server write) ────────────────────
+
+    pub async fn apply_flag_change(&self, id: i64, change: FlagChange) -> Result<()> {
+        let (sql, value) = match change {
+            FlagChange::Read(v)       => ("UPDATE messages SET is_read = ? WHERE id = ?", v),
+            FlagChange::Flagged(v)    => ("UPDATE messages SET is_flagged = ? WHERE id = ?", v),
+            FlagChange::Pinned(v)     => ("UPDATE messages SET is_pinned = ? WHERE id = ?", v),
+            FlagChange::Completed(true) => {
+                ("UPDATE messages SET is_completed = ?, is_flagged = 0 WHERE id = ?", true)
+            }
+            FlagChange::Completed(false) => ("UPDATE messages SET is_completed = ? WHERE id = ?", false),
+        };
+        sqlx::query(sql).bind(value).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn delete_message(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM messages WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    // ── Bodies and inline images ─────────────────────────────────────────────
+
+    pub async fn cached_body(&self, id: i64) -> Result<Option<MessageBody>> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT body_html, body_text FROM messages
+             WHERE id = ? AND (COALESCE(body_html, '') != '' OR COALESCE(body_text, '') != '')",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(html, text)| MessageBody { html, text }))
+    }
+
+    /// Cache a fetched body and its inline images.  Empty bodies are not cached.
+    pub async fn cache_body(&self, id: i64, body: &MessageBody, images: &HashMap<String, String>) -> Result<()> {
+        let has_content = body.html.as_deref().is_some_and(|s| !s.is_empty())
+            || body.text.as_deref().is_some_and(|s| !s.is_empty());
+        if !has_content {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE messages SET body_html = ?, body_text = ?, fetched_at = ? WHERE id = ?")
+            .bind(&body.html)
+            .bind(&body.text)
+            .bind(now_rfc3339())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for (cid, uri) in images {
+            sqlx::query(
+                "INSERT INTO message_images (message_id, content_id, data_uri) VALUES (?, ?, ?)
+                 ON CONFLICT(message_id, content_id) DO UPDATE SET data_uri = excluded.data_uri",
+            )
+            .bind(id)
+            .bind(cid)
+            .bind(uri)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn images(&self, id: i64) -> Result<HashMap<String, String>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT content_id, data_uri FROM message_images WHERE message_id = ?")
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Clear cached bodies, previews and inline images; metadata is kept.
+    pub async fn clear_body_cache(&self, account_id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM message_images WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?)",
+        )
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE messages SET body_html = NULL, body_text = NULL, preview = NULL WHERE account_id = ?")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    // ── Tags ─────────────────────────────────────────────────────────────────
+
+    pub async fn all_tags(&self) -> Result<Vec<MessageTags>> {
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT message_id, tag FROM message_tags ORDER BY message_id, position")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out: Vec<MessageTags> = Vec::new();
+        for (message_id, tag) in rows {
+            match out.last_mut() {
+                Some(last) if last.message_id == message_id => last.tags.push(tag),
+                _ => out.push(MessageTags { message_id, tags: vec![tag] }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replace a message's tags (empty removes them).
+    pub async fn set_tags(&self, message_id: i64, tags: &[String]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM message_tags WHERE message_id = ?")
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await?;
+        for (position, tag) in tags.iter().enumerate() {
+            sqlx::query("INSERT OR IGNORE INTO message_tags (message_id, tag, position) VALUES (?, ?, ?)")
+                .bind(message_id)
+                .bind(tag)
+                .bind(position as i64)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+}

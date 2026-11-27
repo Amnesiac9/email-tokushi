@@ -8,9 +8,16 @@ next phase's task list. Update its status table when a phase lands.
 ## Commands
 
 - Run in dev: `npm run tauri dev` (Vite on :1420; Rust changes rebuild automatically)
-- More logs: `RUST_LOG=tokushi_lib=trace npm run tauri dev`
+- More logs: `RUST_LOG=warn,tokushi_core=trace,tokushi_imap=trace npm run tauri dev`
 - Rust tests: `cargo test --workspace`
 - Frontend type-check: `npm run check`
+- Regenerate TS bindings after changing commands/DTOs: `cargo test -p tokushi export_bindings` (dev runs also regenerate them)
+
+## Layout
+
+`crates/core` (no Tauri: types, store, sync engine, provider traits), `crates/imap`
+(IMAP/SMTP provider), `crates/auth` (OAuth, keyring), `src-tauri` (thin shell),
+`src/lib/api` (the only frontend module that talks to the backend).
 
 ## Notes
 

@@ -6,11 +6,12 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import { startOAuth } from '$lib/utils/tauri';
   import { syncStore } from '$lib/stores/sync.svelte';
+  import { messageStore } from '$lib/stores/messages.svelte';
+  import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
+  import type { Account } from '$lib/api';
 
-  let oauthLoading = $state(false);
-  let oauthError   = $state<string | null>(null);
+  let showAddAccount = $state(false);
 
   function openNewEmail() {
     const accountId = accountStore.activeAccountId ?? settingsStore.defaultAccountId;
@@ -32,20 +33,12 @@
     }
   }
 
-  async function addMicrosoftAccount() {
-    oauthLoading = true;
-    oauthError   = null;
-    try {
-      const account = await startOAuth();
-      accountStore.addAccount(account);
-      expanded[account.id] = true;
-      await folderStore.load(account.id);
-      await syncStore.addAccount(account.id);
-    } catch (e) {
-      oauthError = String(e);
-    } finally {
-      oauthLoading = false;
-    }
+  async function onAccountAdded(account: Account) {
+    showAddAccount = false;
+    accountStore.addAccount(account);
+    expanded[account.id] = true;
+    await syncStore.addAccount(account.id);
+    await folderStore.load(account.id);
   }
 
   $effect(() => {
@@ -54,7 +47,27 @@
     untrack(() => {
       if (!expanded[id]) expanded[id] = true;
     });
-    folderStore.load(id);
+    folderStore.load(id).then(() => openDefaultFolder(id));
+  });
+
+  /** Show the Inbox if the open folder doesn't belong to this account. */
+  function openDefaultFolder(accountId: string) {
+    if (accountStore.activeAccountId !== accountId) return;
+    const folders = folderStore.getFolders(accountId);
+    if (folders.some(f => f.id === folderStore.activeFolder)) {
+      if (messageStore.messages.length === 0) messageStore.load(accountId, folderStore.activeFolder);
+      return;
+    }
+    const inbox = folderStore.findSpecial(accountId, 'Inbox') ?? folders.find(f => f.id.toLowerCase() === 'inbox');
+    if (!inbox) return;
+    folderStore.setActive(inbox.id);
+    messageStore.clear();
+    messageStore.load(accountId, inbox.id);
+  }
+
+  // A new account's folders arrive with its first sync.
+  syncStore.onFoldersChanged(({ account_id }) => {
+    folderStore.load(account_id).then(() => openDefaultFolder(account_id));
   });
 </script>
 
@@ -176,9 +189,6 @@
 
 <!-- ── Footer: settings + add account ─────────────────────────────────────── -->
 <div class="sidebar-footer">
-  {#if oauthError}
-    <p class="oauth-error">{oauthError}</p>
-  {/if}
   <div class="footer-actions">
     <button
       class="icon-btn settings-cog-btn"
@@ -192,21 +202,18 @@
     </button>
     <button
       class="add-account-btn"
-      onclick={addMicrosoftAccount}
-      disabled={oauthLoading}
+      onclick={() => (showAddAccount = true)}
       type="button"
     >
-      {#if oauthLoading}
-        <span style="opacity:0.6">Connecting…</span>
-      {:else}
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 5v14M5 12h14"/>
-        </svg>
-        Add account
-      {/if}
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
+      Add account
     </button>
   </div>
 </div>
+
+<AddAccountModal open={showAddAccount} onclose={() => (showAddAccount = false)} onadded={onAccountAdded} />
 
 <style>
   /* ── Toolbar header ── */
@@ -428,13 +435,6 @@
     padding: 8px;
     border-top: 1px solid var(--border-subtle);
     flex-shrink: 0;
-  }
-
-  .oauth-error {
-    margin: 0 0 8px;
-    font-size: var(--text-xs);
-    color: var(--color-error);
-    word-break: break-word;
   }
 
   .footer-actions {

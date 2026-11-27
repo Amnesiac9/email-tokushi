@@ -1,0 +1,160 @@
+//! DTOs shared with the frontend (exported to TypeScript via specta).
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// A mailbox folder.  `id` is the provider's identifier (IMAP: mailbox path;
+/// Graph: folder id) and is what the UI uses as a key; `name` is the display
+/// path, split on `delimiter` for the tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Folder {
+    pub id:          String,
+    pub name:        String,
+    pub delimiter:   Option<String>,
+    /// Inbox, Sent, Drafts, Trash, Junk, Archive, ...
+    pub special_use: Option<String>,
+}
+
+/// Server-side message state mirrored locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub struct Flags {
+    pub read:      bool,
+    pub flagged:   bool,
+    /// Exchange `$Pinned`.
+    pub pinned:    bool,
+    /// Exchange `$FollowUpComplete` ("Mark as complete").
+    pub completed: bool,
+}
+
+/// One row of a message list.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MessageSummary {
+    /// Local id; stable while the message stays in this folder.
+    pub id:                  i64,
+    pub account_id:          String,
+    pub folder_id:           String,
+    pub subject:             String,
+    pub from_name:           String,
+    pub from_address:        String,
+    /// RFC 3339, UTC.
+    pub date:                String,
+    pub is_read:             bool,
+    pub is_flagged:          bool,
+    pub is_pinned:           bool,
+    pub is_completed:        bool,
+    pub has_attachments:     bool,
+    pub preview:             String,
+    /// RFC 2822 Message-ID (threading, Graph lookups).
+    pub internet_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MessageBody {
+    pub html: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct MessageTags {
+    pub message_id: i64,
+    /// In the order applied; last = most recent.
+    pub tags:       Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct Draft {
+    pub id:              String,
+    pub account_id:      String,
+    /// Local id of the message this replies to.
+    pub reply_to_id:     Option<i64>,
+    /// Folder of the message this replies to.
+    pub folder_id:       Option<String>,
+    pub to_address:      String,
+    pub subject:         String,
+    pub body_html:       Option<String>,
+    pub body_text:       String,
+    pub in_reply_to:     Option<String>,
+    pub is_html_capable: bool,
+    pub created_at:      String,
+    pub updated_at:      String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct DraftInput {
+    pub id:              String,
+    pub account_id:      String,
+    pub reply_to_id:     Option<i64>,
+    pub folder_id:       Option<String>,
+    pub to_address:      String,
+    pub subject:         String,
+    pub body_html:       Option<String>,
+    pub body_text:       String,
+    pub in_reply_to:     Option<String>,
+    pub is_html_capable: bool,
+}
+
+/// A message to send.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct OutgoingInput {
+    pub account_id:  String,
+    pub to_address:  String,
+    pub subject:     String,
+    /// Rich HTML body; `None` sends plain text only.
+    pub body_html:   Option<String>,
+    pub body_text:   String,
+    pub in_reply_to: Option<String>,
+    /// Local draft to delete after a successful send.
+    pub draft_id:    Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncState {
+    Idle,
+    Syncing,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SyncProgress {
+    pub done:  u32,
+    /// Total to fetch, when the provider knows it.
+    pub total: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct SyncStatus {
+    pub account_id:     String,
+    pub state:          SyncState,
+    /// Folder currently syncing.
+    pub folder_id:      Option<String>,
+    /// Download progress in `folder_id` (initial sync / back-fill).
+    pub progress:       Option<SyncProgress>,
+    /// RFC 3339 UTC time of the last fully successful sync.
+    pub last_synced_at: Option<String>,
+    pub error:          Option<String>,
+}
+
+impl SyncStatus {
+    pub fn idle(account_id: &str) -> Self {
+        Self {
+            account_id: account_id.to_string(),
+            state: SyncState::Idle,
+            folder_id: None,
+            progress: None,
+            last_synced_at: None,
+            error: None,
+        }
+    }
+}
+
+/// Input for adding a password-authenticated (IMAP/SMTP) account.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct NewPasswordAccount {
+    pub provider:      crate::account::ProviderKind,
+    pub display_name:  String,
+    pub email:         String,
+    pub password:      String,
+    pub config:        crate::account::ServerConfig,
+    pub sync_lookback: crate::account::SyncLookback,
+}

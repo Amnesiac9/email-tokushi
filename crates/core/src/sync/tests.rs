@@ -1,0 +1,147 @@
+//! Engine tests against a fake provider (no network).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+
+use super::{SyncManager, Trigger};
+use crate::account::{preset_config, Account, ProviderKind, SyncLookback, SyncMode, SyncSettings};
+use crate::events::{CoreEvent, EventSink};
+use crate::provider::*;
+use crate::store::Store;
+use crate::types::{Flags, Folder, SyncState};
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<CoreEvent>>);
+
+impl EventSink for Recorder {
+    fn emit(&self, event: CoreEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+/// Two folders; Inbox has 250 messages on first sync, and one of them is
+/// gone on every later (reconciling) sync.
+struct FakeProvider;
+
+fn folder(id: &str, special: Option<&str>) -> Folder {
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into) }
+}
+
+fn msg(i: u32) -> RemoteMessage {
+    RemoteMessage {
+        remote_id: i.to_string(),
+        subject: format!("m{i}"),
+        from_name: String::new(),
+        from_address: String::new(),
+        date: format!("2099-01-01T00:00:{:02}+00:00", i % 60),
+        flags: Flags::default(),
+        has_attachments: false,
+        preview: String::new(),
+        internet_message_id: None,
+    }
+}
+
+#[async_trait]
+impl MailProvider for FakeProvider {
+    async fn verify(&self) -> Result<()> { Ok(()) }
+
+    async fn list_folders(&self) -> Result<Vec<Folder>> {
+        Ok(vec![folder("INBOX", Some("Inbox")), folder("Archive", None)])
+    }
+
+    async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
+        if req.folder.id != "INBOX" {
+            return Ok(serde_json::json!({}));
+        }
+        if req.cursor.is_none() {
+            let all: Vec<_> = (1..=250).map(msg).collect();
+            sink.progress(0, Some(250));
+            for (i, batch) in all.chunks(100).enumerate() {
+                sink.upsert(batch.to_vec()).await?;
+                sink.progress(((i + 1) * 100).min(250) as u32, Some(250));
+            }
+        } else if req.full_reconcile {
+            let cached = sink.cached_flags().await?;
+            if cached.iter().any(|(id, _)| id == "7") {
+                sink.remove(vec!["7".into()]).await?;
+            }
+        }
+        Ok(serde_json::json!({ "synced": true }))
+    }
+
+    async fn fetch_body(&self, _: &MessageRef) -> Result<FetchedBody> { unimplemented!() }
+    async fn set_flag(&self, _: &MessageRef, _: FlagChange) -> Result<()> { Ok(()) }
+    async fn move_message(&self, _: &MessageRef, _: &str) -> Result<()> { Ok(()) }
+    async fn delete_permanently(&self, _: &MessageRef) -> Result<()> { Ok(()) }
+    async fn save_draft(&self, _: &str, _: &str, _: &OutgoingMessage) -> Result<()> { Ok(()) }
+    async fn send(&self, _: &OutgoingMessage) -> Result<()> { Ok(()) }
+}
+
+async fn wait_for(events: &Recorder, pred: impl Fn(&[CoreEvent]) -> bool) {
+    for _ in 0..200 {
+        if pred(&events.0.lock().unwrap()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out; events: {:#?}", events.0.lock().unwrap());
+}
+
+fn idle_count(events: &[CoreEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, CoreEvent::SyncStatus { status } if status.state == SyncState::Idle && status.last_synced_at.is_some()))
+        .count()
+}
+
+#[tokio::test]
+async fn initial_sync_streams_batches_then_reconciles() {
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    store
+        .set_sync_settings(&SyncSettings { account_id: "a".into(), sync_lookback: SyncLookback::All, sync_mode: SyncMode::OneDay })
+        .await
+        .unwrap();
+
+    let events = Arc::new(Recorder::default());
+    let manager = SyncManager::new(store.clone(), events.clone());
+    manager.start("a", Arc::new(FakeProvider)).await;
+
+    wait_for(&events, |e| idle_count(e) >= 1).await;
+    {
+        let ev = events.0.lock().unwrap();
+        assert!(ev.iter().any(|e| matches!(e, CoreEvent::FoldersChanged { .. })), "folder list announced");
+        let batches = ev
+            .iter()
+            .filter(|e| matches!(e, CoreEvent::FolderChanged { folder_id, new_messages, .. } if folder_id == "INBOX" && *new_messages > 0))
+            .count();
+        assert_eq!(batches, 3, "each batch of new mail is announced as it lands");
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            CoreEvent::SyncStatus { status } if status.progress.is_some_and(|p| p.total == Some(250))
+        )));
+    }
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 250);
+    assert_eq!(store.folder_cursor("a", "INBOX").await.unwrap().unwrap()["synced"], true);
+    assert_eq!(store.folders("a").await.unwrap().len(), 2);
+
+    // A second cycle reconciles Inbox: message 7 vanished on the server.
+    manager.trigger("a", Trigger::All).await;
+    wait_for(&events, |e| idle_count(e) >= 2).await;
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 249);
+    assert_eq!(manager.status("a").state, SyncState::Idle);
+
+    manager.stop("a").await;
+}

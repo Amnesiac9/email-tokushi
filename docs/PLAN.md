@@ -59,11 +59,11 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | # | Phase | Status |
 |---|---|---|
 | 0 | Reliability fixes (IMAP pool, read state, reconcile, UTC dates, prefs in SQLite, rustls, tracing, tests) | ✅ Done 2026-11-26 |
-| 1 | Cargo workspace; extract `core`, `imap`, `auth` crates; `src-tauri` becomes a thin shell | 🚧 In progress |
-| 2 | Provider-neutral data model (message `id`/`remote_id`, folder `id`, opaque sync cursors, FK-cascading images/tags) | 🚧 In progress |
-| 3 | `MailProvider` trait; ImapProvider with configurable servers and OAuth or password auth; batched sync with progress; sync window prune/back-fill; delete (move to Trash) | 🚧 In progress |
-| 4 | tauri-specta bindings; `src/lib/api` MailBackend layer; typed `ApiError` | 🚧 In progress |
-| UI | Add-account modal (Outlook / Gmail / Zoho / Other IMAP, advanced server settings, sync window); initial-sync progress with mail appearing as it loads; delete button and Delete key | 🚧 In progress |
+| 1 | Cargo workspace; extract `core`, `imap`, `auth` crates; `src-tauri` becomes a thin shell | ✅ Done 2026-11-26 |
+| 2 | Provider-neutral data model (message `id`/`remote_id`, folder `id`, opaque sync cursors, FK-cascading images/tags) | ✅ Done 2026-11-26 |
+| 3 | `MailProvider` trait; ImapProvider with configurable servers and OAuth or password auth; batched sync with progress; sync window prune/back-fill; delete (move to Trash) | ✅ Done 2026-11-26 |
+| 4 | tauri-specta bindings; `src/lib/api` MailBackend layer; typed `ApiError` | ✅ Done 2026-11-26 |
+| UI | Add-account modal (Outlook / Gmail / Zoho / Other IMAP, advanced server settings, sync window); initial-sync progress with mail appearing as it loads; delete button and Delete key | ✅ Done 2026-11-26 |
 | 5 | Microsoft Graph provider for Outlook | ⏳ Next session |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 | 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
@@ -88,8 +88,8 @@ providers are unchanged.
    via `childFolders`. Folder `id` = Graph id; `name` = path joined with `/`;
    map `wellKnownName` (inbox, sentitems, drafts, deleteditems, junkemail,
    archive) to `special_use` (Inbox, Sent, Drafts, Trash, Junk, Archive).
-   Also return `totalItemCount` and `unreadItemCount` (the `Folder` DTO has
-   optional count fields for this).
+   Consider adding `total_count` / `unread_count` to the `Folder` DTO (and
+   the `folders` table) from `totalItemCount` / `unreadItemCount`.
 4. **Sync.** `GET /me/mailFolders/{id}/messages/delta` with `$select` of the
    fields in `RemoteMessage` and a `receivedDateTime ge {window start}` filter
    on the initial round. Page through `@odata.nextLink`, calling
@@ -159,4 +159,56 @@ Throttling: honour `429` / `503` `Retry-After`. Batch flag writes later via
 
 ## Delivered (phases 1–4 and UI)
 
-_Filled in as work lands; see git log for details._
+Where things live now:
+
+| Concern | Location |
+|---|---|
+| Domain types / DTOs (exported to TS) | `crates/core/src/types.rs`, `account.rs`, `events.rs`, `error.rs` |
+| Provider contract | `crates/core/src/provider.rs` (`MailProvider`, `SyncSink`, `CredentialSource`) |
+| Store + migrations | `crates/core/src/store/`, `crates/core/migrations/` |
+| Sync engine | `crates/core/src/sync/` (engine per account, `StoreSink`, status board) |
+| Facade the shell calls | `crates/core/src/service.rs` (`MailService`, `ProviderFactory`) |
+| IMAP/SMTP provider | `crates/imap/src/` (`provider.rs`, `sync.rs`, `pool.rs`, `conn.rs`, `smtp.rs`, `parse.rs`) |
+| OAuth + keyring | `crates/auth/src/` (`microsoft.rs`, `password.rs`, `keyring_store.rs`) |
+| Tauri commands | `src-tauri/src/commands.rs` (registered in `lib.rs::specta()`) |
+| Provider selection | `src-tauri/src/providers.rs` |
+| Browser sign-in + deep links | `src-tauri/src/oauth.rs` |
+| Frontend API | `src/lib/api/index.ts` (+ generated `bindings.ts`) |
+| Add-account dialog | `src/lib/components/accounts/AddAccountModal.svelte` |
+
+Behaviour worth knowing:
+
+- **Message lists read only the local cache.** Opening a folder calls
+  `sync_now(account, folder)`, which jumps that folder to the front of the
+  sync queue; results arrive as `folder_changed` events and the list
+  re-reads the cache (`messageStore.refresh`).
+- **Initial sync** fetches newest-first in batches of 100 and emits progress
+  (`SyncStatus.progress`), shown in the message-list header.
+- **Sync window**: changing it restarts the account's engine; the cycle prunes
+  mail older than the window and IMAP back-fills when the window grows (the
+  cursor records the window it covers).
+- **Delete** moves to the account's Trash folder (`special_use = Trash`), or
+  deletes permanently when already in Trash. IMAP uses `MOVE` when available,
+  else `COPY` + `\Deleted` + `UID EXPUNGE`.
+- **Password accounts** (Gmail, Zoho, other IMAP) are verified (IMAP login +
+  SMTP auth) before they're saved; the password lives in the keyring under
+  `<account id>:password`.
+- **IMAP connections**: one for UI actions and one for background sync per
+  account. Leases discard a connection if an operation fails mid-stream or is
+  cancelled. Unsolicited server responses are drained continuously (async-imap
+  blocks the connection once 100 are queued).
+- **Outlook "mark complete"** is also written via Graph (`graph_flags.rs`);
+  delete that in phase 5.
+
+Tests: `cargo test --workspace` covers the store (including migration 016 on
+old-shape data), the sync engine with a fake provider, IMAP sync helpers,
+pool error handling, SMTP message building, and auth token handling. There is
+also an ignored test to check migrations against a copy of a real database:
+`TOKUSHI_DB_COPY=/dir/with/db cargo test -p tokushi-core real_db -- --ignored --nocapture`.
+
+Known gaps:
+
+- No UI for "show older messages from server" beyond the sync window.
+- `has_attachments` is always false for IMAP (needs `BODYSTRUCTURE`).
+- Tags are lost when a message moves folders (keyed by local id).
+- Drafts are appended without the `\Draft` flag (async-imap 0.9 `APPEND` has no flags argument).

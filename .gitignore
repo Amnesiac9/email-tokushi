@@ -5,6 +5,7 @@
 /dist
 
 # Rust / Tauri build artifacts
+/target/
 src-tauri/target/
 
 # Environment & secrets

@@ -21,13 +21,13 @@
 
     // Navigate to the original email
     const aid = accountStore.activeAccountId;
-    if (draft.replyToUid !== null && draft.folderName && aid) {
+    if (draft.replyToId !== null && draft.folderId && aid) {
       // Switch folder first if needed, then select the message
-      if (folderStore.activeFolder !== draft.folderName) {
-        folderStore.setActive(draft.folderName);
-        messageStore.load(aid, draft.folderName);
+      if (folderStore.activeFolder !== draft.folderId) {
+        folderStore.setActive(draft.folderId);
+        messageStore.load(aid, draft.folderId);
       }
-      messageStore.select(aid, draft.replyToUid, draft.folderName);
+      messageStore.select(draft.replyToId);
     }
   }
 </script>
@@ -48,7 +48,7 @@
         onkeydown={(e) => e.key === 'Enter' && activateDraft(draft)}
         title={draft.subject || '(no subject)'}
       >
-        {#if draft.replyToUid === null}
+        {#if draft.replyToId === null}
           <!-- Compose icon for new emails -->
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.6">
             <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>

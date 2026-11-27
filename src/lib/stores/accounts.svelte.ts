@@ -1,11 +1,10 @@
-import type { Account } from '$lib/utils/tauri';
-import { listAccounts } from '$lib/utils/tauri';
+import { api, type Account } from '$lib/api';
 
 class AccountStore {
-  accounts = $state<Account[]>([]);
+  accounts        = $state<Account[]>([]);
   activeAccountId = $state<string | null>(null);
-  loading = $state(false);
-  error = $state<string | null>(null);
+  loading         = $state(false);
+  error           = $state<string | null>(null);
 
   get activeAccount(): Account | undefined {
     return this.accounts.find(a => a.id === this.activeAccountId);
@@ -15,7 +14,7 @@ class AccountStore {
     this.loading = true;
     this.error = null;
     try {
-      this.accounts = await listAccounts();
+      this.accounts = await api.listAccounts();
       if (this.accounts.length > 0 && !this.activeAccountId) {
         this.activeAccountId = this.accounts[0].id;
       }
@@ -28,7 +27,7 @@ class AccountStore {
 
   addAccount(account: Account) {
     this.accounts = [...this.accounts, account];
-    if (!this.activeAccountId) this.activeAccountId = account.id;
+    this.activeAccountId = account.id;
   }
 
   removeAccount(id: string) {

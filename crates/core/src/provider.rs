@@ -1,0 +1,130 @@
+//! The contract every mail backend (IMAP, Microsoft Graph, ...) implements.
+
+use std::collections::HashMap;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::NaiveDate;
+
+use crate::types::{Flags, Folder, MessageBody};
+
+/// Identifies a message on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRef {
+    pub folder_id: String,
+    /// IMAP: UID as a string; Graph: immutable message id.
+    pub remote_id: String,
+}
+
+/// Message metadata as reported by the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteMessage {
+    pub remote_id:           String,
+    pub subject:             String,
+    pub from_name:           String,
+    pub from_address:        String,
+    /// RFC 3339, UTC (`+00:00`) so stored strings sort chronologically.
+    pub date:                String,
+    pub flags:               Flags,
+    pub has_attachments:     bool,
+    pub preview:             String,
+    pub internet_message_id: Option<String>,
+}
+
+pub struct FetchedBody {
+    pub body:          MessageBody,
+    /// `cid` (lower-case, no angle brackets) → `data:` URI.
+    pub inline_images: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagChange {
+    Read(bool),
+    Flagged(bool),
+    Pinned(bool),
+    /// Completing also clears `Flagged`.
+    Completed(bool),
+}
+
+/// A message to send or save as a draft.
+#[derive(Debug, Clone)]
+pub struct OutgoingMessage {
+    pub from_name:    String,
+    pub from_address: String,
+    pub to_address:   String,
+    pub subject:      String,
+    pub body_html:    Option<String>,
+    pub body_text:    String,
+    pub in_reply_to:  Option<String>,
+}
+
+pub struct SyncRequest<'a> {
+    pub folder: &'a Folder,
+    /// Opaque provider state from the previous successful sync of this folder.
+    pub cursor: Option<serde_json::Value>,
+    /// Only mail on/after this date belongs in the cache (`None` = all).
+    pub since: Option<NaiveDate>,
+    /// Re-check every cached message for deletions and flag changes.  Needed
+    /// by providers without a change log (IMAP without CONDSTORE); providers
+    /// with delta sync may ignore it.
+    pub full_reconcile: bool,
+}
+
+/// Receives sync results.  Implemented by the core over the local store so
+/// the UI sees mail as each batch lands.
+#[async_trait]
+pub trait SyncSink: Send {
+    /// Insert or update messages (by `remote_id`).
+    async fn upsert(&mut self, messages: Vec<RemoteMessage>) -> Result<()>;
+    /// Update flags of cached messages.
+    async fn update_flags(&mut self, changes: Vec<(String, Flags)>) -> Result<()>;
+    /// Remove cached messages that no longer exist in the folder.
+    async fn remove(&mut self, remote_ids: Vec<String>) -> Result<()>;
+    /// Drop everything cached for the folder (e.g. IMAP UIDVALIDITY changed).
+    async fn reset(&mut self) -> Result<()>;
+    /// `(remote_id, flags)` for every cached message in the folder.
+    async fn cached_flags(&mut self) -> Result<Vec<(String, Flags)>>;
+    /// Download progress for the current folder.
+    fn progress(&mut self, done: u32, total: Option<u32>);
+}
+
+/// Current credential for a connection.
+#[derive(Clone)]
+pub enum Credential {
+    OAuth2 { access_token: String },
+    Password(String),
+}
+
+/// Supplies (and refreshes) credentials for an account.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    async fn credential(&self) -> Result<Credential>;
+}
+
+#[async_trait]
+pub trait MailProvider: Send + Sync {
+    /// Check that the account can connect and authenticate (add-account flow).
+    async fn verify(&self) -> Result<()>;
+
+    async fn list_folders(&self) -> Result<Vec<Folder>>;
+
+    /// Bring one folder up to date, pushing results into `sink`.  Returns the
+    /// new cursor to pass next time.
+    async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value>;
+
+    async fn fetch_body(&self, msg: &MessageRef) -> Result<FetchedBody>;
+
+    async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()>;
+
+    async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<()>;
+
+    async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
+
+    /// Create or replace the server copy of a local draft.
+    async fn save_draft(&self, drafts_folder_id: &str, draft_id: &str, msg: &OutgoingMessage) -> Result<()>;
+
+    async fn send(&self, msg: &OutgoingMessage) -> Result<()>;
+
+    /// Release connections (account removed or app shutting down).
+    async fn close(&self) {}
+}

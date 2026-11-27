@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Folder } from '$lib/utils/tauri';
+  import type { Folder } from '$lib/api';
 
   let {
     folder,

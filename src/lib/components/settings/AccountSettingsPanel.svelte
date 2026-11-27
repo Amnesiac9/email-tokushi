@@ -14,8 +14,9 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { removeAccount, clearMessageCache, requestGraphConsent } from '$lib/utils/tauri';
+  import { api, errorMessage, type SyncLookback, type SyncMode } from '$lib/api';
   import { syncStore } from '$lib/stores/sync.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -172,7 +173,7 @@
   async function doClearCache() {
     clearCacheLoading = true;
     try {
-      await clearMessageCache(accountId);
+      await api.clearMessageCache(accountId);
       clearCacheDone = true;
       if (clearCacheTimer) clearTimeout(clearCacheTimer);
       clearCacheTimer = setTimeout(() => { clearCacheDone = false; clearCacheTimer = null; }, 2500);
@@ -183,25 +184,31 @@
     }
   }
 
-  // ── Graph re-consent ────────────────────────────────────────────────────────
-  let graphConsentLoading = $state(false);
-  let graphConsentDone    = $state(false);
-  let graphConsentError   = $state<string | null>(null);
-  let graphConsentTimer: ReturnType<typeof setTimeout> | null = null;
+  // ── Re-authentication ───────────────────────────────────────────────────────
+  const usesPassword = $derived(account?.config.auth === 'password');
+  let reauthLoading = $state(false);
+  let reauthDone    = $state(false);
+  let reauthError   = $state<string | null>(null);
+  let newPassword   = $state('');
+  let reauthTimer: ReturnType<typeof setTimeout> | null = null;
 
-  async function doGrantGraphConsent() {
-    graphConsentLoading = true;
-    graphConsentError   = null;
+  async function doReauthenticate() {
+    reauthLoading = true;
+    reauthError   = null;
     try {
-      await requestGraphConsent(accountId);
-      graphConsentDone = true;
-      if (graphConsentTimer) clearTimeout(graphConsentTimer);
-      graphConsentTimer = setTimeout(() => { graphConsentDone = false; graphConsentTimer = null; }, 4000);
+      if (usesPassword) {
+        await api.updatePassword(accountId, newPassword);
+        newPassword = '';
+      } else {
+        await api.reauthorizeMicrosoft(accountId);
+      }
+      reauthDone = true;
+      if (reauthTimer) clearTimeout(reauthTimer);
+      reauthTimer = setTimeout(() => { reauthDone = false; reauthTimer = null; }, 4000);
     } catch (e) {
-      graphConsentError = String(e);
-      console.error('Graph consent failed:', e);
+      reauthError = errorMessage(e);
     } finally {
-      graphConsentLoading = false;
+      reauthLoading = false;
     }
   }
 
@@ -212,8 +219,10 @@
   async function doDeleteAccount() {
     deleteLoading = true;
     try {
-      await removeAccount(accountId);
+      await api.removeAccount(accountId);
       accountStore.removeAccount(accountId);
+      syncStore.removeAccount(accountId);
+      folderStore.forgetAccount(accountId);
       uiStore.navigateSettings({ type: 'general', category: 'accounts' });
     } finally {
       deleteLoading = false;
@@ -310,8 +319,8 @@
 
       <div class="setting-row">
         <div class="setting-info">
-          <span class="setting-label">Sync lookback</span>
-          <span class="setting-desc">How far back to fetch emails on first sync.</span>
+          <span class="setting-label">Keep mail on this device</span>
+          <span class="setting-desc">Older mail isn't downloaded, and is removed from this device when you shorten the window. It stays on the server.</span>
         </div>
         <div class="setting-control">
           <select
@@ -319,7 +328,7 @@
             value={syncStore.settings[accountId]?.sync_lookback ?? '3_months'}
             onchange={(e) => syncStore.updateSettings(
               accountId,
-              (e.target as HTMLSelectElement).value,
+              (e.target as HTMLSelectElement).value as SyncLookback,
               syncStore.settings[accountId]?.sync_mode ?? '30_min',
             )}
           >
@@ -344,7 +353,7 @@
             onchange={(e) => syncStore.updateSettings(
               accountId,
               syncStore.settings[accountId]?.sync_lookback ?? '3_months',
-              (e.target as HTMLSelectElement).value,
+              (e.target as HTMLSelectElement).value as SyncMode,
             )}
           >
             <option value="instant">Every 30 seconds</option>
@@ -361,32 +370,44 @@
     <section class="setting-group">
       <h3 class="group-title">Maintenance</h3>
 
-      <!-- Grant Graph / Outlook sync permissions -->
+      <!-- Re-authenticate -->
       <div class="setting-row">
         <div class="setting-info">
-          <span class="setting-label">Grant Outlook sync permissions</span>
-          <span class="setting-desc">
-            Authorizes Tokushi to read and update mail flags via Microsoft Graph.
-            Required for "Mark Complete" to sync with new Outlook on Windows.
-            Opens a browser sign-in tab — no password needed if you're already signed in.
-          </span>
-          {#if graphConsentError}
-            <span class="setting-error">{graphConsentError}</span>
+          {#if usesPassword}
+            <span class="setting-label">Update password</span>
+            <span class="setting-desc">Use this if you changed the password or app password for {account.email}.</span>
+            <input
+              class="text-input"
+              type="password"
+              placeholder="New password"
+              autocomplete="new-password"
+              bind:value={newPassword}
+              style="margin-top:6px;max-width:260px"
+            />
+          {:else}
+            <span class="setting-label">Sign in again</span>
+            <span class="setting-desc">
+              Use this if sync reports a sign-in error, or to grant new permissions
+              (such as Microsoft Graph for "Mark complete"). Opens a browser tab.
+            </span>
+          {/if}
+          {#if reauthError}
+            <span class="setting-error">{reauthError}</span>
           {/if}
         </div>
         <div class="setting-control">
           <button
             class="action-btn"
-            class:done={graphConsentDone}
-            onclick={doGrantGraphConsent}
-            disabled={graphConsentLoading}
+            class:done={reauthDone}
+            onclick={doReauthenticate}
+            disabled={reauthLoading || (usesPassword && !newPassword)}
           >
-            {#if graphConsentLoading}
-              Waiting…
-            {:else if graphConsentDone}
-              ✓ Granted
+            {#if reauthLoading}
+              {usesPassword ? 'Checking…' : 'Waiting…'}
+            {:else if reauthDone}
+              ✓ Done
             {:else}
-              Grant access
+              {usesPassword ? 'Save' : 'Sign in'}
             {/if}
           </button>
         </div>
@@ -476,6 +497,23 @@
 
 <style>
   @import './settings-shared.css';
+
+  .text-input {
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-muted);
+    border-radius: 5px;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    font-family: var(--font-sans);
+    padding: 5px 10px;
+    transition: border-color 80ms;
+  }
+  
+  .text-input:focus {
+    outline: none;
+    border-color: var(--accent-border);
+  }
+
 
   .acct-heading {
     display: flex;

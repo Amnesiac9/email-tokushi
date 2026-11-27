@@ -1,10 +1,10 @@
 // ── Per-message flags, pins, and tags ────────────────────────────────────────
-// Flag / pin state mirrors the server: it is seeded from every message list
-// the UI loads (which comes from the SQLite cache or IMAP) and writes go to
-// IMAP.  Tags are local-only and persisted in SQLite (`message_tags`), as are
-// tag definitions (`tag_defs` pref).
+// Flag / pin state mirrors the server: it's seeded from every message list
+// the UI loads (from the local cache) and changes are written to the server.
+// Tags are local-only, persisted in SQLite (`message_tags`), as are tag
+// definitions (`tag_defs` pref).  Everything is keyed by local message id.
 
-import { setMessageFlagged, setMessagePinned, setMessageCompleted } from '$lib/utils/tauri';
+import { api, type MessageSummary } from '$lib/api';
 import { PREF_TAG_DEFS, initialMessageTags, readPref, writeMessageTags, writePref } from '$lib/stores/persist';
 
 export type FlagState = 'flagged' | 'done' | null;
@@ -33,26 +33,21 @@ export const TAG_COLOR_PRESETS: string[] = [
 ];
 
 interface TagStore {
-  defs:   TagDef[];   // every tag ever created for this account (with color)
-  recent: string[];   // most recently used names (capped at 8)
+  defs:   TagDef[];   // every tag created for this account (with colour)
+  recent: string[];   // most recently used names (capped)
 }
 
 const RECENT_CAP = 8;
-
-function makeKey(accountId: string, folder: string, uid: number): string {
-  return `${accountId}/${folder}/${uid}`;
-}
 
 function emptyFlags(): MessageFlags {
   return { isPinned: false, flagState: null, tags: [] };
 }
 
-/** Migrate old {all: string[]} shape → new {defs: TagDef[]} shape. */
+/** Migrate old {all: string[]} shape → {defs: TagDef[]}. */
 function migrateTagStore(raw: Record<string, unknown>): TagStore {
   if (Array.isArray(raw['defs'])) {
     return { defs: raw['defs'] as TagDef[], recent: (raw['recent'] as string[]) ?? [] };
   }
-  // old format: { all: string[], recent: string[] }
   const oldAll = Array.isArray(raw['all']) ? (raw['all'] as string[]) : [];
   return {
     defs:   oldAll.map((name, i) => ({ name, color: TAG_COLOR_PRESETS[i % TAG_COLOR_PRESETS.length] })),
@@ -63,21 +58,23 @@ function migrateTagStore(raw: Record<string, unknown>): TagStore {
 function loadTagStores(): Record<string, TagStore> {
   const stored = readPref<Record<string, Record<string, unknown>>>(PREF_TAG_DEFS) ?? {};
   const result: Record<string, TagStore> = {};
-  for (const [aid, store] of Object.entries(stored)) {
-    result[aid] = migrateTagStore(store);
-  }
+  for (const [aid, store] of Object.entries(stored)) result[aid] = migrateTagStore(store);
   return result;
 }
 
+function logError(what: string) {
+  return (e: unknown) => console.error(`[messageFlags] ${what} failed:`, e);
+}
+
 class MessageFlagsStore {
-  private _flags     = $state<Record<string, MessageFlags>>({});
+  private _flags     = $state<Record<number, MessageFlags>>({});
   private _tagStores = $state<Record<string, TagStore>>({});
 
   /** Load saved tags.  Call once after `loadPersistedState()`. */
   hydrate() {
-    const flags: Record<string, MessageFlags> = {};
+    const flags: Record<number, MessageFlags> = {};
     for (const row of initialMessageTags()) {
-      flags[makeKey(row.account_id, row.folder_name, row.uid)] = { ...emptyFlags(), tags: [...row.tags] };
+      flags[row.message_id] = { ...emptyFlags(), tags: [...row.tags] };
     }
     this._flags     = flags;
     this._tagStores = loadTagStores();
@@ -90,53 +87,43 @@ class MessageFlagsStore {
   }
 
   private ensureTagStore(accountId: string): TagStore {
-    if (!this._tagStores[accountId]) {
-      this._tagStores[accountId] = { defs: [], recent: [] };
-    }
+    if (!this._tagStores[accountId]) this._tagStores[accountId] = { defs: [], recent: [] };
     return this._tagStores[accountId];
   }
 
-  private getOrEmpty(key: string): MessageFlags {
-    return this._flags[key] ?? emptyFlags();
-  }
-
-  private set(key: string, flags: MessageFlags) {
+  private set(id: number, flags: MessageFlags) {
     if (!flags.isPinned && flags.flagState === null && flags.tags.length === 0) {
       const copy = { ...this._flags };
-      delete copy[key];
+      delete copy[id];
       this._flags = copy;
     } else {
-      this._flags = { ...this._flags, [key]: flags };
+      this._flags = { ...this._flags, [id]: flags };
     }
   }
 
-  private setTags(accountId: string, folder: string, uid: number, tags: string[]) {
-    const key = makeKey(accountId, folder, uid);
-    this.set(key, { ...this.getOrEmpty(key), tags });
-    writeMessageTags(accountId, folder, uid, tags);
+  private setTags(id: number, tags: string[]) {
+    this.set(id, { ...this.getFlags(id), tags });
+    writeMessageTags(id, tags);
   }
 
   // ── public read ───────────────────────────────────────────────────────────
 
-  getFlags(accountId: string, folder: string, uid: number): MessageFlags {
-    return this.getOrEmpty(makeKey(accountId, folder, uid));
+  getFlags(id: number): MessageFlags {
+    return this._flags[id] ?? emptyFlags();
   }
 
-  isPinned(accountId: string, folder: string, uid: number): boolean {
-    return this.getOrEmpty(makeKey(accountId, folder, uid)).isPinned;
+  isPinned(id: number): boolean {
+    return this.getFlags(id).isPinned;
   }
 
-  /** Tag names only — for filtering/searching in the popover. */
   getAllTags(accountId: string): string[] {
     return (this._tagStores[accountId]?.defs ?? []).map(d => d.name);
   }
 
-  /** Full tag definitions including color. */
   getTagDefs(accountId: string): TagDef[] {
     return this._tagStores[accountId]?.defs ?? [];
   }
 
-  /** Returns the color stored for a tag, or the first preset as fallback. */
   getTagColor(accountId: string, name: string): string {
     const def = (this._tagStores[accountId]?.defs ?? []).find(d => d.name === name);
     return def?.color ?? TAG_COLOR_PRESETS[0];
@@ -148,120 +135,62 @@ class MessageFlagsStore {
 
   // ── public mutations ──────────────────────────────────────────────────────
 
-  togglePin(accountId: string, folder: string, uid: number) {
-    const key     = makeKey(accountId, folder, uid);
-    const flags   = this.getOrEmpty(key);
-    const newVal  = !flags.isPinned;
-    this.set(key, { ...flags, isPinned: newVal });
-    // Fire-and-forget IMAP write; errors are logged, not surfaced
-    setMessagePinned(accountId, folder, uid, newVal).catch(e =>
-      console.error('[messageFlags] IMAP pin failed:', e)
-    );
+  togglePin(id: number) {
+    const flags = this.getFlags(id);
+    const pinned = !flags.isPinned;
+    this.set(id, { ...flags, isPinned: pinned });
+    api.setMessagePinned(id, pinned).catch(logError('pin'));
   }
 
-  /** Cycles: null → 'flagged' → 'done' → null
-   *
-   * IMAP write-back for each transition (Exchange Online only, but the app
-   * is Outlook-only so this always applies):
-   *   null     → flagged  : add \Flagged
-   *   flagged  → done     : remove \Flagged + add $FollowUpComplete (one command)
-   *   done     → null     : remove $FollowUpComplete
-   */
-  cycleFlag(accountId: string, folder: string, uid: number) {
-    const key   = makeKey(accountId, folder, uid);
-    const flags = this.getOrEmpty(key);
+  /** Cycles: none → flagged → done → none (Outlook follow-up semantics). */
+  cycleFlag(id: number) {
+    const flags = this.getFlags(id);
     const next: FlagState =
       flags.flagState === null      ? 'flagged' :
       flags.flagState === 'flagged' ? 'done'    : null;
-    this.set(key, { ...flags, flagState: next });
+    this.set(id, { ...flags, flagState: next });
 
     if (next === 'flagged') {
-      // null → flagged: set \Flagged
-      setMessageFlagged(accountId, folder, uid, true).catch(e =>
-        console.error('[messageFlags] IMAP \Flagged failed:', e)
-      );
+      api.setMessageFlagged(id, true).catch(logError('flag'));
     } else if (next === 'done') {
-      // flagged → done: remove \Flagged + add $FollowUpComplete atomically
-      setMessageCompleted(accountId, folder, uid, true).catch(e =>
-        console.error('[messageFlags] IMAP $FollowUpComplete failed:', e)
-      );
+      // Completing also clears the flag on the server.
+      api.setMessageCompleted(id, true).catch(logError('complete'));
+    } else if (flags.flagState === 'done') {
+      api.setMessageCompleted(id, false).catch(logError('un-complete'));
     } else {
-      // done → null OR flagged → null (shouldn't happen directly but handle it)
-      if (flags.flagState === 'done') {
-        setMessageCompleted(accountId, folder, uid, false).catch(e =>
-          console.error('[messageFlags] IMAP $FollowUpComplete remove failed:', e)
-        );
-      } else {
-        setMessageFlagged(accountId, folder, uid, false).catch(e =>
-          console.error('[messageFlags] IMAP \Flagged remove failed:', e)
-        );
+      api.setMessageFlagged(id, false).catch(logError('unflag'));
+    }
+  }
+
+  /** Take the server's flag/pin state for messages just loaded from the cache. */
+  syncFromServer(messages: MessageSummary[]) {
+    for (const m of messages) {
+      const flags = this.getFlags(m.id);
+      const flagState: FlagState = m.is_completed ? 'done' : m.is_flagged ? 'flagged' : null;
+      if (flags.flagState !== flagState || flags.isPinned !== m.is_pinned) {
+        this.set(m.id, { ...flags, flagState, isPinned: m.is_pinned });
       }
     }
   }
 
-  /**
-   * Called by the messages store after an IMAP refresh.
-   * IMAP is authoritative for all three server-side states:
-   *
-   *  - $FollowUpComplete → always maps to 'done'; takes precedence over \Flagged
-   *  - \Flagged (without $FollowUpComplete) → maps to 'flagged'
-   *  - neither → maps to null
-   *  - $Pinned → always wins; replaces local pin state
-   *
-   * This means 'done' is no longer local-only — Exchange Online can clear it
-   * (e.g. if the user unflagged in Outlook on another device).
-   */
-  syncFromImap(
-    accountId: string, folder: string, uid: number,
-    isFlagged: boolean, isPinnedImap: boolean, isCompleted: boolean,
-  ) {
-    const key   = makeKey(accountId, folder, uid);
-    const flags = this.getOrEmpty(key);
-    let changed = false;
-    let next    = { ...flags };
-
-    // Determine the authoritative flag state from IMAP
-    const serverState: FlagState =
-      isCompleted ? 'done'    :
-      isFlagged   ? 'flagged' : null;
-
-    if (serverState !== flags.flagState) {
-      next = { ...next, flagState: serverState };
-      changed = true;
-    }
-
-    // Pin state: IMAP always wins
-    if (isPinnedImap !== flags.isPinned) {
-      next = { ...next, isPinned: isPinnedImap };
-      changed = true;
-    }
-
-    if (changed) this.set(key, next);
-  }
-
-  addTag(accountId: string, folder: string, uid: number, tag: string) {
-    const flags = this.getFlags(accountId, folder, uid);
+  addTag(accountId: string, id: number, tag: string) {
+    const flags = this.getFlags(id);
     if (flags.tags.includes(tag)) return;
-    this.setTags(accountId, folder, uid, [...flags.tags, tag]);
+    this.setTags(id, [...flags.tags, tag]);
     this._touchRecent(accountId, tag);
   }
 
-  removeTag(accountId: string, folder: string, uid: number, tag: string) {
-    const flags = this.getFlags(accountId, folder, uid);
-    this.setTags(accountId, folder, uid, flags.tags.filter(t => t !== tag));
+  removeTag(id: number, tag: string) {
+    this.setTags(id, this.getFlags(id).tags.filter(t => t !== tag));
   }
 
-  toggleTag(accountId: string, folder: string, uid: number, tag: string) {
-    const flags = this.getFlags(accountId, folder, uid);
-    if (flags.tags.includes(tag)) {
-      this.removeTag(accountId, folder, uid, tag);
-    } else {
-      this.addTag(accountId, folder, uid, tag);
-    }
+  toggleTag(accountId: string, id: number, tag: string) {
+    if (this.getFlags(id).tags.includes(tag)) this.removeTag(id, tag);
+    else this.addTag(accountId, id, tag);
   }
 
-  /** Create a brand-new tag (with color) and immediately apply it. */
-  createAndAddTag(accountId: string, folder: string, uid: number, name: string, color: string) {
+  /** Create a new tag (with colour) and apply it. */
+  createAndAddTag(accountId: string, id: number, name: string, color: string) {
     const trimmed = name.trim();
     if (!trimmed) return;
     const store = this.ensureTagStore(accountId);
@@ -272,16 +201,13 @@ class MessageFlagsStore {
       };
       this.saveTagStores();
     }
-    this.addTag(accountId, folder, uid, trimmed);
+    this.addTag(accountId, id, trimmed);
   }
 
   private _touchRecent(accountId: string, tag: string) {
     const store  = this.ensureTagStore(accountId);
     const recent = [tag, ...store.recent.filter(t => t !== tag)].slice(0, RECENT_CAP);
-    this._tagStores = {
-      ...this._tagStores,
-      [accountId]: { ...store, recent },
-    };
+    this._tagStores = { ...this._tagStores, [accountId]: { ...store, recent } };
     this.saveTagStores();
   }
 }

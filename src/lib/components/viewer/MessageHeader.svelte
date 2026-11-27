@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { MessageMeta } from '$lib/utils/tauri';
+  import type { MessageSummary } from '$lib/api';
 
-  let { message }: { message: MessageMeta } = $props();
+  let { message }: { message: MessageSummary } = $props();
 
   function formatFullDate(iso: string): string {
     return new Date(iso).toLocaleString([], {

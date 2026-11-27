@@ -6,7 +6,7 @@
 
   let { draft }: { draft: Draft } = $props();
 
-  const isNewEmail = $derived(draft.replyToUid === null);
+  const isNewEmail = $derived(draft.replyToId === null);
   const fromEmail  = $derived(
     accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? ''
   );

@@ -6,24 +6,20 @@
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
-  import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
   // ── Full-pane new-email compose ───────────────────────────────────────────────
   /** True when the active draft is a brand-new email (not a reply). */
   const isNewEmailCompose = $derived(
-    draftStore.composeOpen && draftStore.activeDraft?.replyToUid === null
+    draftStore.composeOpen && draftStore.activeDraft?.replyToId === null
   );
 
   // ── Draft for the currently viewed message ────────────────────────────────────
   /** The local draft that is a reply to the selected message (if any). */
   const draftForThisMessage = $derived(
-    messageStore.selectedUid !== null
-      ? (draftStore.drafts.find(
-          d => d.accountId === accountStore.activeAccountId
-            && d.replyToUid === messageStore.selectedUid
-        ) ?? null)
+    messageStore.selectedId !== null
+      ? (draftStore.drafts.find(d => d.replyToId === messageStore.selectedId) ?? null)
       : null
   );
 
@@ -132,9 +128,8 @@
     draftStore.openReply(
       accountStore.activeAccountId,
       msg,
-      folderStore.activeFolder,
       body?.html != null,
-      null,
+      msg.internet_message_id,
     );
   }
 
@@ -142,11 +137,11 @@
   // If an active draft exists and the user selects a different email
   // (one this draft is not a reply to), background the draft silently.
   $effect(() => {
-    const uid    = messageStore.selectedUid;
+    const id     = messageStore.selectedId;
     const active = draftStore.activeDraft;
     // Only auto-background reply drafts when navigating away from their message.
-    // New-email drafts (replyToUid === null) are never backgrounded automatically.
-    if (uid !== null && active && active.replyToUid !== null && active.replyToUid !== uid) {
+    // New-email drafts (replyToId === null) are never backgrounded automatically.
+    if (id !== null && active && active.replyToId !== null && active.replyToId !== id) {
       draftStore.backgroundActive();
     }
   });
@@ -181,8 +176,20 @@
         </button>
       </div>
 
-      <!-- Right group: dark/light toggle -->
+      <!-- Right group: delete + dark/light toggle -->
       <div class="toolbar-right">
+        <button
+          class="toolbar-btn toolbar-btn-delete"
+          onclick={() => messageStore.selectedId !== null && messageStore.remove(messageStore.selectedId)}
+          title="Delete (Del)"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"/>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+          </svg>
+          <span>Delete</span>
+        </button>
         <button
           class="toolbar-btn"
           onclick={() => darkMode = !darkMode}
@@ -364,6 +371,10 @@
   }
 
   /* ── Toolbar draft state ── */
+  .toolbar-btn-delete:hover {
+    color: var(--color-error, #d4614e);
+  }
+
   .toolbar-btn-draft {
     color: var(--accent);
     border-color: var(--accent-border);

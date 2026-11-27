@@ -21,16 +21,18 @@
     // Always subscribe, so accounts added later still get live sync updates.
     await syncStore.init(accountStore.accounts.map(a => a.id));
 
-    // Background sync already wrote any changes to the local cache; re-read
-    // the visible list from there (no IMAP round-trip) when it affects the
-    // folder on screen.
-    const refreshIfVisible = ({ account_id, folder_name }: { account_id: string; folder_name: string }) => {
-      const isVisible = () =>
-        accountStore.activeAccountId === account_id && folderStore.activeFolder === folder_name;
-      if (isVisible()) messageStore.refreshFromCache(account_id, folder_name, isVisible);
-    };
-    syncStore.onNewMessages(refreshIfVisible);
-    syncStore.onFolderChanged(refreshIfVisible);
+    // Sync wrote new mail / deletions / flag changes to the cache: re-read the
+    // visible list from there (no network round-trip).
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    syncStore.onFolderChanged(({ account_id, folder_id }) => {
+      if (accountStore.activeAccountId !== account_id || folderStore.activeFolder !== folder_id) return;
+      // Coalesce bursts (initial sync announces every batch).
+      if (pending) return;
+      pending = setTimeout(() => {
+        pending = null;
+        messageStore.refresh(account_id, folder_id);
+      }, 300);
+    });
   });
 
   // Load persisted drafts whenever the active account changes.

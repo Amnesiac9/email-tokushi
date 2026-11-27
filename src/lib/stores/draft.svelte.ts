@@ -1,4 +1,4 @@
-import { sendReply, saveDraft, deleteDraft, loadDrafts, type DraftRow } from '$lib/utils/tauri';
+import { api, errorMessage, type Draft as DraftRow } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -6,8 +6,10 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 export interface Draft {
   id:                    string;
   accountId:             string;
-  replyToUid:            number | null;
-  folderName:            string | null;
+  /** Local id of the message this replies to (null = new email). */
+  replyToId:             number | null;
+  /** Folder of the message this replies to. */
+  folderId:              string | null;
   toAddress:             string;
   subject:               string;
   bodyHtml:              string;
@@ -104,14 +106,14 @@ class DraftStore {
    */
   async loadForAccount(accountId: string) {
     try {
-      const rows: DraftRow[] = await loadDrafts(accountId);
+      const rows: DraftRow[] = await api.loadDrafts(accountId);
       // Replace any existing drafts for this account with the persisted set.
       const otherAccountDrafts = this.drafts.filter(d => d.accountId !== accountId);
       const loaded: Draft[] = rows.map(r => ({
         id:                    r.id,
         accountId:             r.account_id,
-        replyToUid:            r.reply_to_uid ?? null,
-        folderName:            r.folder_name ?? null,
+        replyToId:             r.reply_to_id ?? null,
+        folderId:              r.folder_id ?? null,
         toAddress:             r.to_address,
         subject:               r.subject,
         bodyHtml:              r.body_html ?? '',
@@ -141,8 +143,8 @@ class DraftStore {
     const draft: Draft = {
       id,
       accountId,
-      replyToUid:            null,
-      folderName:            null,
+      replyToId:             null,
+      folderId:              null,
       toAddress:             '',
       subject:               '',
       bodyHtml:              sig ? `<p><br></p>${sig}` : '',
@@ -165,14 +167,13 @@ class DraftStore {
    */
   openReply(
     accountId:     string,
-    msg:           { uid: number; from_address: string; subject: string },
-    folder:        string,
+    msg:           { id: number; folder_id: string; from_address: string; subject: string },
     isHtmlCapable: boolean,
     inReplyTo:     string | null = null,
   ) {
     // Restore existing draft for this message
     const existing = this.drafts.find(
-      d => d.accountId === accountId && d.replyToUid === msg.uid
+      d => d.accountId === accountId && d.replyToId === msg.id
     );
     if (existing) {
       this.activeDraftId    = existing.id;
@@ -194,8 +195,8 @@ class DraftStore {
     const draft: Draft = {
       id,
       accountId,
-      replyToUid:            msg.uid,
-      folderName:            folder,
+      replyToId:             msg.id,
+      folderId:              msg.folder_id,
       toAddress:             msg.from_address,
       subject:               `Re: ${cleanSubject}`,
       bodyHtml:              sig ? `<p><br></p>${sig}` : '',
@@ -271,17 +272,17 @@ class DraftStore {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
 
-    await saveDraft({
-      id:            draft.id,
-      accountId:     draft.accountId,
-      replyToUid:    draft.replyToUid,
-      folderName:    draft.folderName,
-      toAddress:     draft.toAddress,
-      subject:       draft.subject,
-      bodyHtml:      draft.bodyHtml || null,
-      bodyText:      draft.bodyText,
-      inReplyTo:     draft.inReplyTo,
-      isHtmlCapable: draft.isHtmlCapable,
+    await api.saveDraft({
+      id:              draft.id,
+      account_id:      draft.accountId,
+      reply_to_id:     draft.replyToId,
+      folder_id:       draft.folderId,
+      to_address:      draft.toAddress,
+      subject:         draft.subject,
+      body_html:       draft.bodyHtml || null,
+      body_text:       draft.bodyText,
+      in_reply_to:     draft.inReplyTo,
+      is_html_capable: draft.isHtmlCapable,
     });
 
     draft.isDirty = false;
@@ -373,7 +374,7 @@ class DraftStore {
       this.composeFullscreen = false;
     }
 
-    deleteDraft(draft.accountId, id).catch(e =>
+    api.deleteDraft(draft.accountId, id).catch(e =>
       console.error('[draftStore] delete failed:', e)
     );
   }
@@ -399,14 +400,14 @@ class DraftStore {
     this.sendErrorDetail = null;
 
     try {
-      await sendReply({
-        accountId,
-        toAddress: draft.toAddress,
-        subject:   draft.subject,
-        bodyHtml:  draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
-        bodyText:  draft.bodyText || '(no content)',
-        inReplyTo: draft.inReplyTo,
-        draftId:   draft.id,
+      await api.sendMessage({
+        account_id:  accountId,
+        to_address:  draft.toAddress,
+        subject:     draft.subject,
+        body_html:   draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
+        body_text:   draft.bodyText || '(no content)',
+        in_reply_to: draft.inReplyTo,
+        draft_id:    draft.id,
       });
 
       // Remove from local store (backend already deleted from DB)
@@ -419,7 +420,7 @@ class DraftStore {
       this.composeFullscreen = false;
     } catch (err) {
       this.sendError       = 'Your reply could not be sent. Check your connection and try again.';
-      this.sendErrorDetail = String(err);
+      this.sendErrorDetail = errorMessage(err);
     } finally {
       this.sending = false;
     }

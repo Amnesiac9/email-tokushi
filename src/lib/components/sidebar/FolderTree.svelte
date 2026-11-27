@@ -3,7 +3,7 @@
   import { folderStore } from '$lib/stores/folders.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
-  import type { Folder } from '$lib/utils/tauri';
+  import type { Folder } from '$lib/api';
 
   let { accountId, folders }: { accountId: string; folders: Folder[] } = $props();
 
@@ -13,13 +13,13 @@
   const moreExpanded = $derived(folderStore.isMoreExpanded(accountId));
 
   // ── Folder navigation ─────────────────────────────────────────────────────
-  function selectFolder(folderName: string) {
+  function selectFolder(folderId: string) {
     if (accountStore.activeAccountId !== accountId) {
       accountStore.activeAccountId = accountId;
     }
-    folderStore.setActive(folderName);
+    folderStore.setActive(folderId);
     messageStore.clear();
-    messageStore.load(accountId, folderName);
+    messageStore.load(accountId, folderId);
   }
 
   // ── Drag-and-drop state ───────────────────────────────────────────────────
@@ -59,8 +59,8 @@
     } else {
       // Insert after target = before the item that follows target
       const list = targetSection === 'favorites' ? favorites : more;
-      const idx  = list.findIndex(f => f.name === targetName);
-      insertBefore = idx + 1 < list.length ? list[idx + 1].name : null;
+      const idx  = list.findIndex(f => f.id === targetName);
+      insertBefore = idx + 1 < list.length ? list[idx + 1].id : null;
     }
 
     const { name: fromName, section: fromSection } = dragSrc;
@@ -120,7 +120,7 @@
   function isDropAfterLast(list: Folder[], section: Section): boolean {
     if (list.length === 0) return false;
     const last = list[list.length - 1];
-    return dropTarget?.name === last.name && dropTarget.section === section && dropTarget.pos === 'after';
+    return dropTarget?.name === last.id && dropTarget.section === section && dropTarget.pos === 'after';
   }
 </script>
 
@@ -143,20 +143,20 @@
   {#if favorites.length === 0}
     <p class="section-empty">Star a folder to pin it here</p>
   {:else}
-    {#each favorites as folder (folder.name)}
-      {#if isDropBefore(folder.name, 'favorites')}
+    {#each favorites as folder (folder.id)}
+      {#if isDropBefore(folder.id, 'favorites')}
         <div class="drop-line"></div>
       {/if}
       <FolderItem
         {folder}
-        active={folderStore.activeFolder === folder.name}
+        active={folderStore.activeFolder === folder.id}
         isFavorite={true}
-        isDragging={dragSrc?.name === folder.name}
-        onclick={() => selectFolder(folder.name)}
-        onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.name)}
-        ondragstart={(e) => startDrag(e, folder.name, 'favorites')}
-        ondragover={(e) => dragOver(e, folder.name, 'favorites')}
-        ondrop={(e) => drop(e, folder.name, 'favorites')}
+        isDragging={dragSrc?.name === folder.id}
+        onclick={() => selectFolder(folder.id)}
+        onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.id)}
+        ondragstart={(e) => startDrag(e, folder.id, 'favorites')}
+        ondragover={(e) => dragOver(e, folder.id, 'favorites')}
+        ondrop={(e) => drop(e, folder.id, 'favorites')}
         ondragend={dragEnd}
       />
     {/each}
@@ -187,20 +187,20 @@
     </button>
 
     {#if moreExpanded}
-      {#each more as folder (folder.name)}
-        {#if isDropBefore(folder.name, 'more')}
+      {#each more as folder (folder.id)}
+        {#if isDropBefore(folder.id, 'more')}
           <div class="drop-line"></div>
         {/if}
         <FolderItem
           {folder}
-          active={folderStore.activeFolder === folder.name}
+          active={folderStore.activeFolder === folder.id}
           isFavorite={false}
-          isDragging={dragSrc?.name === folder.name}
-          onclick={() => selectFolder(folder.name)}
-          onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.name)}
-          ondragstart={(e) => startDrag(e, folder.name, 'more')}
-          ondragover={(e) => dragOver(e, folder.name, 'more')}
-          ondrop={(e) => drop(e, folder.name, 'more')}
+          isDragging={dragSrc?.name === folder.id}
+          onclick={() => selectFolder(folder.id)}
+          onToggleFavorite={() => folderStore.toggleFavorite(accountId, folder.id)}
+          ondragstart={(e) => startDrag(e, folder.id, 'more')}
+          ondragover={(e) => dragOver(e, folder.id, 'more')}
+          ondrop={(e) => drop(e, folder.id, 'more')}
           ondragend={dragEnd}
         />
       {/each}

@@ -6,23 +6,24 @@
   import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+  import { syncStore } from '$lib/stores/sync.svelte';
 
-  function selectMessage(uid: number) {
+  function selectMessage(id: number) {
     const aid = accountStore.activeAccountId;
     if (!aid) return;
 
     // ── Drafts folder: open composer instead of raw email viewer ──────────────
     if (folderStore.isDraftsFolder) {
-      const msg = messageStore.messages.find(m => m.uid === uid);
+      const msg = messageStore.messages.find(m => m.id === id);
       if (msg) {
         const matchingDraft = draftStore.drafts.find(
           d => d.accountId === aid && d.subject === msg.subject
         );
         if (matchingDraft) {
-          if (matchingDraft.replyToUid !== null && matchingDraft.folderName) {
-            folderStore.setActive(matchingDraft.folderName);
-            messageStore.load(aid, matchingDraft.folderName);
-            messageStore.select(aid, matchingDraft.replyToUid, matchingDraft.folderName);
+          if (matchingDraft.replyToId !== null && matchingDraft.folderId) {
+            folderStore.setActive(matchingDraft.folderId);
+            messageStore.load(aid, matchingDraft.folderId);
+            messageStore.select(matchingDraft.replyToId);
           }
           draftStore.restoreDraft(matchingDraft.id);
           return;
@@ -30,42 +31,68 @@
       }
     }
 
-    messageStore.select(aid, uid, folderStore.activeFolder);
+    messageStore.select(id);
   }
 
   // ── Pinned-first sort ─────────────────────────────────────────────────────
   const aid    = $derived(accountStore.activeAccountId ?? '');
   const folder = $derived(folderStore.activeFolder ?? '');
 
-  const pinnedMessages   = $derived(
-    messageStore.messages.filter(m => messageFlagsStore.isPinned(aid, folder, m.uid))
-  );
-  const unpinnedMessages = $derived(
-    messageStore.messages.filter(m => !messageFlagsStore.isPinned(aid, folder, m.uid))
-  );
+  const pinnedMessages   = $derived(messageStore.messages.filter(m => messageFlagsStore.isPinned(m.id)));
+  const unpinnedMessages = $derived(messageStore.messages.filter(m => !messageFlagsStore.isPinned(m.id)));
+
+  /** Download progress while this folder's mail is still arriving. */
+  const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
 
   let scrollEl = $state<HTMLDivElement | null>(null);
 
   function onScroll() {
-    if (!scrollEl || !aid || !folder) return;
+    if (!scrollEl) return;
     const { scrollTop, scrollHeight, clientHeight } = scrollEl;
     if (scrollHeight - scrollTop - clientHeight < 200) {
-      messageStore.loadMore(aid, folder);
+      messageStore.loadMore();
     }
+  }
+
+  // Delete key removes the open message (not while typing).
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Delete' || messageStore.selectedId === null) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    e.preventDefault();
+    messageStore.remove(messageStore.selectedId);
   }
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 <div class="message-list-header">
-  <span>{folderStore.activeFolder}</span>
-  {#if messageStore.messages.length > 0}
+  <span>{folderStore.activeFolderName}</span>
+  {#if progress}
+    <span class="sync-progress" title="Downloading mail">
+      <svg class="spin" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+        <path d="M21 12a9 9 0 1 1-9-9"/>
+      </svg>
+      {progress.done.toLocaleString()}{progress.total !== null ? ` / ${progress.total.toLocaleString()}` : ''}
+    </span>
+  {:else if messageStore.messages.length > 0}
     <span style="font-size:var(--text-xs);color:var(--text-tertiary);font-weight:400">
-      {messageStore.messages.length}
+      {messageStore.messages.length}{messageStore.hasMore ? '+' : ''}
     </span>
   {/if}
 </div>
 
+{#if messageStore.actionError}
+  <div class="action-error" role="alert">
+    <span>{messageStore.actionError}</span>
+    <button type="button" aria-label="Dismiss" onclick={() => (messageStore.actionError = null)}>×</button>
+  </div>
+{/if}
+
 <div style="overflow-y:auto;flex:1" bind:this={scrollEl} onscroll={onScroll}>
   {#if messageStore.loading && messageStore.messages.length === 0}
+    <MessageListSkeleton />
+  {:else if messageStore.messages.length === 0 && progress}
     <MessageListSkeleton />
   {:else if messageStore.messages.length === 0}
     <div class="empty-state">
@@ -85,16 +112,13 @@
         </svg>
         Pinned
       </div>
-      {#each pinnedMessages as message (message.uid)}
+      {#each pinnedMessages as message (message.id)}
         <MessageListItem
           {message}
           accountId={aid}
-          folderName={folder}
-          selected={messageStore.selectedUid === message.uid}
-          hasDraft={draftStore.drafts.some(
-            d => d.replyToUid === message.uid && d.accountId === aid
-          )}
-          onclick={() => selectMessage(message.uid)}
+          selected={messageStore.selectedId === message.id}
+          hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
+          onclick={() => selectMessage(message.id)}
         />
       {/each}
     {/if}
@@ -103,16 +127,13 @@
     {#if pinnedMessages.length > 0 && unpinnedMessages.length > 0}
       <div class="pin-section-divider pin-section-divider--rest">All</div>
     {/if}
-    {#each unpinnedMessages as message (message.uid)}
+    {#each unpinnedMessages as message (message.id)}
       <MessageListItem
         {message}
         accountId={aid}
-        folderName={folder}
-        selected={messageStore.selectedUid === message.uid}
-        hasDraft={draftStore.drafts.some(
-          d => d.replyToUid === message.uid && d.accountId === aid
-        )}
-        onclick={() => selectMessage(message.uid)}
+        selected={messageStore.selectedId === message.id}
+        hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
+        onclick={() => selectMessage(message.id)}
       />
     {/each}
   {/if}
@@ -127,6 +148,39 @@
 </div>
 
 <style>
+  .sync-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .action-error {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 8px 0;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: var(--text-xs);
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--color-error, #d4614e) 18%, transparent);
+  }
+
+  .action-error span { flex: 1; }
+
+  .action-error button {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+  }
+
   .load-more-spinner {
     display: flex;
     justify-content: center;

@@ -1,104 +1,82 @@
-import { listen } from '@tauri-apps/api/event';
-import {
-  getSyncSettings,
-  getSyncStatus,
-  triggerSync as tauriTriggerSync,
-  updateSyncSettings as tauriUpdateSyncSettings,
-  type SyncSettings,
-  type SyncStatusPayload,
-} from '$lib/utils/tauri';
+import { api, type CoreEvent, type SyncSettings, type SyncStatus } from '$lib/api';
 
-export type SyncStatusKind = 'idle' | 'syncing' | 'error';
-
-export interface AccountSyncState {
-  status:        SyncStatusKind;
-  folder:        string | null;
-  lastSyncedAt:  string | null;
-  error:         string | null;
-}
-
-interface SyncStatusEvent {
-  account_id:     string;
-  status:         string;
-  folder:         string | null;
-  last_synced_at: string | null;
-  error:          string | null;
-}
-
-interface NewMessagesEvent {
-  account_id:  string;
-  folder_name: string;
-  count:       number;
-}
-
-interface FolderChangedEvent {
-  account_id:  string;
-  folder_name: string;
-}
-
-type NewMessagesCb   = (event: NewMessagesEvent) => void;
-type FolderChangedCb = (event: FolderChangedEvent) => void;
+type FolderChanged  = Extract<CoreEvent, { type: 'folder_changed' }>;
+type FoldersChanged = Extract<CoreEvent, { type: 'folders_changed' }>;
 
 class SyncStore {
-  statuses  = $state<Record<string, AccountSyncState>>({});
-  settings  = $state<Record<string, SyncSettings>>({});
+  statuses = $state<Record<string, SyncStatus>>({});
+  settings = $state<Record<string, SyncSettings>>({});
   /** Ticks every 30 s so "last synced N min ago" labels stay current. */
   private now = $state(Date.now());
 
-  private newMessagesCbs:   NewMessagesCb[]   = [];
-  private folderChangedCbs: FolderChangedCb[] = [];
+  private folderChangedCbs:  ((e: FolderChanged) => void)[]  = [];
+  private foldersChangedCbs: ((e: FoldersChanged) => void)[] = [];
   private initialized = false;
 
   async init(accountIds: string[]) {
     if (this.initialized) return;
     this.initialized = true;
 
-    // Load initial statuses and settings for all accounts
-    await Promise.all(accountIds.map(async (id) => {
-      const [status, settings] = await Promise.all([
-        getSyncStatus(id).catch(() => null),
-        getSyncSettings(id).catch(() => null),
-      ]);
-      if (status) {
-        this.statuses[id] = {
-          status:       (status.status ?? 'idle') as SyncStatusKind,
-          folder:       status.folder ?? null,
-          lastSyncedAt: status.last_synced_at ?? null,
-          error:        status.error ?? null,
-        };
+    await api.onEvent(event => {
+      switch (event.type) {
+        case 'sync_status':
+          this.statuses[event.status.account_id] = event.status;
+          break;
+        case 'folder_changed':
+          this.folderChangedCbs.forEach(cb => cb(event));
+          break;
+        case 'folders_changed':
+          this.foldersChangedCbs.forEach(cb => cb(event));
+          break;
       }
-      if (settings) {
-        this.settings[id] = settings;
-      }
-    }));
-
-    // Subscribe to sync status events
-    await listen<SyncStatusEvent>('sync://status', ({ payload }) => {
-      const prev = this.statuses[payload.account_id];
-      this.statuses[payload.account_id] = {
-        status:       (payload.status ?? 'idle') as SyncStatusKind,
-        folder:       payload.folder ?? null,
-        lastSyncedAt: payload.last_synced_at ?? prev?.lastSyncedAt ?? null,
-        error:        payload.error ?? null,
-      };
     });
-
-    // Subscribe to new-messages events
-    await listen<NewMessagesEvent>('sync://new-messages', ({ payload }) => {
-      this.newMessagesCbs.forEach(cb => cb(payload));
-    });
-
-    // Deletions / moves / flag changes made in other clients
-    await listen<FolderChangedEvent>('sync://folder-changed', ({ payload }) => {
-      this.folderChangedCbs.forEach(cb => cb(payload));
-    });
-
+    await Promise.all(accountIds.map(id => this.addAccount(id)));
     setInterval(() => { this.now = Date.now(); }, 30_000);
+  }
+
+  /** Start tracking an account (initial status + settings). */
+  async addAccount(accountId: string) {
+    const [status, settings] = await Promise.all([
+      api.getSyncStatus(accountId).catch(() => null),
+      api.getSyncSettings(accountId).catch(() => null),
+    ]);
+    if (status && !this.statuses[accountId]) this.statuses[accountId] = status;
+    if (settings) this.settings[accountId] = settings;
+  }
+
+  removeAccount(accountId: string) {
+    delete this.statuses[accountId];
+    delete this.settings[accountId];
+  }
+
+  isSyncing(accountId: string): boolean {
+    return this.statuses[accountId]?.state === 'syncing';
+  }
+
+  hasError(accountId: string): boolean {
+    return this.statuses[accountId]?.state === 'error';
+  }
+
+  getError(accountId: string): string | null {
+    return this.statuses[accountId]?.error ?? null;
+  }
+
+  /**
+   * Download progress for a folder that is fetching more than a handful of
+   * messages (initial sync, back-fill), or null.
+   */
+  progressFor(accountId: string, folderId?: string): { done: number; total: number | null; folderId: string } | null {
+    const s = this.statuses[accountId];
+    if (!s || s.state !== 'syncing' || !s.progress || !s.folder_id) return null;
+    if (folderId !== undefined && s.folder_id !== folderId) return null;
+    const { done, total } = s.progress;
+    if (total !== null && (total <= 20 || done >= total)) return null;
+    return { done, total, folderId: s.folder_id };
   }
 
   /** Human-readable "Last synced …" text, or null if never synced. */
   lastSyncedLabel(accountId: string): string | null {
-    const iso = this.statuses[accountId]?.lastSyncedAt;
+    const iso = this.statuses[accountId]?.last_synced_at;
     if (!iso) return null;
     const then = new Date(iso);
     if (Number.isNaN(then.getTime())) return null;
@@ -110,66 +88,24 @@ class SyncStore {
     return `Last synced ${then.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
   }
 
-  isSyncing(accountId: string): boolean {
-    return this.statuses[accountId]?.status === 'syncing';
-  }
-
-  hasError(accountId: string): boolean {
-    return this.statuses[accountId]?.status === 'error';
-  }
-
-  getError(accountId: string): string | null {
-    return this.statuses[accountId]?.error ?? null;
-  }
-
   async triggerSync(accountId: string) {
-    await tauriTriggerSync(accountId);
+    await api.syncNow(accountId, null);
   }
 
-  async updateSettings(accountId: string, lookback: string, mode: string) {
-    await tauriUpdateSyncSettings(accountId, lookback, mode);
-    this.settings[accountId] = {
-      ...(this.settings[accountId] ?? {}),
-      account_id:    accountId,
-      sync_lookback: lookback,
-      sync_mode:     mode,
-    };
+  async updateSettings(accountId: string, lookback: SyncSettings['sync_lookback'], mode: SyncSettings['sync_mode']) {
+    const settings: SyncSettings = { account_id: accountId, sync_lookback: lookback, sync_mode: mode };
+    await api.updateSyncSettings(settings);
+    this.settings[accountId] = settings;
   }
 
-  onNewMessages(cb: NewMessagesCb): () => void {
-    this.newMessagesCbs.push(cb);
-    return () => {
-      this.newMessagesCbs = this.newMessagesCbs.filter(f => f !== cb);
-    };
-  }
-
-  onFolderChanged(cb: FolderChangedCb): () => void {
+  onFolderChanged(cb: (e: FolderChanged) => void): () => void {
     this.folderChangedCbs.push(cb);
-    return () => {
-      this.folderChangedCbs = this.folderChangedCbs.filter(f => f !== cb);
-    };
+    return () => { this.folderChangedCbs = this.folderChangedCbs.filter(f => f !== cb); };
   }
 
-  /** Call when a new account is added so it gets tracked immediately. */
-  async addAccount(accountId: string) {
-    const [status, settings] = await Promise.all([
-      getSyncStatus(accountId).catch(() => null),
-      getSyncSettings(accountId).catch(() => null),
-    ]);
-    if (status) {
-      this.statuses[accountId] = {
-        status:       (status.status ?? 'idle') as SyncStatusKind,
-        folder:       status.folder ?? null,
-        lastSyncedAt: status.last_synced_at ?? null,
-        error:        status.error ?? null,
-      };
-    }
-    if (settings) this.settings[accountId] = settings;
-  }
-
-  removeAccount(accountId: string) {
-    delete this.statuses[accountId];
-    delete this.settings[accountId];
+  onFoldersChanged(cb: (e: FoldersChanged) => void): () => void {
+    this.foldersChangedCbs.push(cb);
+    return () => { this.foldersChangedCbs = this.foldersChangedCbs.filter(f => f !== cb); };
   }
 }
 

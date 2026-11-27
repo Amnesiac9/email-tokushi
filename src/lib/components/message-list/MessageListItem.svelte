@@ -1,7 +1,8 @@
 <script lang="ts">
-  import type { MessageMeta } from '$lib/utils/tauri';
+  import type { MessageSummary } from '$lib/api';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { messageStore } from '$lib/stores/messages.svelte';
   import TagPopover from './TagPopover.svelte';
 
   let {
@@ -9,19 +10,17 @@
     selected    = false,
     hasDraft    = false,
     accountId,
-    folderName,
     onclick,
   }: {
-    message:    MessageMeta;
+    message:    MessageSummary;
     selected?:  boolean;
     hasDraft?:  boolean;
     accountId:  string;
-    folderName: string;
     onclick?:   () => void;
   } = $props();
 
   // ── Derived per-message flag state ────────────────────────────────────────
-  const flags     = $derived(messageFlagsStore.getFlags(accountId, folderName, message.uid));
+  const flags     = $derived(messageFlagsStore.getFlags(message.id));
   const isPinned  = $derived(flags.isPinned);
   const flagState = $derived(flags.flagState);
   const hasTags   = $derived(flags.tags.length > 0);
@@ -82,12 +81,17 @@
 
   function onPin(e: MouseEvent) {
     e.stopPropagation();
-    messageFlagsStore.togglePin(accountId, folderName, message.uid);
+    messageFlagsStore.togglePin(message.id);
   }
 
   function onFlag(e: MouseEvent) {
     e.stopPropagation();
-    messageFlagsStore.cycleFlag(accountId, folderName, message.uid);
+    messageFlagsStore.cycleFlag(message.id);
+  }
+
+  function onDelete(e: MouseEvent) {
+    e.stopPropagation();
+    messageStore.remove(message.id);
   }
 
   function onTagBtn(e: MouseEvent) {
@@ -191,6 +195,21 @@
       {/if}
     </button>
 
+    <!-- Delete button -->
+    <button
+      class="msg-action-btn msg-delete-btn"
+      title="Delete"
+      aria-label="Delete"
+      onclick={onDelete}
+      type="button"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 6h18"/>
+        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+      </svg>
+    </button>
+
     {#if hasDraft}
       <span class="msg-draft-badge" title="Draft reply in progress">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -211,8 +230,7 @@
 {#if showTagPopover && tagBtnEl}
   <TagPopover
     {accountId}
-    {folderName}
-    uid={message.uid}
+    messageId={message.id}
     anchorEl={tagBtnEl}
     onclose={() => (showTagPopover = false)}
   />
@@ -289,6 +307,7 @@
   }
 
   /* Active / state-based always-visible */
+  .msg-delete-btn:hover svg              { color: var(--color-error, #d4614e); }
   .msg-action-btn.pin-active            { opacity: 1; }
   .msg-action-btn.pin-active svg        { color: var(--accent); }
   .msg-action-btn.pin-active:hover svg  { color: var(--accent-hover); }

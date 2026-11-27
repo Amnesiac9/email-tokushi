@@ -4,20 +4,14 @@
 // localStorage.  Everything is loaded once at startup (before the UI mounts)
 // so stores can read synchronously; writes go to the backend in order.
 
-import {
-  getAllPrefs,
-  listMessageTags,
-  setMessageTags,
-  setPref,
-  type MessageTagsRow,
-} from '$lib/utils/tauri';
+import { api, type MessageTags, type Value } from '$lib/api';
 
 export const PREF_SETTINGS     = 'settings';
 export const PREF_FOLDER_PREFS = 'folder_prefs';
 export const PREF_TAG_DEFS     = 'tag_defs';
 
 let prefs: Record<string, unknown> = {};
-let messageTags: MessageTagsRow[] = [];
+let messageTags: MessageTags[] = [];
 
 // Serialise writes so a later value can never be overwritten by an earlier one.
 let writeChain: Promise<void> = Promise.resolve();
@@ -37,22 +31,22 @@ export function readPref<T>(key: string): T | undefined {
 export function writePref(key: string, value: unknown) {
   const copy = plain(value);
   prefs[key] = copy;
-  enqueue(() => setPref(key, copy));
+  enqueue(() => api.setPref(key, copy as Value).then(() => undefined));
 }
 
-export function initialMessageTags(): MessageTagsRow[] {
+export function initialMessageTags(): MessageTags[] {
   return messageTags;
 }
 
-export function writeMessageTags(accountId: string, folder: string, uid: number, tags: string[]) {
+export function writeMessageTags(messageId: number, tags: string[]) {
   const copy = [...tags];
-  enqueue(() => setMessageTags(accountId, folder, uid, copy));
+  enqueue(() => api.setMessageTags(messageId, copy).then(() => undefined));
 }
 
 /** Load everything from the backend, importing any legacy localStorage data. */
 export async function loadPersistedState(): Promise<void> {
   try {
-    [prefs, messageTags] = await Promise.all([getAllPrefs(), listMessageTags()]);
+    [prefs, messageTags] = await Promise.all([api.getAllPrefs(), api.listMessageTags()]);
   } catch (e) {
     console.error('[persist] failed to load preferences; using defaults', e);
     return;
@@ -92,7 +86,7 @@ async function importLegacyLocalStorage() {
   const importPref = (key: string, value: unknown) => {
     if (value === undefined || key in prefs) return;
     prefs[key] = value;
-    writes.push(setPref(key, value));
+    writes.push(api.setPref(key, value as Value).then(() => undefined));
   };
 
   const legacyDefault = ls.getItem(LEGACY_KEYS.defaultAccount);
@@ -103,26 +97,9 @@ async function importLegacyLocalStorage() {
   importPref(PREF_FOLDER_PREFS, parse(LEGACY_KEYS.folderPrefs));
   importPref(PREF_TAG_DEFS, parse(LEGACY_KEYS.tagDefs));
 
-  // Per-message tags were keyed "accountId/folder/uid" (folder may contain '/').
-  // Flag/pin state is not imported: the server is authoritative for those.
-  if (messageTags.length === 0) {
-    const flags = (parse(LEGACY_KEYS.msgFlags) ?? {}) as Record<string, { tags?: string[] }>;
-    for (const [key, entry] of Object.entries(flags)) {
-      if (!entry?.tags?.length) continue;
-      const first = key.indexOf('/');
-      const last  = key.lastIndexOf('/');
-      const uid   = Number(key.slice(last + 1));
-      if (first < 0 || last <= first || !Number.isInteger(uid)) continue;
-      const row = {
-        account_id:  key.slice(0, first),
-        folder_name: key.slice(first + 1, last),
-        uid,
-        tags:        entry.tags,
-      };
-      messageTags.push(row);
-      writes.push(setMessageTags(row.account_id, row.folder_name, row.uid, row.tags));
-    }
-  }
+  // Per-message tags in localStorage were keyed by IMAP UID and can't be
+  // mapped to message ids here; versions that wrote them already imported
+  // them into the database, so they're dropped.
 
   const results = await Promise.allSettled(writes);
   const failed = results.filter(r => r.status === 'rejected');

@@ -1,0 +1,407 @@
+//! [`MailService`]: the API the UI shell calls.  Every frontend command maps
+//! to one method here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tokio::sync::RwLock;
+
+use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
+use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
+use crate::events::{CoreEvent, EventSink};
+use crate::provider::{FlagChange, MailProvider, MessageRef, OutgoingMessage};
+use crate::secrets::{password_key, tokens_key, SecretStore};
+use crate::store::Store;
+use crate::sync::{SyncManager, Trigger};
+use crate::types::{
+    Draft, DraftInput, Folder, MessageBody, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput,
+    SyncStatus,
+};
+
+/// Builds the provider for an account (lives in the shell, which knows the
+/// concrete provider crates and credential sources).
+pub trait ProviderFactory: Send + Sync {
+    fn create(&self, account: &Account) -> anyhow::Result<Arc<dyn MailProvider>>;
+}
+
+pub struct MailService {
+    store:     Store,
+    events:    Arc<dyn EventSink>,
+    secrets:   Arc<dyn SecretStore>,
+    factory:   Arc<dyn ProviderFactory>,
+    providers: RwLock<HashMap<String, Arc<dyn MailProvider>>>,
+    sync:      SyncManager,
+}
+
+impl MailService {
+    pub fn new(
+        store: Store,
+        events: Arc<dyn EventSink>,
+        secrets: Arc<dyn SecretStore>,
+        factory: Arc<dyn ProviderFactory>,
+    ) -> Self {
+        let sync = SyncManager::new(store.clone(), events.clone());
+        Self { store, events, secrets, factory, providers: RwLock::new(HashMap::new()), sync }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.secrets
+    }
+
+    /// Start background sync for every account.
+    pub async fn start(&self) {
+        let accounts = match self.store.accounts().await {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::error!(error = %e, "failed to load accounts");
+                return;
+            }
+        };
+        for account in accounts {
+            if let Err(e) = self.start_account(&account).await {
+                tracing::warn!(account_id = %account.id, error = %e.message, "failed to start account");
+            }
+        }
+    }
+
+    async fn start_account(&self, account: &Account) -> ApiResult<()> {
+        let provider = self.factory.create(account)?;
+        if let Some(old) = self.providers.write().await.insert(account.id.clone(), provider.clone()) {
+            old.close().await;
+        }
+        self.sync.start(&account.id, provider).await;
+        Ok(())
+    }
+
+    async fn provider(&self, account_id: &str) -> ApiResult<Arc<dyn MailProvider>> {
+        if let Some(p) = self.providers.read().await.get(account_id) {
+            return Ok(p.clone());
+        }
+        let account = self.account(account_id).await?;
+        let provider = self.factory.create(&account)?;
+        self.providers.write().await.insert(account_id.to_string(), provider.clone());
+        Ok(provider)
+    }
+
+    async fn account(&self, account_id: &str) -> ApiResult<Account> {
+        self.store
+            .account(account_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Account not found"))
+    }
+
+    // ── Accounts ─────────────────────────────────────────────────────────────
+
+    pub async fn accounts(&self) -> ApiResult<Vec<Account>> {
+        Ok(self.store.accounts().await?)
+    }
+
+    /// Persist a new account whose credentials are already stored, and start syncing it.
+    pub async fn add_account(&self, account: Account, lookback: SyncLookback) -> ApiResult<Account> {
+        if self.store.account_by_email(&account.email).await?.is_some() {
+            return Err(ApiError::invalid(format!("{} is already added", account.email)));
+        }
+        self.store.insert_account(&account).await?;
+        self.store
+            .set_sync_settings(&SyncSettings {
+                account_id:    account.id.clone(),
+                sync_lookback: lookback,
+                sync_mode:     SyncMode::ThirtyMin,
+            })
+            .await?;
+        self.start_account(&account).await?;
+        Ok(account)
+    }
+
+    /// Verify IMAP + SMTP with the given password, then add the account.
+    pub async fn add_password_account(&self, input: NewPasswordAccount) -> ApiResult<Account> {
+        let email = input.email.trim().to_string();
+        if email.is_empty() || input.password.is_empty() {
+            return Err(ApiError::invalid("Email and password are required"));
+        }
+        if input.config.imap.host.trim().is_empty() || input.config.smtp.host.trim().is_empty() {
+            return Err(ApiError::invalid("IMAP and SMTP servers are required"));
+        }
+        if self.store.account_by_email(&email).await?.is_some() {
+            return Err(ApiError::invalid(format!("{email} is already added")));
+        }
+
+        let mut config = input.config;
+        config.auth = AuthKind::Password;
+        if config.username.trim().is_empty() {
+            config.username = email.clone();
+        }
+        let account = Account {
+            id: uuid::Uuid::new_v4().to_string(),
+            display_name: if input.display_name.trim().is_empty() { email.clone() } else { input.display_name },
+            email,
+            provider: input.provider,
+            config,
+        };
+
+        let key = password_key(&account.id);
+        self.secrets.set(&key, &input.password).await?;
+        let verified = match self.factory.create(&account) {
+            Ok(provider) => {
+                let result = provider.verify().await;
+                provider.close().await;
+                result
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = verified {
+            let _ = self.secrets.delete(&key).await;
+            return Err(e.into());
+        }
+        self.add_account(account, input.sync_lookback).await
+    }
+
+    /// Replace a password account's password and reconnect.
+    pub async fn update_password(&self, account_id: &str, password: &str) -> ApiResult<()> {
+        let account = self.account(account_id).await?;
+        if account.config.auth != AuthKind::Password {
+            return Err(ApiError::invalid("This account doesn't use a password"));
+        }
+        let key = password_key(account_id);
+        let previous = self.secrets.get(&key).await?;
+        self.secrets.set(&key, password).await?;
+        let provider = self.factory.create(&account)?;
+        let verified = provider.verify().await;
+        provider.close().await;
+        if let Err(e) = verified {
+            if let Some(prev) = previous {
+                let _ = self.secrets.set(&key, &prev).await;
+            }
+            return Err(e.into());
+        }
+        self.restart_account(account_id).await
+    }
+
+    /// Recreate an account's provider (e.g. after re-authentication) and resync.
+    pub async fn restart_account(&self, account_id: &str) -> ApiResult<()> {
+        let account = self.account(account_id).await?;
+        self.start_account(&account).await
+    }
+
+    pub async fn remove_account(&self, account_id: &str) -> ApiResult<()> {
+        self.sync.stop(account_id).await;
+        if let Some(p) = self.providers.write().await.remove(account_id) {
+            p.close().await;
+        }
+        for key in [tokens_key(account_id), password_key(account_id)] {
+            if let Err(e) = self.secrets.delete(&key).await {
+                tracing::debug!(error = %e, "no secret to delete");
+            }
+        }
+        self.store.delete_account(account_id).await?;
+        Ok(())
+    }
+
+    // ── Sync ─────────────────────────────────────────────────────────────────
+
+    pub async fn sync_settings(&self, account_id: &str) -> ApiResult<SyncSettings> {
+        Ok(self.store.sync_settings(account_id).await?)
+    }
+
+    pub async fn update_sync_settings(&self, settings: SyncSettings) -> ApiResult<()> {
+        self.store.set_sync_settings(&settings).await?;
+        // Applies the new interval and window immediately (prune / back-fill).
+        self.restart_account(&settings.account_id).await
+    }
+
+    /// Sync now: one folder (the user opened it) or the whole account.
+    pub async fn sync_now(&self, account_id: &str, folder_id: Option<String>) {
+        let trigger = folder_id.map_or(Trigger::All, Trigger::Folder);
+        self.sync.trigger(account_id, trigger).await;
+    }
+
+    pub fn sync_status(&self, account_id: &str) -> SyncStatus {
+        self.sync.status(account_id)
+    }
+
+    // ── Folders and messages ─────────────────────────────────────────────────
+
+    pub async fn folders(&self, account_id: &str) -> ApiResult<Vec<Folder>> {
+        let folders = self.store.folders(account_id).await?;
+        if folders.is_empty() {
+            // New account: the first sync cycle will list folders and emit FoldersChanged.
+            self.sync.trigger(account_id, Trigger::All).await;
+        }
+        Ok(folders)
+    }
+
+    pub async fn messages(&self, account_id: &str, folder_id: &str, offset: u32, limit: u32) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.list_messages(account_id, folder_id, offset, limit.min(500)).await?)
+    }
+
+    async fn cached(&self, id: i64) -> ApiResult<crate::store::CachedMessage> {
+        self.store
+            .message(id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Message not found. It may have been moved or deleted."))
+    }
+
+    pub async fn message_body(&self, id: i64) -> ApiResult<MessageBody> {
+        if let Some(body) = self.store.cached_body(id).await? {
+            return Ok(body);
+        }
+        let msg = self.cached(id).await?;
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
+        match provider.fetch_body(&mref).await {
+            Ok(fetched) => {
+                self.store.cache_body(id, &fetched.body, &fetched.inline_images).await?;
+                Ok(fetched.body)
+            }
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => {
+                // Gone on the server: drop it locally so the list catches up.
+                self.store.delete_message(id).await?;
+                self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
+                Err(e.into())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub async fn message_images(&self, id: i64) -> ApiResult<HashMap<String, String>> {
+        Ok(self.store.images(id).await?)
+    }
+
+    pub async fn set_flag(&self, id: i64, change: FlagChange) -> ApiResult<()> {
+        let msg = self.cached(id).await?;
+        self.store.apply_flag_change(id, change).await?;
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
+        provider.set_flag(&mref, change).await?;
+        Ok(())
+    }
+
+    /// Move to Trash, or delete permanently when already in Trash (or there is none).
+    pub async fn delete_message(&self, id: i64) -> ApiResult<()> {
+        let msg = self.cached(id).await?;
+        let account_id = msg.summary.account_id.clone();
+        let provider = self.provider(&account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
+        let trash = self.store.folder_by_special_use(&account_id, "Trash").await?;
+
+        match &trash {
+            Some(t) if t.id != mref.folder_id => provider.move_message(&mref, &t.id).await?,
+            _ => provider.delete_permanently(&mref).await?,
+        }
+        self.store.delete_message(id).await?;
+        self.folder_changed(&account_id, &mref.folder_id);
+        if let Some(t) = trash {
+            self.sync.trigger(&account_id, Trigger::Folder(t.id)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn clear_body_cache(&self, account_id: &str) -> ApiResult<()> {
+        Ok(self.store.clear_body_cache(account_id).await?)
+    }
+
+    fn folder_changed(&self, account_id: &str, folder_id: &str) {
+        self.events.emit(CoreEvent::FolderChanged {
+            account_id:   account_id.to_string(),
+            folder_id:    folder_id.to_string(),
+            new_messages: 0,
+        });
+    }
+
+    // ── Drafts and sending ───────────────────────────────────────────────────
+
+    pub async fn drafts(&self, account_id: &str) -> ApiResult<Vec<Draft>> {
+        Ok(self.store.drafts(account_id).await?)
+    }
+
+    /// Save locally, then upload to the server's Drafts folder in the background.
+    pub async fn save_draft(&self, draft: DraftInput) -> ApiResult<()> {
+        self.store.upsert_draft(&draft).await?;
+        if draft.to_address.trim().is_empty() || draft.subject.trim().is_empty() {
+            return Ok(());
+        }
+        let account = self.account(&draft.account_id).await?;
+        let Some(drafts_folder) = self.store.folder_by_special_use(&account.id, "Drafts").await? else {
+            return Ok(());
+        };
+        let provider = self.provider(&account.id).await?;
+        let body_text = if draft.body_text.trim().is_empty() { "(draft)".to_string() } else { draft.body_text.clone() };
+        let message = OutgoingMessage {
+            from_name:    account.display_name,
+            from_address: account.email,
+            to_address:   draft.to_address,
+            subject:      draft.subject,
+            body_html:    draft.body_html,
+            body_text,
+            in_reply_to:  draft.in_reply_to,
+        };
+        let draft_id = draft.id;
+        tokio::spawn(async move {
+            if let Err(e) = provider.save_draft(&drafts_folder.id, &draft_id, &message).await {
+                tracing::warn!(draft_id, error = %format!("{e:#}"), "server draft upload failed");
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
+        Ok(self.store.delete_draft(account_id, id).await?)
+    }
+
+    /// Send a message.  Returns the outbox id.
+    pub async fn send(&self, input: OutgoingInput) -> ApiResult<String> {
+        let account = self.account(&input.account_id).await?;
+        let outbox_id = uuid::Uuid::new_v4().to_string();
+        self.store.outbox_insert(&outbox_id, &input).await?;
+
+        let provider = self.provider(&account.id).await?;
+        let message = OutgoingMessage {
+            from_name:    account.display_name.clone(),
+            from_address: account.email.clone(),
+            to_address:   input.to_address.clone(),
+            subject:      input.subject.clone(),
+            body_html:    input.body_html.clone(),
+            body_text:    input.body_text.clone(),
+            in_reply_to:  input.in_reply_to.clone(),
+        };
+        match provider.send(&message).await {
+            Ok(()) => {
+                self.store.outbox_set_status(&outbox_id, "sent", None).await?;
+                if let Some(draft_id) = &input.draft_id {
+                    self.store.delete_draft(&account.id, draft_id).await?;
+                }
+                if let Some(sent) = self.store.folder_by_special_use(&account.id, "Sent").await? {
+                    self.sync.trigger(&account.id, Trigger::Folder(sent.id)).await;
+                }
+                Ok(outbox_id)
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                self.store.outbox_set_status(&outbox_id, "failed", Some(&message)).await?;
+                Err(e.into())
+            }
+        }
+    }
+
+    // ── Preferences and tags ─────────────────────────────────────────────────
+
+    pub async fn prefs(&self) -> ApiResult<HashMap<String, serde_json::Value>> {
+        Ok(self.store.prefs().await?)
+    }
+
+    pub async fn set_pref(&self, key: &str, value: &serde_json::Value) -> ApiResult<()> {
+        Ok(self.store.set_pref(key, value).await?)
+    }
+
+    pub async fn tags(&self) -> ApiResult<Vec<MessageTags>> {
+        Ok(self.store.all_tags().await?)
+    }
+
+    pub async fn set_tags(&self, message_id: i64, tags: &[String]) -> ApiResult<()> {
+        Ok(self.store.set_tags(message_id, tags).await?)
+    }
+}

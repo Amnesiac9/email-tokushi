@@ -1,0 +1,269 @@
+//! IMAP folder sync: new mail, window back-fill, and reconciliation.
+//!
+//! The cursor stores UIDVALIDITY, the highest UID considered, and the window
+//! start it covers.  Exchange has no CONDSTORE, so deletions and flag changes
+//! are found by re-fetching FLAGS for the cached range (`full_reconcile`).
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use chrono::NaiveDate;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokushi_core::provider::{RemoteMessage, SyncRequest, SyncSink};
+use tokushi_core::reconcile;
+use tokushi_core::types::Flags;
+use tokushi_core::MailError;
+
+use crate::conn::ImapSession;
+use crate::parse::{flags_from_fetch, parse_message_meta};
+
+/// Messages fetched per round trip; each batch is shown as soon as it lands.
+const BATCH: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "since", rename_all = "snake_case")]
+pub enum Window {
+    All,
+    Since(NaiveDate),
+}
+
+impl Window {
+    fn from_since(since: Option<NaiveDate>) -> Self {
+        since.map_or(Window::All, Window::Since)
+    }
+
+    /// IMAP SEARCH criteria for messages inside the window.
+    fn criteria(self) -> Option<String> {
+        match self {
+            Window::All => None,
+            Window::Since(d) => Some(format!("SINCE {}", imap_date(d))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cursor {
+    pub uid_validity: u32,
+    pub last_uid:     u32,
+    /// Window this folder has been downloaded for.  Missing in cursors from
+    /// before windows were tracked; those are assumed to match the current one.
+    #[serde(default)]
+    pub window:       Option<Window>,
+}
+
+fn imap_date(d: NaiveDate) -> String {
+    d.format("%-d-%b-%Y").to_string()
+}
+
+/// Criteria for mail inside `new` but not `old` (when the window grew).
+fn backfill_criteria(old: Window, new: Window) -> Option<String> {
+    match (old, new) {
+        (Window::Since(o), Window::All) => Some(format!("BEFORE {}", imap_date(o))),
+        (Window::Since(o), Window::Since(n)) if n < o => {
+            Some(format!("SINCE {} BEFORE {}", imap_date(n), imap_date(o)))
+        }
+        _ => None,
+    }
+}
+
+/// Render UIDs as a compact sequence set: `[1,2,3,5,7,8]` → `"1:3,5,7:8"`.
+pub fn compress_uids(uids: impl IntoIterator<Item = u32>) -> String {
+    let mut sorted: Vec<u32> = uids.into_iter().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts = Vec::new();
+    let mut iter = sorted.into_iter();
+    let Some(first) = iter.next() else { return String::new() };
+    let (mut start, mut end) = (first, first);
+    let range = |s: u32, e: u32| if s == e { s.to_string() } else { format!("{s}:{e}") };
+    for uid in iter {
+        if uid == end + 1 {
+            end = uid;
+        } else {
+            parts.push(range(start, end));
+            (start, end) = (uid, uid);
+        }
+    }
+    parts.push(range(start, end));
+    parts.join(",")
+}
+
+pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
+    let folder_id = &req.folder.id;
+    let mailbox = session.select(folder_id).await.map_err(|e| match e {
+        async_imap::error::Error::No(msg) => {
+            anyhow::anyhow!(MailError::Invalid(format!("Can't open folder '{folder_id}': {}", msg.trim())))
+        }
+        other => anyhow::Error::new(other).context(format!("SELECT {folder_id}")),
+    })?;
+    let validity = mailbox.uid_validity.unwrap_or(0);
+    let uid_next = mailbox.uid_next;
+    let window = Window::from_since(req.since);
+
+    let mut cursor: Option<Cursor> = req.cursor.and_then(|c| serde_json::from_value(c).ok());
+    if let Some(c) = &cursor {
+        if c.uid_validity != 0 && c.uid_validity != validity {
+            tracing::info!(folder = %folder_id, old = c.uid_validity, new = validity, "UIDVALIDITY changed; resyncing folder");
+            sink.reset().await?;
+            cursor = None;
+        }
+    }
+
+    let last_uid = match cursor {
+        None => {
+            // ── Initial download of everything inside the window ─────────────
+            let criteria = window.criteria().unwrap_or_else(|| "ALL".into());
+            let uids = search(session, &criteria).await?;
+            let max = uids.iter().copied().max().unwrap_or(0);
+            fetch_into(session, uids, sink).await?;
+            max.max(uid_next.unwrap_or(1).saturating_sub(1))
+        }
+        Some(c) => {
+            // ── Back-fill if the window grew ─────────────────────────────────
+            if let Some(criteria) = backfill_criteria(c.window.unwrap_or(window), window) {
+                let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u <= c.last_uid).collect();
+                fetch_into(session, uids, sink).await?;
+            }
+
+            // ── New mail ─────────────────────────────────────────────────────
+            let mut last_uid = c.last_uid;
+            if uid_next.is_none_or(|next| c.last_uid + 1 < next) {
+                let mut criteria = format!("UID {}:*", c.last_uid + 1);
+                if let Some(w) = window.criteria() {
+                    criteria = format!("{criteria} {w}");
+                }
+                // `n:*` matches the newest message even when its UID < n.
+                let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u > c.last_uid).collect();
+                last_uid = uids.iter().copied().max().unwrap_or(last_uid);
+                fetch_into(session, uids, sink).await?;
+            }
+            last_uid = last_uid.max(uid_next.unwrap_or(1).saturating_sub(1));
+
+            // ── Deletions, moves, flag changes ───────────────────────────────
+            if req.full_reconcile {
+                reconcile_folder(session, mailbox.exists, sink).await?;
+            }
+            last_uid
+        }
+    };
+
+    Ok(serde_json::to_value(Cursor { uid_validity: validity, last_uid, window: Some(window) })?)
+}
+
+async fn search(session: &mut ImapSession, criteria: &str) -> Result<Vec<u32>> {
+    let uids = session.uid_search(criteria).await.with_context(|| format!("UID SEARCH {criteria}"))?;
+    Ok(uids.into_iter().collect())
+}
+
+/// Fetch metadata newest-first in batches, handing each batch to the sink.
+async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, sink: &mut dyn SyncSink) -> Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    let total = uids.len() as u32;
+    let mut done = 0;
+    sink.progress(0, Some(total));
+    for chunk in uids.chunks(BATCH) {
+        let messages = fetch_meta(session, &compress_uids(chunk.iter().copied())).await?;
+        done += chunk.len() as u32;
+        sink.upsert(messages).await?;
+        sink.progress(done, Some(total));
+    }
+    Ok(())
+}
+
+/// UID FETCH envelopes + a preview snippet.  Fails if any item fails, so a
+/// partial result never advances the cursor.
+pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str) -> Result<Vec<RemoteMessage>> {
+    let fetches = session
+        .uid_fetch(uid_set, "(UID FLAGS ENVELOPE BODY.PEEK[TEXT]<0.200>)")
+        .await
+        .context("UID FETCH")?
+        .collect::<Vec<_>>()
+        .await;
+    let mut out = Vec::with_capacity(fetches.len());
+    for fetch in fetches {
+        if let Some(meta) = parse_message_meta(&fetch.context("UID FETCH")?) {
+            out.push(meta);
+        }
+    }
+    Ok(out)
+}
+
+async fn reconcile_folder(session: &mut ImapSession, exists: u32, sink: &mut dyn SyncSink) -> Result<()> {
+    let cached: Vec<(u32, Flags)> = sink
+        .cached_flags()
+        .await?
+        .into_iter()
+        .filter_map(|(id, f)| id.parse().ok().map(|uid| (uid, f)))
+        .collect();
+    let Some(min_uid) = cached.iter().map(|(uid, _)| *uid).min() else { return Ok(()) };
+
+    let server = if exists == 0 { HashMap::new() } else { fetch_flags(session, min_uid).await? };
+    let plan = reconcile::plan(&cached, &server);
+    if !plan.is_empty() {
+        tracing::debug!(deleted = plan.deleted.len(), updated = plan.updated.len(), "reconciled folder");
+    }
+    sink.remove(plan.deleted.iter().map(u32::to_string).collect()).await?;
+    sink.update_flags(plan.updated.into_iter().map(|(uid, f)| (uid.to_string(), f)).collect()).await?;
+    Ok(())
+}
+
+/// Current flags of every message with UID ≥ `min_uid`.  Must be complete: a
+/// UID missing from the result is treated as deleted.
+async fn fetch_flags(session: &mut ImapSession, min_uid: u32) -> Result<HashMap<u32, Flags>> {
+    let fetches = session
+        .uid_fetch(format!("{min_uid}:*"), "(UID FLAGS)")
+        .await
+        .context("UID FETCH FLAGS")?
+        .collect::<Vec<_>>()
+        .await;
+    let mut out = HashMap::with_capacity(fetches.len());
+    for fetch in fetches {
+        let fetch = fetch.context("UID FETCH FLAGS")?;
+        // Responses to UID FETCH always carry UID; anything else is unsolicited.
+        if let Some(uid) = fetch.uid {
+            out.insert(uid, flags_from_fetch(&fetch));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn compress_uids_builds_ranges() {
+        assert_eq!(compress_uids([5, 1, 2, 3, 8, 7, 3]), "1:3,5,7:8");
+        assert_eq!(compress_uids([42]), "42");
+        assert_eq!(compress_uids([]), "");
+    }
+
+    #[test]
+    fn backfill_only_when_window_grows() {
+        let jan = Window::Since(d("2026-01-01"));
+        let mar = Window::Since(d("2026-03-01"));
+        assert_eq!(backfill_criteria(mar, jan).as_deref(), Some("SINCE 1-Jan-2026 BEFORE 1-Mar-2026"));
+        assert_eq!(backfill_criteria(mar, Window::All).as_deref(), Some("BEFORE 1-Mar-2026"));
+        assert_eq!(backfill_criteria(jan, mar), None, "shrinking is handled by pruning");
+        assert_eq!(backfill_criteria(Window::All, jan), None);
+    }
+
+    #[test]
+    fn legacy_cursor_without_window_parses() {
+        let c: Cursor = serde_json::from_value(serde_json::json!({"uid_validity": 9, "last_uid": 70})).unwrap();
+        assert_eq!((c.uid_validity, c.last_uid, c.window), (9, 70, None));
+        let round: Cursor = serde_json::from_value(serde_json::to_value(Cursor {
+            window: Some(Window::Since(d("2026-02-03"))),
+            ..c
+        }).unwrap()).unwrap();
+        assert_eq!(round.window, Some(Window::Since(d("2026-02-03"))));
+    }
+}
