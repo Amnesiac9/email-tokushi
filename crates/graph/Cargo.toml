@@ -1,0 +1,18 @@
+[package]
+name    = "tokushi-graph"
+version.workspace = true
+edition.workspace = true
+description = "Microsoft Graph mail provider for Tokushi (Outlook / Microsoft 365)"
+
+[dependencies]
+tokushi-core = { workspace = true }
+anyhow       = { workspace = true }
+async-trait  = { workspace = true }
+chrono       = { workspace = true }
+reqwest      = { workspace = true }
+serde        = { workspace = true }
+serde_json   = { workspace = true }
+thiserror    = { workspace = true }
+tokio        = { workspace = true }
+tracing      = { workspace = true }
+url          = { workspace = true }

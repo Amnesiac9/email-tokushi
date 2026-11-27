@@ -1,5 +1,5 @@
 //! Microsoft identity platform (Outlook.com / Microsoft 365): authorization
-//! code + PKCE via the system browser, token refresh, and Graph tokens.
+//! code + PKCE via the system browser, and Microsoft Graph access tokens.
 
 use std::sync::Arc;
 
@@ -20,21 +20,22 @@ pub const REDIRECT_URI: &str = "tokushi://auth";
 const AUTH_ENDPOINT:  &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const TOKEN_ENDPOINT: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 
-/// IMAP + SMTP access (Outlook resource).  OIDC scopes give us the id_token.
-const MAIL_SCOPES: &str =
-    "offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
+/// OIDC scopes: the id_token (email, name) and a refresh token.
+const OIDC_SCOPES: &str = "offline_access openid profile email";
 
-/// Graph access.  Consented at sign-in; tokens are minted separately because
-/// Microsoft issues one access token per resource.
-const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite";
+/// Graph mail access requested at sign-in.
+const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send";
 
-/// Tokens as stored in the keyring (JSON).  Field names are kept compatible
-/// with what earlier versions wrote.
+/// What accounts added before Graph sending was requested have consented to.
+/// Used when refreshing with [`GRAPH_SCOPES`] is refused, so reading keeps
+/// working until the user signs in again (sending then reports an auth error).
+const GRAPH_READ_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite";
+
+/// Tokens as stored in the keyring (JSON).  Older versions also stored an
+/// IMAP `access_token` / `expires_at`; unknown fields are ignored.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StoredTokens {
-    pub access_token:  String,
     pub refresh_token: String,
-    pub expires_at:    i64,
     #[serde(default)]
     pub graph_access_token: Option<String>,
     #[serde(default)]
@@ -65,7 +66,7 @@ pub fn authorize_url(challenge: &str, state: &str, login_hint: Option<&str>, for
         q.append_pair("client_id", CLIENT_ID)
             .append_pair("response_type", "code")
             .append_pair("redirect_uri", REDIRECT_URI)
-            .append_pair("scope", &format!("{MAIL_SCOPES} {GRAPH_SCOPES}"))
+            .append_pair("scope", &format!("{OIDC_SCOPES} {GRAPH_SCOPES}"))
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", state);
@@ -116,15 +117,13 @@ pub async fn exchange_code(code: &str, verifier: &str) -> Result<(StoredTokens, 
         ("code", code),
         ("redirect_uri", REDIRECT_URI),
         ("code_verifier", verifier),
-        ("scope", MAIL_SCOPES),
+        ("scope", &format!("{OIDC_SCOPES} {GRAPH_SCOPES}")),
     ])
     .await?;
     let tokens = StoredTokens {
-        access_token:  resp.access_token,
-        refresh_token: resp.refresh_token.ok_or_else(|| anyhow!("no refresh token in response"))?,
-        expires_at:    now() + resp.expires_in as i64,
-        graph_access_token: None,
-        graph_expires_at:   None,
+        refresh_token:      resp.refresh_token.ok_or_else(|| anyhow!("no refresh token in response"))?,
+        graph_access_token: Some(resp.access_token),
+        graph_expires_at:   Some(now() + resp.expires_in as i64),
     };
     let (email, name) = resp
         .id_token
@@ -174,69 +173,46 @@ impl MicrosoftCredentials {
         Self { account_id: account_id.to_string(), secrets, refresh: Mutex::new(()) }
     }
 
-    /// IMAP/SMTP access token.
-    pub async fn mail_token(&self) -> Result<String> {
-        let _guard = self.refresh.lock().await;
-        let tokens = load_tokens(&*self.secrets, &self.account_id).await?;
-        if now() < tokens.expires_at - 60 {
-            return Ok(tokens.access_token);
-        }
-        let resp = token_request(&[
-            ("client_id", CLIENT_ID),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &tokens.refresh_token),
-            ("scope", MAIL_SCOPES),
-        ])
-        .await?;
-        let updated = StoredTokens {
-            access_token:  resp.access_token.clone(),
-            refresh_token: resp.refresh_token.unwrap_or(tokens.refresh_token),
-            expires_at:    now() + resp.expires_in as i64,
-            ..tokens
-        };
-        store_tokens(&*self.secrets, &self.account_id, &updated).await?;
-        Ok(resp.access_token)
-    }
-
-    /// Microsoft Graph access token, or `None` if the account hasn't consented
-    /// to Graph scopes (accounts added before Graph was requested).
-    pub async fn graph_token(&self) -> Result<Option<String>> {
+    /// Microsoft Graph access token, refreshed when it's about to expire.
+    pub async fn graph_token(&self) -> Result<String> {
         let _guard = self.refresh.lock().await;
         let tokens = load_tokens(&*self.secrets, &self.account_id).await?;
         if let (Some(t), Some(exp)) = (&tokens.graph_access_token, tokens.graph_expires_at) {
             if now() < exp - 60 {
-                return Ok(Some(t.clone()));
+                return Ok(t.clone());
             }
         }
-        let resp = match token_request(&[
-            ("client_id", CLIENT_ID),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &tokens.refresh_token),
-            ("scope", GRAPH_SCOPES),
-        ])
-        .await
-        {
+        let resp = match refresh_grant(&tokens.refresh_token, GRAPH_SCOPES).await {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "no Graph token (re-authenticate to grant Graph access)");
-                return Ok(None);
+                tracing::debug!(error = %format!("{e:#}"), "Graph token with send scope refused; trying read-only");
+                refresh_grant(&tokens.refresh_token, GRAPH_READ_SCOPES).await?
             }
         };
         let updated = StoredTokens {
             graph_access_token: Some(resp.access_token.clone()),
             graph_expires_at:   Some(now() + resp.expires_in as i64),
             refresh_token:      resp.refresh_token.unwrap_or_else(|| tokens.refresh_token.clone()),
-            ..tokens
         };
         store_tokens(&*self.secrets, &self.account_id, &updated).await?;
-        Ok(Some(resp.access_token))
+        Ok(resp.access_token)
     }
+}
+
+async fn refresh_grant(refresh_token: &str, scope: &str) -> Result<TokenResponse> {
+    token_request(&[
+        ("client_id", CLIENT_ID),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("scope", scope),
+    ])
+    .await
 }
 
 #[async_trait]
 impl CredentialSource for MicrosoftCredentials {
     async fn credential(&self) -> Result<Credential> {
-        Ok(Credential::OAuth2 { access_token: self.mail_token().await? })
+        Ok(Credential::OAuth2 { access_token: self.graph_token().await? })
     }
 }
 
@@ -255,6 +231,13 @@ mod tests {
     }
 
     #[test]
+    fn old_token_json_still_loads() {
+        let old = r#"{"access_token":"imap","refresh_token":"rt","expires_at":1,"graph_access_token":null}"#;
+        let t: StoredTokens = serde_json::from_str(old).unwrap();
+        assert_eq!((t.refresh_token.as_str(), t.graph_access_token), ("rt", None));
+    }
+
+    #[test]
     fn authorize_url_has_pkce_and_hint() {
         let url = authorize_url("chal", "st", Some("me@corp.com"), true);
         assert!(url.contains("code_challenge=chal") && url.contains("state=st"));
@@ -265,21 +248,19 @@ mod tests {
     async fn unexpired_token_is_used_without_network() {
         let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecrets::default());
         let tokens = StoredTokens {
-            access_token: "at".into(),
             refresh_token: "rt".into(),
-            expires_at: now() + 3600,
-            graph_access_token: None,
-            graph_expires_at: None,
+            graph_access_token: Some("at".into()),
+            graph_expires_at: Some(now() + 3600),
         };
         store_tokens(&*secrets, "acc", &tokens).await.unwrap();
         let creds = MicrosoftCredentials::new("acc", secrets);
-        assert_eq!(creds.mail_token().await.unwrap(), "at");
+        assert_eq!(creds.graph_token().await.unwrap(), "at");
     }
 
     #[tokio::test]
     async fn missing_tokens_is_an_auth_error() {
         let creds = MicrosoftCredentials::new("nobody", Arc::new(MemorySecrets::default()));
-        let e = creds.mail_token().await.unwrap_err();
+        let e = creds.graph_token().await.unwrap_err();
         assert_eq!(tokushi_core::error::mail_error_kind(&e), Some(tokushi_core::ErrorKind::Auth));
     }
 }

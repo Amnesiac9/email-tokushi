@@ -9,7 +9,8 @@ use specta::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
-    /// Outlook.com / Microsoft 365.
+    /// Outlook.com / Microsoft 365, served by Microsoft Graph (the IMAP/SMTP
+    /// endpoints in its config are unused).
     Outlook,
     Gmail,
     Zoho,

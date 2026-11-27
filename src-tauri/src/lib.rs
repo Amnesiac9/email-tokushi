@@ -3,7 +3,6 @@
 
 mod commands;
 mod events;
-mod graph_flags;
 mod oauth;
 mod providers;
 

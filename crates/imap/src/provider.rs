@@ -143,7 +143,14 @@ impl MailProvider for ImapProvider {
         .await
     }
 
-    async fn save_draft(&self, drafts_folder_id: &str, draft_id: &str, msg: &OutgoingMessage) -> Result<()> {
+    /// Drafts are found by their `X-Draft-Id` header, so no remote id is kept.
+    async fn save_draft(
+        &self,
+        drafts_folder_id: &str,
+        draft_id: &str,
+        _remote_id: Option<&str>,
+        msg: &OutgoingMessage,
+    ) -> Result<Option<String>> {
         let bytes = smtp::build_message(msg)?.formatted();
         let (folder, draft_id) = (drafts_folder_id.to_string(), draft_id.to_string());
         // Idempotent: a retry removes any copy the first attempt appended.
@@ -151,10 +158,11 @@ impl MailProvider for ImapProvider {
             let (folder, draft_id, bytes) = (folder.clone(), draft_id.clone(), bytes.clone());
             Box::pin(async move { upsert_draft(s, &folder, &draft_id, &bytes).await })
         })
-        .await
+        .await?;
+        Ok(None)
     }
 
-    async fn send(&self, msg: &OutgoingMessage) -> Result<()> {
+    async fn send(&self, msg: &OutgoingMessage, _draft_remote_id: Option<&str>) -> Result<()> {
         let credential = self.credentials.credential().await?;
         smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await
     }

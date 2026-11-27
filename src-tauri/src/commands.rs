@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
-use tokushi_core::account::{presets, Account, AccountPreset, ProviderKind, SyncLookback, SyncSettings};
+use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     Draft, DraftInput, Folder, MessageBody, MessageQuery, MessageSummary, MessageTags, NewPasswordAccount,
@@ -13,7 +13,7 @@ use tokushi_core::types::{
 };
 use tokushi_core::ApiError;
 
-use crate::{graph_flags, oauth, AppState};
+use crate::{oauth, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -150,20 +150,7 @@ pub async fn set_message_pinned(state: State<'_, AppState>, message_id: i64, pin
 #[tauri::command]
 #[specta::specta]
 pub async fn set_message_completed(state: State<'_, AppState>, message_id: i64, completed: bool) -> Res<()> {
-    state.service.set_flag(message_id, FlagChange::Completed(completed)).await?;
-
-    // Temporary Outlook-only Graph write; removed with the Graph provider (phase 5).
-    let msg = state.service.store().message(message_id).await?;
-    if let Some(msg) = msg {
-        let account = state.service.store().account(&msg.summary.account_id).await?;
-        if let (Some(account), Some(mid)) = (account, msg.summary.internet_message_id) {
-            if account.provider == ProviderKind::Outlook {
-                let status = if completed { "complete" } else { "notFlagged" };
-                graph_flags::set_follow_up(state.service.secrets().clone(), &account.id, &mid, status).await;
-            }
-        }
-    }
-    Ok(())
+    state.service.set_flag(message_id, FlagChange::Completed(completed)).await
 }
 
 /// Move to Trash (or delete permanently if already in Trash).

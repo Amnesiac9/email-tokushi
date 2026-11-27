@@ -56,7 +56,7 @@ class FolderStore {
     try {
       const loaded = await api.listFolders(accountId);
       this.folderCache[accountId] = loaded;
-      this._ensureDefaultFavorites(accountId, loaded);
+      this._reconcilePrefs(accountId, loaded);
     } catch (e) {
       this.error = String(e);
       console.error('Failed to load folders:', e);
@@ -94,12 +94,24 @@ class FolderStore {
     this._savePrefs();
   }
 
-  /** Seed Inbox / Sent / Drafts as favorites for an account with no prefs yet. */
-  private _ensureDefaultFavorites(accountId: string, folders: Folder[]): void {
-    if (this._getPrefs(accountId).favorites.length > 0 || folders.length === 0) return;
-    const pick = (use: string) => folders.find(f => f.special_use === use)?.id;
-    const defaults = ['Inbox', 'Sent', 'Drafts'].map(pick).filter(Boolean) as string[];
-    this._setPrefs(accountId, { favorites: defaults, order: [], moreExpanded: false });
+  /**
+   * Forget folders that no longer exist (deleted, or ids changed when
+   * Outlook moved from IMAP to Graph), and seed Inbox / Sent / Drafts as
+   * favorites when none remain.
+   */
+  private _reconcilePrefs(accountId: string, folders: Folder[]): void {
+    if (folders.length === 0) return;
+    const p = this._getPrefs(accountId);
+    const exists = new Set(folders.map(f => f.id));
+    let favorites = p.favorites.filter(id => exists.has(id));
+    const order = p.order.filter(id => exists.has(id));
+    if (favorites.length === 0) {
+      const pick = (use: string) => folders.find(f => f.special_use === use)?.id;
+      favorites = ['Inbox', 'Sent', 'Drafts'].map(pick).filter(Boolean) as string[];
+    }
+    const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+    if (same(favorites, p.favorites) && same(order, p.order)) return;
+    this._setPrefs(accountId, { ...p, favorites, order });
   }
 
   // ── Public folder accessors ────────────────────────────────────────────────

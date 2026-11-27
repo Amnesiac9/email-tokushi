@@ -76,8 +76,10 @@ impl MailProvider for FakeProvider {
     async fn set_flag(&self, _: &MessageRef, _: FlagChange) -> Result<()> { Ok(()) }
     async fn move_message(&self, _: &MessageRef, _: &str) -> Result<()> { Ok(()) }
     async fn delete_permanently(&self, _: &MessageRef) -> Result<()> { Ok(()) }
-    async fn save_draft(&self, _: &str, _: &str, _: &OutgoingMessage) -> Result<()> { Ok(()) }
-    async fn send(&self, _: &OutgoingMessage) -> Result<()> { Ok(()) }
+    async fn save_draft(&self, _: &str, _: &str, _: Option<&str>, _: &OutgoingMessage) -> Result<Option<String>> {
+        Ok(None)
+    }
+    async fn send(&self, _: &OutgoingMessage, _: Option<&str>) -> Result<()> { Ok(()) }
 }
 
 async fn wait_for(events: &Recorder, pred: impl Fn(&[CoreEvent]) -> bool) {

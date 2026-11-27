@@ -25,7 +25,8 @@ crates/imap           tokushi-imap: ImapProvider (async-imap + lettre SMTP +
                       MIME parsing), per-account connection pool
 crates/auth           tokushi-auth: OAuth (Microsoft; Google later), keyring
                       SecretStore, credential providers (OAuth token / password)
-crates/graph          tokushi-graph (phase 5): GraphProvider for Outlook
+crates/graph          tokushi-graph: GraphProvider for Outlook (delta sync,
+                      flags, bodies, moves, drafts, send)
 src-tauri             thin shell: commands that call MailService, event bridge,
                       deep links, tauri-specta export
 src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
@@ -65,68 +66,31 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | 4 | tauri-specta bindings; `src/lib/api` MailBackend layer; typed `ApiError` | ✅ Done 2026-11-26 |
 | UI | Add-account modal (Outlook / Gmail / Zoho / Other IMAP, advanced server settings, sync window); initial-sync progress with mail appearing as it loads; delete button and Delete key | ✅ Done 2026-11-26 |
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
-| 5 | Microsoft Graph provider for Outlook | ⏳ In progress |
+| 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (not yet tested against a live mailbox) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 | 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
 
-The detailed record of what phases 1–4 delivered is in **Delivered** at the
-end. Phase 5 onward is below.
+The detailed record of what was delivered is in **Delivered** at the end.
 
-## Phase 5: Microsoft Graph provider (next session)
+## Phase 5 follow-ups
 
-Goal: Outlook accounts sync and act through Graph instead of IMAP/SMTP. Other
-providers are unchanged.
-
-1. **Crate.** Add `crates/graph` (`tokushi-graph`) implementing
-   `tokushi_core::provider::MailProvider`. Use `reqwest` (already rustls) and a
-   shared `Client`. Send `Prefer: IdType="ImmutableId"` on every request so
-   message ids survive moves.
-2. **Auth.** `tokushi_auth::microsoft` already obtains Graph tokens from the
-   stored refresh token (`graph_token()`). Request `Mail.ReadWrite`,
-   `Mail.Send`, `MailboxSettings.Read`, `offline_access`, `openid`, `profile`,
-   `email` at sign-in. Drop the IMAP/SMTP scopes once nothing uses them.
-3. **Folders.** `GET /me/mailFolders?includeHiddenFolders=false` recursively
-   via `childFolders`. Folder `id` = Graph id; `name` = path joined with `/`;
-   map `wellKnownName` (inbox, sentitems, drafts, deleteditems, junkemail,
-   archive) to `special_use` (Inbox, Sent, Drafts, Trash, Junk, Archive).
-   Consider adding `total_count` / `unread_count` to the `Folder` DTO (and
-   the `folders` table) from `totalItemCount` / `unreadItemCount`.
-4. **Sync.** `GET /me/mailFolders/{id}/messages/delta` with `$select` of the
-   fields in `RemoteMessage` and a `receivedDateTime ge {window start}` filter
-   on the initial round. Page through `@odata.nextLink`, calling
-   `sink.upsert` per page and `sink.progress(done, total)` with `total` from
-   the folder's `totalItemCount`. Store `@odata.deltaLink` as the cursor.
-   `@removed` entries → `sink.remove`. Handle `410 Gone` (expired delta) by
-   resetting the cursor and calling `sink.reset()`.
-5. **Flags.** `PATCH /me/messages/{id}`: `isRead`; `flag.flagStatus`
-   (`notFlagged` / `flagged` / `complete`). Pinned has no Graph v1.0
-   equivalent; keep it local-only for Graph accounts (document it in the UI).
-6. **Body.** `GET /me/messages/{id}?$select=body,hasAttachments` with
-   `Prefer: outlook.body-content-type="html"`; inline images from
-   `/attachments?$filter=isInline eq true` → `cid` map (same shape the IMAP
-   provider returns).
-7. **Delete/move.** `POST /me/messages/{id}/move` with `destinationId`
-   (`deleteditems` for delete); permanent delete = `DELETE /me/messages/{id}`
-   when already in Deleted Items.
-8. **Send/drafts.** `POST /me/sendMail` (saves to Sent automatically). Drafts:
-   `POST /me/messages` then `PATCH` on later saves; keep the Graph draft id in
-   the local `drafts` row (add a `remote_id` column).
-9. **Remove the Outlook IMAP path.** Delete `src-tauri/src/graph_flags.rs`
-   (the temporary Graph "mark complete" side-write) and switch the Outlook
-   preset in `tokushi_core::account::ProviderKind::Outlook` to Graph in the
-   shell's provider factory (`src-tauri/src/providers.rs`).
-10. **Migration of existing Outlook accounts.** Their cached messages are keyed
-    by IMAP UID. On first Graph sync, detect `cursor` without `delta_link` and
-    call `sink.reset()` per folder (a full re-sync within the window). Tags on
-    those messages will be lost; acceptable at this stage.
-11. **Tests.** Unit-test JSON → `RemoteMessage` mapping and delta paging with
-    canned responses (no network).
-
-Throttling: honour `429` / `503` `Retry-After`. Batch flag writes later via
-`/$batch` if needed.
+- **Live test.** Phase 5 is covered by unit tests with canned responses only.
+  Check against a real mailbox: first sync after the switch (old IMAP
+  folders are replaced by Graph folders and re-downloaded), flags, delete,
+  inline images, drafts, replies and new mail.
+- **Existing Outlook accounts must sign in again once** (Settings → account
+  → Sign in again) to grant `Mail.Send`. Until then reading works (the token
+  falls back to `Mail.ReadWrite`) and sending reports an auth error.
+- Folder counts: add `total_count` / `unread_count` to `Folder` from
+  `totalItemCount` / `unreadItemCount`.
+- Batch flag writes through `/$batch` if bulk actions arrive.
+- `MailboxSettings.Read` was not requested (nothing uses it yet).
 
 ## Later
 
+- **IMAP drafts on send.** IMAP leaves the server copy of a sent draft in
+  Drafts (Graph sends the draft itself). Delete it by `X-Draft-Id` after
+  sending.
 - **Gmail OAuth (phase 6).** Needs a Google Cloud OAuth client. Gmail mail
   scopes are "restricted": public use requires Google verification plus an
   annual security assessment. Unverified apps in "Testing" mode get refresh
@@ -158,7 +122,7 @@ Throttling: honour `429` / `503` `Retry-After`. Batch flag writes later via
 - New migrations go in `crates/core/migrations/` with the next number. Never
   edit an applied migration (sqlx checksums them).
 
-## Delivered (phases 1–4 and UI)
+## Delivered (phases 1–5 and UI)
 
 Where things live now:
 
@@ -170,12 +134,14 @@ Where things live now:
 | Sync engine | `crates/core/src/sync/` (engine per account, `StoreSink`, status board) |
 | Facade the shell calls | `crates/core/src/service.rs` (`MailService`, `ProviderFactory`) |
 | IMAP/SMTP provider | `crates/imap/src/` (`provider.rs`, `sync.rs`, `pool.rs`, `conn.rs`, `smtp.rs`, `parse.rs`) |
+| Graph provider (Outlook) | `crates/graph/src/` (`provider.rs`, `sync.rs`, `client.rs`, `model.rs`, `tests.rs`) |
 | OAuth + keyring | `crates/auth/src/` (`microsoft.rs`, `password.rs`, `keyring_store.rs`) |
 | Tauri commands | `src-tauri/src/commands.rs` (registered in `lib.rs::specta()`) |
 | Provider selection | `src-tauri/src/providers.rs` |
 | Browser sign-in + deep links | `src-tauri/src/oauth.rs` |
 | Frontend API | `src/lib/api/index.ts` (+ generated `bindings.ts`) |
 | Add-account dialog | `src/lib/components/accounts/AddAccountModal.svelte` |
+| Message list grouping / timestamps | `src/lib/messageList.ts` |
 
 Behaviour worth knowing:
 
@@ -198,8 +164,15 @@ Behaviour worth knowing:
   account. Leases discard a connection if an operation fails mid-stream or is
   cancelled. Unsolicited server responses are drained continuously (async-imap
   blocks the connection once 100 are queued).
-- **Outlook "mark complete"** is also written via Graph (`graph_flags.rs`);
-  delete that in phase 5.
+- **Graph (Outlook).** Requests send `Prefer: IdType="ImmutableId"`, so
+  message ids survive moves. The folder cursor is `{ delta_link, since }`; an
+  expired link (410) or a changed sync window starts a fresh delta round
+  that upserts everything and removes cached messages it didn't see (cached
+  bodies survive). Pinned is local-only. Drafts keep the Graph message id in
+  `drafts.remote_id`; replies are created with `createReply` (so Outlook
+  threads them) and a saved draft is sent with `/send`. `429/503/504` are
+  retried using `Retry-After`. Sign-in asks for `Mail.ReadWrite` and
+  `Mail.Send`; IMAP/SMTP scopes are no longer requested.
 
 Tests: `cargo test --workspace` covers the store (including migration 016 on
 old-shape data), the sync engine with a fake provider, IMAP sync helpers,

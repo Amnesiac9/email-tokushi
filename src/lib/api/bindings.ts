@@ -219,7 +219,10 @@ export type OutgoingInput = {
  *  shell's provider factory) which [`crate::provider::MailProvider`] serves it.
  */
 export type ProviderKind = 
-/**  Outlook.com / Microsoft 365. */
+/**
+ *  Outlook.com / Microsoft 365, served by Microsoft Graph (the IMAP/SMTP
+ *  endpoints in its config are unused).
+ */
 "outlook" | "gmail" | "zoho" | 
 /**  Any other IMAP/SMTP server, configured manually. */
 "imap";

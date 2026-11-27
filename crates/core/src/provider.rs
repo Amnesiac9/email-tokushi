@@ -120,10 +120,20 @@ pub trait MailProvider: Send + Sync {
 
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
 
-    /// Create or replace the server copy of a local draft.
-    async fn save_draft(&self, drafts_folder_id: &str, draft_id: &str, msg: &OutgoingMessage) -> Result<()>;
+    /// Create or replace the server copy of a local draft.  `remote_id` is
+    /// what this returned for the draft last time; providers that track
+    /// drafts by id (Graph) return the id to remember, others `None`.
+    async fn save_draft(
+        &self,
+        drafts_folder_id: &str,
+        draft_id: &str,
+        remote_id: Option<&str>,
+        msg: &OutgoingMessage,
+    ) -> Result<Option<String>>;
 
-    async fn send(&self, msg: &OutgoingMessage) -> Result<()>;
+    /// Send `msg`.  `draft_remote_id` is the server copy of the draft being
+    /// sent (from `save_draft`), which providers may send directly.
+    async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
 
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}

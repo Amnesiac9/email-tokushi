@@ -388,7 +388,7 @@
             <span class="setting-label">Sign in again</span>
             <span class="setting-desc">
               Use this if sync reports a sign-in error, or to grant new permissions
-              (such as Microsoft Graph for "Mark complete"). Opens a browser tab.
+              (such as permission to send mail). Opens a browser tab.
             </span>
           {/if}
           {#if reauthError}

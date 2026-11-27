@@ -32,6 +32,9 @@ pub struct MailService {
     factory:   Arc<dyn ProviderFactory>,
     providers: RwLock<HashMap<String, Arc<dyn MailProvider>>>,
     sync:      SyncManager,
+    /// Serialises server draft uploads, so quick successive saves of one
+    /// draft update a single server copy instead of creating several.
+    draft_uploads: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl MailService {
@@ -42,7 +45,15 @@ impl MailService {
         factory: Arc<dyn ProviderFactory>,
     ) -> Self {
         let sync = SyncManager::new(store.clone(), events.clone());
-        Self { store, events, secrets, factory, providers: RwLock::new(HashMap::new()), sync }
+        Self {
+            store,
+            events,
+            secrets,
+            factory,
+            providers: RwLock::new(HashMap::new()),
+            sync,
+            draft_uploads: Arc::default(),
+        }
     }
 
     pub fn store(&self) -> &Store {
@@ -354,17 +365,46 @@ impl MailService {
             body_text,
             in_reply_to:  draft.in_reply_to,
         };
-        let draft_id = draft.id;
+        let (draft_id, store, lock) = (draft.id, self.store.clone(), self.draft_uploads.clone());
         tokio::spawn(async move {
-            if let Err(e) = provider.save_draft(&drafts_folder.id, &draft_id, &message).await {
+            let _guard = lock.lock().await;
+            let result = async {
+                // Sent or discarded while waiting: nothing to upload.
+                let Some(remote_id) = store.draft_remote_id(&draft_id).await? else { return Ok(()) };
+                let saved = provider.save_draft(&drafts_folder.id, &draft_id, remote_id.as_deref(), &message).await?;
+                if let Some(saved) = saved {
+                    if !store.set_draft_remote_id(&draft_id, &saved).await? {
+                        // Discarded during the upload: remove the copy we just made.
+                        let mref = MessageRef { folder_id: drafts_folder.id.clone(), remote_id: saved };
+                        provider.delete_permanently(&mref).await?;
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(e) = result {
                 tracing::warn!(draft_id, error = %format!("{e:#}"), "server draft upload failed");
             }
         });
         Ok(())
     }
 
+    /// Discard a draft, including its server copy when the provider tracks one.
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
-        Ok(self.store.delete_draft(account_id, id).await?)
+        let remote_id = self.store.draft_remote_id(id).await?.flatten();
+        self.store.delete_draft(account_id, id).await?;
+        let Some(remote_id) = remote_id else { return Ok(()) };
+        let Some(drafts_folder) = self.store.folder_by_special_use(account_id, "Drafts").await? else {
+            return Ok(());
+        };
+        let provider = self.provider(account_id).await?;
+        tokio::spawn(async move {
+            let mref = MessageRef { folder_id: drafts_folder.id, remote_id };
+            if let Err(e) = provider.delete_permanently(&mref).await {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't delete the server copy of a draft");
+            }
+        });
+        Ok(())
     }
 
     /// Send a message.  Returns the outbox id.
@@ -383,7 +423,11 @@ impl MailService {
             body_text:    input.body_text.clone(),
             in_reply_to:  input.in_reply_to.clone(),
         };
-        match provider.send(&message).await {
+        let draft_remote_id = match &input.draft_id {
+            Some(id) => self.store.draft_remote_id(id).await?.flatten(),
+            None => None,
+        };
+        match provider.send(&message, draft_remote_id.as_deref()).await {
             Ok(()) => {
                 self.store.outbox_set_status(&outbox_id, "sent", None).await?;
                 if let Some(draft_id) = &input.draft_id {

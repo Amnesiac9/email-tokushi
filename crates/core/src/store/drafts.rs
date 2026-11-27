@@ -39,6 +39,26 @@ impl Store {
         Ok(())
     }
 
+    /// The draft's server id: `None` if the draft no longer exists locally,
+    /// `Some(None)` if it has no server copy yet.
+    pub async fn draft_remote_id(&self, id: &str) -> Result<Option<Option<String>>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as("SELECT remote_id FROM drafts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.0))
+    }
+
+    /// Remember the server id; `false` if the draft was deleted meanwhile.
+    pub async fn set_draft_remote_id(&self, id: &str, remote_id: &str) -> Result<bool> {
+        let done = sqlx::query("UPDATE drafts SET remote_id = ? WHERE id = ?")
+            .bind(remote_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM drafts WHERE id = ? AND account_id = ?")
             .bind(id)

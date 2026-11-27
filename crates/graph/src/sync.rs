@@ -1,0 +1,209 @@
+//! Folder sync over Graph delta queries.
+//!
+//! The cursor is `{ delta_link, since }`.  A *fresh* round walks the whole
+//! folder (within the sync window), upserts everything, and removes cached
+//! messages it didn't see.  Later rounds follow the delta link and apply only
+//! changes.  An expired delta link or a changed window starts a fresh round;
+//! cached bodies survive because upserts keep them.
+
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{bail, Result};
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use tokushi_core::provider::{SyncRequest, SyncSink};
+use tokushi_core::types::Flags;
+
+use crate::client::{get, segment, url_with, GraphError, GraphGet};
+use crate::model::{GraphMessage, Page, MESSAGE_SELECT};
+
+/// Delta pages default to 10 items; ask for bigger ones.
+const PAGE_SIZE: &str = "odata.maxpagesize=100";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub delta_link: String,
+    /// Sync window the delta round was started with.
+    pub since:      Option<NaiveDate>,
+}
+
+pub async fn sync_folder(api: &dyn GraphGet, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
+    let previous = req
+        .cursor
+        .and_then(|v| serde_json::from_value::<Cursor>(v).ok())
+        .filter(|c| c.since == req.since);
+
+    let delta_link = match previous {
+        Some(cursor) => match incremental(api, &cursor.delta_link, sink).await {
+            Ok(link) => link,
+            Err(e) if expired(&e) => {
+                tracing::info!(folder = %req.folder.name, "delta link expired; re-syncing folder");
+                fresh(api, &req.folder.id, req.since, sink).await?
+            }
+            Err(e) => return Err(e),
+        },
+        None => fresh(api, &req.folder.id, req.since, sink).await?,
+    };
+    Ok(serde_json::to_value(Cursor { delta_link, since: req.since })?)
+}
+
+/// The delta token is gone or invalid; only a new round can recover.
+fn expired(e: &anyhow::Error) -> bool {
+    GraphError::of(e).is_some_and(|g| {
+        g.status == 410
+            || ["syncstatenotfound", "syncstateinvalid", "resyncrequired"].contains(&g.code.to_ascii_lowercase().as_str())
+    })
+}
+
+fn window_filter(since: Option<NaiveDate>) -> Option<String> {
+    since.map(|d| format!("receivedDateTime ge {}T00:00:00Z", d.format("%Y-%m-%d")))
+}
+
+pub fn initial_delta_url(folder_id: &str, since: Option<NaiveDate>, newest_first: bool) -> String {
+    let filter = window_filter(since);
+    let mut params = vec![("$select", MESSAGE_SELECT)];
+    if let Some(f) = &filter {
+        params.push(("$filter", f));
+    }
+    if newest_first {
+        params.push(("$orderby", "receivedDateTime desc"));
+    }
+    url_with(&format!("/me/mailFolders/{}/messages/delta", segment(folder_id)), &params)
+}
+
+/// Best-effort message count for progress.
+async fn folder_total(api: &dyn GraphGet, folder_id: &str, since: Option<NaiveDate>) -> Option<u32> {
+    let folder = segment(folder_id);
+    let result = match window_filter(since) {
+        Some(filter) => {
+            let url = url_with(
+                &format!("/me/mailFolders/{folder}/messages"),
+                &[("$filter", &filter), ("$count", "true"), ("$top", "1"), ("$select", "id")],
+            );
+            api.get_value(&url, &[]).await.map(|v| v["@odata.count"].as_u64())
+        }
+        None => {
+            let url = url_with(&format!("/me/mailFolders/{folder}"), &[("$select", "totalItemCount")]);
+            api.get_value(&url, &[]).await.map(|v| v["totalItemCount"].as_u64())
+        }
+    };
+    match result {
+        Ok(n) => n.map(|n| n.min(u32::MAX as u64) as u32),
+        Err(e) => {
+            tracing::debug!(error = %format!("{e:#}"), "couldn't count folder messages");
+            None
+        }
+    }
+}
+
+/// Cached flags, loaded on first use (only needed when there are changes).
+struct Cached(Option<HashMap<String, Flags>>);
+
+impl Cached {
+    async fn get(&mut self, sink: &mut dyn SyncSink) -> Result<&HashMap<String, Flags>> {
+        if self.0.is_none() {
+            self.0 = Some(sink.cached_flags().await?.into_iter().collect());
+        }
+        Ok(self.0.as_ref().expect("loaded"))
+    }
+}
+
+/// Apply one page of changes; returns the ids it upserted.
+async fn apply_page(page: Vec<GraphMessage>, cached: &mut Cached, sink: &mut dyn SyncSink) -> Result<Vec<String>> {
+    if page.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cache = cached.get(sink).await?;
+    let mut upserts = Vec::new();
+    let mut flag_changes = Vec::new();
+    let mut removed = Vec::new();
+    for m in page {
+        if m.removed.is_some() {
+            removed.push(m.id);
+            continue;
+        }
+        let known = cache.get(&m.id).copied();
+        match m.to_remote(known.is_some_and(|f| f.pinned)) {
+            Some(remote) => upserts.push(remote),
+            // Partial update without metadata: only flags changed.
+            None => {
+                if let Some(mut flags) = known {
+                    m.apply_flags(&mut flags);
+                    flag_changes.push((m.id, flags));
+                }
+            }
+        }
+    }
+    let ids = upserts.iter().map(|r| r.remote_id.clone()).collect();
+    sink.upsert(upserts).await?;
+    sink.update_flags(flag_changes).await?;
+    sink.remove(removed).await?;
+    Ok(ids)
+}
+
+/// Follow `nextLink`s to the end; returns the new delta link.  If the first
+/// request is rejected (400) and `fallback` is given, start over with that.
+async fn walk(
+    api: &dyn GraphGet,
+    first: String,
+    mut fallback: Option<String>,
+    sink: &mut dyn SyncSink,
+    mut on_page: impl FnMut(&[String], &mut dyn SyncSink),
+) -> Result<String> {
+    let mut cached = Cached(None);
+    let mut url = first;
+    loop {
+        let page: Page<GraphMessage> = match get(api, &url, &[PAGE_SIZE]).await {
+            Ok(page) => page,
+            Err(e) if fallback.is_some() && GraphError::of(&e).is_some_and(|g| g.status == 400) => {
+                tracing::debug!(error = %format!("{e:#}"), "delta request rejected; retrying without $orderby");
+                url = fallback.take().expect("checked");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        fallback = None;
+        let ids = apply_page(page.value, &mut cached, sink).await?;
+        on_page(&ids, sink);
+        match (page.next_link, page.delta_link) {
+            (Some(next), _) => url = next,
+            (None, Some(delta)) => return Ok(delta),
+            (None, None) => bail!("Graph delta page had neither a next link nor a delta link"),
+        }
+    }
+}
+
+async fn incremental(api: &dyn GraphGet, delta_link: &str, sink: &mut dyn SyncSink) -> Result<String> {
+    walk(api, delta_link.to_string(), None, sink, |_, _| {}).await
+}
+
+async fn fresh(api: &dyn GraphGet, folder_id: &str, since: Option<NaiveDate>, sink: &mut dyn SyncSink) -> Result<String> {
+    let total = folder_total(api, folder_id, since).await;
+    sink.progress(0, total);
+
+    // Newest first so recent mail shows up while older mail downloads; if
+    // the mailbox rejects $orderby on delta, fall back to server order.
+    let first = initial_delta_url(folder_id, since, true);
+    let fallback = initial_delta_url(folder_id, since, false);
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let delta = walk(api, first, Some(fallback), sink, |ids, sink| {
+        seen.extend(ids.iter().cloned());
+        sink.progress(seen.len() as u32, total.map(|t| t.max(seen.len() as u32)));
+    })
+    .await?;
+
+    // Anything cached that a full round didn't return is gone from the server.
+    let gone: Vec<String> = sink
+        .cached_flags()
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !seen.contains(id))
+        .collect();
+    if !gone.is_empty() {
+        tracing::debug!(removed = gone.len(), "removing messages missing from a full delta round");
+        sink.remove(gone).await?;
+    }
+    Ok(delta)
+}
