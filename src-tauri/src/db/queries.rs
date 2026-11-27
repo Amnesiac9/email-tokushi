@@ -243,6 +243,27 @@ pub async fn update_message_flagged(
     Ok(())
 }
 
+/// Update the cached `is_read` for a single message (called before IMAP STORE).
+pub async fn update_message_read(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    uid: u32,
+    is_read: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE messages SET is_read = ?
+         WHERE account_id = ? AND folder_name = ? AND uid = ?",
+    )
+    .bind(is_read)
+    .bind(account_id)
+    .bind(folder_name)
+    .bind(uid as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Update the cached `is_pinned` for a single message (called after IMAP STORE).
 pub async fn update_message_pinned(
     pool: &SqlitePool,

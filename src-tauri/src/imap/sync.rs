@@ -206,7 +206,9 @@ pub async fn download_raw_body(
 ) -> Result<Vec<u8>> {
     session.select(folder).await?;
 
-    let stream = session.uid_fetch(uid.to_string(), "BODY[]").await?;
+    // PEEK so opening a message doesn't implicitly set \Seen on the server;
+    // read state is written explicitly according to the user's setting.
+    let stream = session.uid_fetch(uid.to_string(), "BODY.PEEK[]").await?;
     let fetches: Vec<_> = stream.collect::<Vec<_>>().await;
     let ok_fetches: Vec<_> = fetches.into_iter().filter_map(|r| r.ok()).collect();
 

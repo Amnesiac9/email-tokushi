@@ -131,6 +131,11 @@ export const loadDrafts  = (accountId: string) =>
 
 // ── Message flags (IMAP write-back) ──────────────────────────────────────────
 
+/** Set or unset the IMAP `\Seen` flag (read / unread). */
+export const setMessageRead = (
+  accountId: string, folder: string, uid: number, read: boolean,
+) => invoke<void>('set_message_read', { accountId, folder, uid, read });
+
 /** Set or unset the IMAP `\Flagged` flag (Outlook "Flag for follow-up"). */
 export const setMessageFlagged = (
   accountId: string, folder: string, uid: number, flagged: boolean,

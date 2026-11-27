@@ -1,5 +1,5 @@
 import type { MessageMeta, MessageBody } from '$lib/utils/tauri';
-import { getMessages, getMessagesCached, getMessageBody, getMessageImages } from '$lib/utils/tauri';
+import { getMessages, getMessagesCached, getMessageBody, getMessageImages, setMessageRead } from '$lib/utils/tauri';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 
@@ -110,15 +110,11 @@ class MessageStore {
     // Mark as read based on settings (0 = instantly, >0 = delay in seconds, -1 = never)
     const delay = settingsStore.general.markReadAfter;
     if (delay === 0) {
-      const msg = this.messages.find(m => m.uid === uid);
-      if (msg && !msg.is_read) msg.is_read = true;
+      this.markRead(accountId, folder, uid);
     } else if (delay > 0) {
       this.markReadTimer = setTimeout(() => {
         this.markReadTimer = null;
-        const msg = this.messages.find(m => m.uid === uid);
-        if (msg && !msg.is_read && this.selectedUid === uid) {
-          msg.is_read = true;
-        }
+        if (this.selectedUid === uid) this.markRead(accountId, folder, uid);
       }, delay * 1000);
     }
 
@@ -142,6 +138,16 @@ class MessageStore {
     // Body is showing — now load images lazily (fast DB read; no IMAP).
     // Retry briefly in case the background image-cache write is still in flight.
     this.loadImages(accountId, uid, folder);
+  }
+
+  /** Mark a message read locally and on the server (no-op if already read). */
+  private markRead(accountId: string, folder: string, uid: number) {
+    const msg = this.messages.find(m => m.uid === uid);
+    if (!msg || msg.is_read) return;
+    msg.is_read = true;
+    setMessageRead(accountId, folder, uid, true).catch(e => {
+      console.error('Failed to mark message as read on server:', e);
+    });
   }
 
   private async loadImages(accountId: string, uid: number, folder: string) {

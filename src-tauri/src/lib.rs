@@ -96,6 +96,7 @@ pub fn run() {
             draft_commands::save_draft,
             draft_commands::delete_draft,
             draft_commands::load_drafts,
+            flag_commands::set_message_read,
             flag_commands::set_message_flagged,
             flag_commands::set_message_pinned,
             flag_commands::set_message_completed,

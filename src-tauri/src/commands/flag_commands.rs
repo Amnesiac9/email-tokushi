@@ -30,6 +30,23 @@ async fn store_flag(
         .map_err(|e| e.to_string())
 }
 
+// ── set_message_read ──────────────────────────────────────────────────────────
+
+/// Set or unset the IMAP `\Seen` flag on a message.
+#[tauri::command]
+pub async fn set_message_read(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder: String,
+    uid: u32,
+    read: bool,
+) -> Result<(), String> {
+    queries::update_message_read(&state.db, &account_id, &folder, uid, read)
+        .await
+        .map_err(|e| e.to_string())?;
+    store_flag(&state, &account_id, &folder, uid, "\\Seen", read).await
+}
+
 // ── set_message_flagged ───────────────────────────────────────────────────────
 
 /// Set or unset the IMAP `\Flagged` flag on a message.
