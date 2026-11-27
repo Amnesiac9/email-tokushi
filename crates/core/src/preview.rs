@@ -5,14 +5,59 @@ use crate::types::MessageBody;
 /// Characters kept for a list preview.
 pub const PREVIEW_CHARS: usize = 200;
 
-/// Preview from a fully downloaded body: the plain-text part if it has
-/// content, otherwise the HTML part as text.
+/// Preview from a fully downloaded body: the HTML part as text (it's what
+/// the reader sees, and senders' auto-generated plain parts are often junk),
+/// falling back to the plain-text part.
 pub fn from_body(body: &MessageBody) -> String {
-    let text = body.text.as_deref().map(snippet).unwrap_or_default();
-    if !text.is_empty() {
-        return text;
+    let html = body.html.as_deref().map(|h| snippet(&html_to_text(h))).unwrap_or_default();
+    if !html.is_empty() {
+        return html;
     }
-    body.html.as_deref().map(|h| snippet(&html_to_text(h))).unwrap_or_default()
+    body.text.as_deref().map(|t| snippet(&plain_to_text(t))).unwrap_or_default()
+}
+
+/// Clean a text/plain part for previews.  Some senders' auto-generated plain
+/// parts start with the HTML version's stylesheet, or contain HTML entities.
+pub fn plain_to_text(text: &str) -> String {
+    decode_entities(strip_leading_css(text))
+}
+
+/// Drop CSS rule blocks (`selector { prop: value; }`) at the start of `text`.
+fn strip_leading_css(text: &str) -> &str {
+    /// Longest selector / gap allowed between rules; longer means prose.
+    const MAX_GAP: usize = 300;
+    let mut end = None;
+    let mut pos = 0;
+    while let Some(open) = text[pos..].find('{').map(|o| pos + o) {
+        if open - pos > MAX_GAP {
+            break;
+        }
+        let Some(close) = text[open..].find('}').map(|c| open + c) else { break };
+        if !text[open + 1..close].contains(':') {
+            break; // not a declaration block
+        }
+        end = Some(close + 1);
+        pos = close + 1;
+    }
+    match end {
+        // `@media x { .a { ... } }` leaves stray closing braces behind.
+        Some(e) => text[e..].trim_start_matches(|c: char| c == '}' || c.is_whitespace()),
+        None => text,
+    }
+}
+
+/// Decode known HTML entities; anything else is left as written.
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let (decoded, len) = decode_entity(&rest[amp..]);
+        out.push_str(&decoded);
+        rest = &rest[amp + len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Collapse whitespace, drop invisible characters, and truncate.
@@ -140,10 +185,27 @@ mod tests {
     }
 
     #[test]
-    fn prefers_plain_text() {
-        let body = MessageBody { html: Some("<p>html</p>".into()), text: Some("  plain\n text ".into()) };
-        assert_eq!(from_body(&body), "plain text");
-        let body = MessageBody { html: Some("<p>html</p>".into()), text: Some("  ".into()) };
+    fn prefers_html_then_plain() {
+        let body = MessageBody { html: Some("<p>html</p>".into()), text: Some("plain".into()) };
         assert_eq!(from_body(&body), "html");
+        let body = MessageBody { html: Some("<style>x{a:b}</style>".into()), text: Some("  plain\n text ".into()) };
+        assert_eq!(from_body(&body), "plain text");
+    }
+
+    #[test]
+    fn plain_text_with_leading_stylesheet() {
+        // Chewy's auto-generated text part.
+        let text = "Chewy.com96body, table tr, table td, a,\nspan { font-family: Gordita, Verdana; } .container {\n\
+                    mso-table-lspace: 0pt !important; width: 600px !important; }\n\n\nTheir essentials will head your way soon\u{2007} \u{34F} \u{2007}";
+        assert_eq!(snippet(&plain_to_text(text)), "Their essentials will head your way soon");
+        assert_eq!(snippet(&plain_to_text("@media x { .a { b: c } }\nHi")), "Hi");
+    }
+
+    #[test]
+    fn plain_text_is_otherwise_untouched() {
+        assert_eq!(plain_to_text("Ship by Mon, Nov 30&zwnj; edit"), "Ship by Mon, Nov 30 edit");
+        assert_eq!(plain_to_text("Use {braces} freely & often"), "Use {braces} freely & often");
+        let prose = format!("{} {{ a: b }}", "word ".repeat(80));
+        assert_eq!(plain_to_text(&prose), prose, "CSS far into the text is left alone");
     }
 }

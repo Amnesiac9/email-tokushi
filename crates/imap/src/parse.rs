@@ -257,56 +257,59 @@ pub(crate) fn preview_from_partial(content_headers: &[u8], text: &[u8]) -> Strin
         ct if ct.trim().is_empty() => "text/plain".to_string(),
         ct => ct,
     };
-    let mut html_fallback = None;
-    if let Some(plain) = part_text(&content_type, &get("Content-Transfer-Encoding"), text, 0, &mut html_fallback) {
-        return plain;
-    }
-    html_fallback.unwrap_or_default()
+    let mut found = Found::default();
+    collect_parts(&content_type, &get("Content-Transfer-Encoding"), text, 0, &mut found);
+    // HTML is what the reader sees; the sample often cuts it off inside its
+    // <head>, though, so fall back to the plain-text part.
+    found.html.or(found.plain).unwrap_or_default()
 }
 
-/// Walk a (possibly truncated) MIME entity.  Returns the first non-empty
-/// text/plain preview; remembers the first HTML preview in `html`.
-fn part_text(content_type: &str, cte: &str, body: &[u8], depth: u8, html: &mut Option<String>) -> Option<String> {
+#[derive(Default)]
+struct Found {
+    plain: Option<String>,
+    html:  Option<String>,
+}
+
+/// Walk a (possibly truncated) MIME entity, recording the first non-empty
+/// plain and HTML previews.
+fn collect_parts(content_type: &str, cte: &str, body: &[u8], depth: u8, found: &mut Found) {
+    use tokushi_core::preview::{html_to_text, plain_to_text, snippet};
+
     let ctype = mailparse::parse_content_type(content_type);
     let mime = ctype.mimetype.to_ascii_lowercase();
 
     if mime.starts_with("multipart/") {
-        let boundary = ctype.params.get("boundary")?;
+        let Some(boundary) = ctype.params.get("boundary") else { return };
         if depth > 4 {
-            return None;
+            return;
         }
         let delimiter = format!("--{boundary}");
         // The first chunk is the preamble ("This is a multi-part message...").
         for chunk in split_bytes(body, delimiter.as_bytes()).skip(1) {
-            if chunk.starts_with(b"--") {
-                break; // closing delimiter
+            if chunk.starts_with(b"--") || (found.plain.is_some() && found.html.is_some()) {
+                break; // closing delimiter, or nothing left to find
             }
             let chunk = chunk.strip_prefix(b"\r\n").or_else(|| chunk.strip_prefix(b"\n")).unwrap_or(chunk);
             let Ok((headers, offset)) = mailparse::parse_headers(chunk) else { continue };
             let ct = headers.get_first_value("Content-Type").unwrap_or_else(|| "text/plain".into());
             let enc = headers.get_first_value("Content-Transfer-Encoding").unwrap_or_default();
-            if let Some(found) = part_text(&ct, &enc, &chunk[offset.min(chunk.len())..], depth + 1, html) {
-                return Some(found);
-            }
+            collect_parts(&ct, &enc, &chunk[offset.min(chunk.len())..], depth + 1, found);
         }
-        return None;
+        return;
     }
 
-    let is_html = mime == "text/html";
-    if mime != "text/plain" && !is_html {
-        return None; // attachments, images, message/rfc822, ...
+    let slot = match mime.as_str() {
+        "text/plain" => &mut found.plain,
+        "text/html" => &mut found.html,
+        _ => return, // attachments, images, message/rfc822, ...
+    };
+    if slot.is_some() {
+        return;
     }
-    let decoded = decode_part(content_type, cte, body)?;
-    if is_html {
-        if html.is_none() {
-            let text = tokushi_core::preview::snippet(&tokushi_core::preview::html_to_text(&decoded));
-            if !text.is_empty() {
-                *html = Some(text);
-            }
-        }
-        None
-    } else {
-        Some(tokushi_core::preview::snippet(&decoded)).filter(|t| !t.is_empty())
+    let Some(decoded) = decode_part(content_type, cte, body) else { return };
+    let text = if mime == "text/html" { snippet(&html_to_text(&decoded)) } else { snippet(&plain_to_text(&decoded)) };
+    if !text.is_empty() {
+        *slot = Some(text);
     }
 }
 
@@ -482,9 +485,16 @@ mod tests {
     }
 
     #[test]
-    fn preview_prefers_plain_part_of_multipart() {
+    fn preview_prefers_html_part_when_readable() {
         let headers = b"Content-Type: multipart/alternative; boundary=\"b1\"\r\n\r\n";
-        let text = b"This is a multi-part message in MIME format.\r\n--b1\r\nContent-Type: text/html\r\n\r\n<p>html version</p>\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gZnJvbSB0aGUgcGxhaW4gcGFydA==\r\n--b1--\r\n";
+        let text = b"This is a multi-part message in MIME format.\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gZnJvbSB0aGUgcGxhaW4gcGFydA==\r\n--b1\r\nContent-Type: text/html\r\n\r\n<p>html version</p>\r\n--b1--\r\n";
+        assert_eq!(preview_from_partial(headers, text), "html version");
+    }
+
+    #[test]
+    fn preview_falls_back_to_plain_when_html_is_cut_off_in_head() {
+        let headers = b"Content-Type: multipart/alternative; boundary=b1\r\n\r\n";
+        let text = b"--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gZnJvbSB0aGUgcGxhaW4gcGFydA==\r\n--b1\r\nContent-Type: text/html\r\n\r\n<html><head><style>body { color: red; } .x { mar";
         assert_eq!(preview_from_partial(headers, text), "Hello from the plain part");
     }
 

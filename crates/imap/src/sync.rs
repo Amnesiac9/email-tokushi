@@ -24,7 +24,7 @@ const BATCH: usize = 100;
 /// Version of the metadata [`fetch_meta`] produces.  Bump it when parsing
 /// improves (e.g. previews): folders synced with an older version re-fetch
 /// metadata for their cached messages once.
-const META_VERSION: u32 = 1;
+const META_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "since", rename_all = "snake_case")]
