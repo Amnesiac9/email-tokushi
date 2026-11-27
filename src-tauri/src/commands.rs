@@ -263,3 +263,16 @@ pub async fn list_tag_definitions(state: State<'_, AppState>, account_id: String
 pub async fn create_tag_definition(state: State<'_, AppState>, account_id: String, tag: TagDefinition) -> Res<()> {
     state.service.create_tag_definition(&account_id, tag).await
 }
+
+/// Open an http(s) link in the default browser (e.g. "create an app password").
+#[tauri::command]
+#[specta::specta]
+pub async fn open_link(app: AppHandle, url: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(ApiError::invalid("Only web links can be opened"));
+    }
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| ApiError::new(tokushi_core::ErrorKind::Other, format!("Couldn't open the browser: {e}")))
+}

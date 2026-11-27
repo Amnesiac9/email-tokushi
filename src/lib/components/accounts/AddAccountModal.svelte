@@ -170,7 +170,15 @@
         <label class="field">
           <span>{preset.provider === 'imap' ? 'Password' : 'App password'}</span>
           <input class="input" type="password" bind:value={password} autocomplete="current-password" required />
-          {#if preset.help}<small class="help">{preset.help}</small>{/if}
+          {#if preset.help}
+            <small class="help">
+              {preset.help}
+              {#if preset.help_url}
+                {@const url = preset.help_url}
+                <button type="button" class="help-link" onclick={() => api.openLink(url)}>Create an app password ↗</button>
+              {/if}
+            </small>
+          {/if}
         </label>
         <label class="field">
           <span>Keep mail on this device from</span>
@@ -286,6 +294,16 @@
   .input:focus { outline: none; border-color: var(--accent-border); }
 
   .help { color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.4; }
+  .help-link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+  .help-link:hover { color: var(--accent-hover); }
 
   .advanced-toggle {
     align-self: flex-start;

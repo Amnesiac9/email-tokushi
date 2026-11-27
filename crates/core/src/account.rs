@@ -91,6 +91,8 @@ pub struct AccountPreset {
     pub config:   ServerConfig,
     /// Shown under the password field (e.g. how to create an app password).
     pub help:     Option<String>,
+    /// Where to create an app password, linked under the field.
+    pub help_url: Option<String>,
 }
 
 fn endpoint(host: &str, port: u16, security: Security) -> Endpoint {
@@ -125,18 +127,20 @@ pub fn preset_config(kind: ProviderKind) -> ServerConfig {
 }
 
 pub fn presets() -> Vec<AccountPreset> {
-    let preset = |provider, label: &str, help: Option<&str>| AccountPreset {
+    let preset = |provider, label: &str, help: Option<&str>, help_url: Option<&str>| AccountPreset {
         provider,
         label: label.into(),
         config: preset_config(provider),
         help: help.map(Into::into),
+        help_url: help_url.map(Into::into),
     };
     vec![
-        preset(ProviderKind::Outlook, "Outlook / Microsoft 365", None),
+        preset(ProviderKind::Outlook, "Outlook / Microsoft 365", None, None),
         preset(
             ProviderKind::Gmail,
             "Gmail",
-            Some("Use an app password: Google Account → Security → 2-Step Verification → App passwords."),
+            Some("Use an app password (needs 2-Step Verification on your Google account)."),
+            Some("https://myaccount.google.com/apppasswords"),
         ),
         preset(
             ProviderKind::Zoho,
@@ -146,8 +150,9 @@ pub fn presets() -> Vec<AccountPreset> {
                  Organisation accounts use imappro/smtppro hosts, and other regions use \
                  zoho.eu, zoho.in, etc. (change these under Advanced).",
             ),
+            Some("https://accounts.zoho.com/home#security/app_password"),
         ),
-        preset(ProviderKind::Imap, "Other (IMAP)", None),
+        preset(ProviderKind::Imap, "Other (IMAP)", None, None),
     ]
 }
 
@@ -205,6 +210,8 @@ pub enum SyncMode {
     #[serde(rename = "30_min")]  ThirtyMin,
     #[serde(rename = "1_hour")]  OneHour,
     #[serde(rename = "1_day")]   OneDay,
+    /// No background sync; folders sync when opened (e.g. a send-only account).
+    #[serde(rename = "manual")]  Manual,
 }
 
 impl SyncMode {
@@ -214,6 +221,7 @@ impl SyncMode {
             "10_min"  => Self::TenMin,
             "1_hour"  => Self::OneHour,
             "1_day"   => Self::OneDay,
+            "manual"  => Self::Manual,
             _         => Self::ThirtyMin,
         }
     }
@@ -225,18 +233,22 @@ impl SyncMode {
             Self::ThirtyMin => "30_min",
             Self::OneHour   => "1_hour",
             Self::OneDay    => "1_day",
+            Self::Manual    => "manual",
         }
     }
 
-    /// Polling interval. "Instant" polls every 30 s until push (IDLE) lands.
-    pub fn poll_interval(self) -> std::time::Duration {
-        std::time::Duration::from_secs(match self {
+    /// Polling interval ("instant" polls every 30 s until push / IDLE
+    /// lands); `None` for manual sync.
+    pub fn poll_interval(self) -> Option<std::time::Duration> {
+        let secs = match self {
             Self::Instant   => 30,
             Self::TenMin    => 600,
             Self::ThirtyMin => 1800,
             Self::OneHour   => 3600,
             Self::OneDay    => 86400,
-        })
+            Self::Manual    => return None,
+        };
+        Some(std::time::Duration::from_secs(secs))
     }
 }
 

@@ -48,19 +48,31 @@ impl AccountEngine {
         let last = self.store.last_synced_at(&self.account_id).await.unwrap_or_default();
         self.publish(|s| s.last_synced_at = last);
 
-        self.cycle().await;
+        // Manual accounts sync on request only, but need their folder list once.
+        let manual = self.poll_interval().await.is_none();
+        let has_folders = self.store.folders(&self.account_id).await.is_ok_and(|f| !f.is_empty());
+        if !manual || !has_folders {
+            self.cycle().await;
+        }
         let mut last_full = Instant::now();
 
         loop {
-            let interval = match self.store.sync_settings(&self.account_id).await {
-                Ok(s) => s.sync_mode.poll_interval(),
-                Err(_) => Duration::from_secs(1800),
+            // Manual: no timer at all, only triggers (opening a folder, Sync).
+            let interval = self.poll_interval().await;
+            let wait = interval.map(|interval| {
+                let until_full = interval.saturating_sub(last_full.elapsed());
+                let check = inbox_check(self.provider.inbox_check_interval(), interval);
+                check.map_or(until_full, |c| c.min(until_full))
+            });
+            let timer = async {
+                match wait {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => std::future::pending().await,
+                }
             };
-            let until_full = interval.saturating_sub(last_full.elapsed());
-            let check = inbox_check(self.provider.inbox_check_interval(), interval);
-            let wait = check.map_or(until_full, |c| c.min(until_full));
             tokio::select! {
-                _ = tokio::time::sleep(wait) => {
+                _ = timer => {
+                    let interval = interval.expect("timer only fires with an interval");
                     if last_full.elapsed() >= interval {
                         self.cycle().await;
                         last_full = Instant::now();
@@ -79,6 +91,13 @@ impl AccountEngine {
             }
         }
         tracing::info!(account_id = %self.account_id, "sync engine stopped");
+    }
+
+    async fn poll_interval(&self) -> Option<Duration> {
+        match self.store.sync_settings(&self.account_id).await {
+            Ok(s) => s.sync_mode.poll_interval(),
+            Err(_) => Some(Duration::from_secs(1800)),
+        }
     }
 
     fn cancelled(&self) -> bool {

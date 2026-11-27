@@ -170,3 +170,43 @@ fn inbox_checks_only_for_frequent_modes() {
     assert_eq!(inbox_check(Some(min(1)), Duration::from_secs(30)), None, "\"instant\" already polls faster");
     assert_eq!(inbox_check(None, min(30)), None);
 }
+
+#[tokio::test]
+async fn manual_accounts_sync_only_on_request() {
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    store
+        .set_sync_settings(&SyncSettings { account_id: "a".into(), sync_lookback: SyncLookback::All, sync_mode: SyncMode::Manual })
+        .await
+        .unwrap();
+    // Already set up: folders known.
+    store.replace_folders("a", &[folder("INBOX", Some("Inbox"))]).await.unwrap();
+
+    let events = Arc::new(Recorder::default());
+    let manager = SyncManager::new(store.clone(), events.clone());
+    manager.start("a", Arc::new(FakeProvider)).await;
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 0, "nothing on start");
+
+    // Opening the folder syncs it.
+    manager.trigger("a", Trigger::Folder("INBOX".into())).await;
+    for _ in 0..200 {
+        if store.count_messages("a", "INBOX").await.unwrap() == 250 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 250);
+
+    manager.stop("a").await;
+}

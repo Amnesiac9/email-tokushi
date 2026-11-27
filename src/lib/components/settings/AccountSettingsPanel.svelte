@@ -361,6 +361,7 @@
             <option value="30_min">Every 30 minutes</option>
             <option value="1_hour">Hourly</option>
             <option value="1_day">Daily</option>
+            <option value="manual">Never (only when I open a folder)</option>
           </select>
         </div>
       </div>

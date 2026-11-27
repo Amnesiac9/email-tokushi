@@ -37,6 +37,8 @@ export const commands = {
 	setMessageCompleted: (messageId: number, completed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_completed", { messageId, completed }, options),
 	/**  Full-text search of the account's cached mail across folders. */
 	searchMessages: (accountId: string, text: string, query: MessageQuery, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("search_messages", { accountId, text, query, limit }, options),
+	/**  Open an http(s) link in the default browser (e.g. "create an app password"). */
+	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	/**
 	 *  Search the server as well (Graph), caching new hits.  Returns how many
 	 *  were added, or `null` when the account can't search its server.
@@ -90,6 +92,8 @@ export type AccountPreset = {
 	config: ServerConfig,
 	/**  Shown under the password field (e.g. how to create an app password). */
 	help: string | null,
+	/**  Where to create an app password, linked under the field. */
+	help_url: string | null,
 };
 
 /**  Error returned by every frontend-facing operation. */
@@ -284,7 +288,9 @@ export type ServerConfig = {
  */
 export type SyncLookback = "1_month" | "3_months" | "6_months" | "1_year" | "all";
 
-export type SyncMode = "instant" | "10_min" | "30_min" | "1_hour" | "1_day";
+export type SyncMode = "instant" | "10_min" | "30_min" | "1_hour" | "1_day" | 
+/**  No background sync; folders sync when opened (e.g. a send-only account). */
+"manual";
 
 export type SyncProgress = {
 	done: number,
