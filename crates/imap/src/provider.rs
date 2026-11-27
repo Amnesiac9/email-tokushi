@@ -219,6 +219,7 @@ async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
             name:        name.name().to_string(),
             delimiter:   name.delimiter().map(|c| c.to_string()),
             special_use: detect_special_use(name.name(), name.attributes()),
+            unread_count: None,
         })
         .collect())
 }

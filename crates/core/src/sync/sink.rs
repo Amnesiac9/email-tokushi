@@ -89,6 +89,13 @@ impl SyncSink for StoreSink {
         Ok(())
     }
 
+    async fn set_unread_count(&mut self, unread: u32) -> Result<()> {
+        if self.store.set_folder_unread(&self.account_id, &self.folder_id, unread).await? {
+            self.changed = true;
+        }
+        Ok(())
+    }
+
     async fn cached_flags(&mut self) -> Result<Vec<(String, Flags)>> {
         self.store.cached_flags(&self.account_id, &self.folder_id).await
     }

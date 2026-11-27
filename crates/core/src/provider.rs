@@ -89,6 +89,10 @@ pub trait SyncSink: Send {
     async fn cached_flags(&mut self) -> Result<Vec<(String, Flags)>>;
     /// Download progress for the current folder.
     fn progress(&mut self, done: u32, total: Option<u32>);
+    /// The server's unread count for the folder, reported after syncing it.
+    async fn set_unread_count(&mut self, _unread: u32) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Current credential for a connection.

@@ -13,6 +13,9 @@ pub struct Folder {
     pub delimiter:   Option<String>,
     /// Inbox, Sent, Drafts, Trash, Junk, Archive, ...
     pub special_use: Option<String>,
+    /// Unread messages (from the store; providers leave it `None`).
+    #[serde(default)]
+    pub unread_count: Option<u32>,
 }
 
 /// Server-side message state mirrored locally.

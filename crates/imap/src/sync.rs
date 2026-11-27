@@ -173,6 +173,12 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
         }
     };
 
+    // Server unread count for the folder badge (includes mail outside the window).
+    match session.search("UNSEEN").await {
+        Ok(unseen) => sink.set_unread_count(unseen.len() as u32).await?,
+        Err(e) => tracing::debug!(folder = %folder_id, error = %e, "couldn't count unread messages"),
+    }
+
     Ok(serde_json::to_value(Cursor {
         uid_validity: validity,
         last_uid,

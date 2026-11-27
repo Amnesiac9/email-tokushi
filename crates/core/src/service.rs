@@ -300,6 +300,10 @@ impl MailService {
     pub async fn set_flag(&self, id: i64, change: FlagChange) -> ApiResult<()> {
         let msg = self.cached(id).await?;
         self.store.apply_flag_change(id, change).await?;
+        if matches!(change, FlagChange::Read(read) if read != msg.summary.is_read) {
+            // Unread counts come from the cache: let the sidebar update.
+            self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
+        }
         let provider = self.provider(&msg.summary.account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
         provider.set_flag(&mref, change).await?;

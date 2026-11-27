@@ -169,6 +169,8 @@ export type Folder = {
 	delimiter: string | null,
 	/**  Inbox, Sent, Drafts, Trash, Junk, Archive, ... */
 	special_use: string | null,
+	/**  Unread messages (from the store; providers leave it `None`). */
+	unread_count?: number | null,
 };
 
 export type MessageBody = {

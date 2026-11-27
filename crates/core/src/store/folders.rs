@@ -7,16 +7,46 @@ use crate::types::Folder;
 
 impl Store {
     pub async fn folders(&self, account_id: &str) -> Result<Vec<Folder>> {
-        let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT id, name, delimiter, special_use FROM folders WHERE account_id = ? ORDER BY name",
+        type Row = (String, String, Option<String>, Option<String>, i64, Option<i64>, Option<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT f.id, f.name, f.delimiter, f.special_use,
+                    (SELECT COUNT(*) FROM messages m
+                      WHERE m.account_id = f.account_id AND m.folder_id = f.id AND m.is_read = 0),
+                    f.server_unread, f.unread_base
+             FROM folders f WHERE f.account_id = ? ORDER BY f.name",
         )
         .bind(account_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, delimiter, special_use)| Folder { id, name, delimiter, special_use })
+            .map(|(id, name, delimiter, special_use, local, server, base)| {
+                let unread = match (server, base) {
+                    (Some(server), Some(base)) => (server + local - base).max(0),
+                    _ => local,
+                };
+                Folder { id, name, delimiter, special_use, unread_count: Some(unread as u32) }
+            })
             .collect())
+    }
+
+    /// Record the server's unread count for a folder just synced; returns
+    /// whether the shown count changes.
+    pub async fn set_folder_unread(&self, account_id: &str, folder_id: &str, server_unread: u32) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE folders SET server_unread = ?1,
+                    unread_base = (SELECT COUNT(*) FROM messages
+                                    WHERE account_id = ?2 AND folder_id = ?3 AND is_read = 0)
+             WHERE account_id = ?2 AND id = ?3
+               AND (server_unread IS NOT ?1 OR unread_base IS NOT
+                    (SELECT COUNT(*) FROM messages WHERE account_id = ?2 AND folder_id = ?3 AND is_read = 0))",
+        )
+        .bind(server_unread as i64)
+        .bind(account_id)
+        .bind(folder_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     pub async fn folder_by_special_use(&self, account_id: &str, special_use: &str) -> Result<Option<Folder>> {
@@ -34,8 +64,12 @@ impl Store {
         let mut changed = false;
         let mut tx = self.pool.begin().await?;
 
+        // Counts aren't part of the folder list's identity.
+        let same = |a: &Folder, b: &Folder| {
+            a.id == b.id && a.name == b.name && a.delimiter == b.delimiter && a.special_use == b.special_use
+        };
         for f in folders {
-            if existing.iter().any(|e| e == f) {
+            if existing.iter().any(|e| same(e, f)) {
                 continue;
             }
             changed = true;

@@ -36,6 +36,10 @@
   };
 
   const label = $derived(folder.name.split(folder.delimiter ?? '/').pop() ?? folder.name);
+  /** Unread badge (not for Sent / Drafts, where "unread" means nothing). */
+  const unread = $derived(
+    folder.special_use === 'Sent' || folder.special_use === 'Drafts' ? 0 : (folder.unread_count ?? 0)
+  );
   const icon  = $derived(SPECIAL_ICONS[folder.special_use ?? ''] ?? SPECIAL_ICONS[label] ?? '📁');
 </script>
 
@@ -71,7 +75,10 @@
     {onclick}
   >
     <span class="f-icon">{icon}</span>
-    <span class="f-label">{label}</span>
+    <span class="f-label" class:f-unread={unread > 0}>{label}</span>
+    {#if unread > 0}
+      <span class="folder-count" title="{unread} unread">{unread > 999 ? '999+' : unread}</span>
+    {/if}
   </button>
 
   <!-- Star button — always rendered, shown/highlighted on hover or when starred -->
@@ -148,6 +155,7 @@
 
   .f-icon  { font-size: 12px; line-height: 1; flex-shrink: 0; }
   .f-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .f-label.f-unread { color: var(--text-primary); font-weight: var(--weight-semibold); }
 
   /* ── Star button ── */
   .f-star {

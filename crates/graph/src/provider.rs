@@ -81,6 +81,7 @@ impl GraphProvider {
                     name:        name.clone(),
                     delimiter:   Some("/".into()),
                     special_use: special.get(&f.id).cloned(),
+                    unread_count: None,
                 });
                 if f.child_folder_count > 0 {
                     let children = url_with(

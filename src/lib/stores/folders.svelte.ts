@@ -66,6 +66,21 @@ class FolderStore {
     }
   }
 
+  private countTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Re-read an account's folders (for unread counts) soon; bursts coalesce. */
+  refreshCountsSoon(accountId: string) {
+    if (this.countTimers.has(accountId) || !this.folderCache[accountId]) return;
+    this.countTimers.set(accountId, setTimeout(async () => {
+      this.countTimers.delete(accountId);
+      try {
+        this.folderCache[accountId] = await api.listFolders(accountId);
+      } catch (e) {
+        console.error('Failed to refresh folder counts:', e);
+      }
+    }, 500));
+  }
+
   setActive(folderId: string) {
     this.activeFolder = folderId;
   }

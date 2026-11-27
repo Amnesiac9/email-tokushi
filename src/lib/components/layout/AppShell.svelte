@@ -25,6 +25,7 @@
     // visible list from there (no network round-trip).
     let pending: ReturnType<typeof setTimeout> | null = null;
     syncStore.onFolderChanged(({ account_id, folder_id }) => {
+      folderStore.refreshCountsSoon(account_id);
       if (accountStore.activeAccountId !== account_id || folderStore.activeFolder !== folder_id) return;
       // Coalesce bursts (initial sync announces every batch).
       if (pending) return;

@@ -23,7 +23,7 @@ fn remote(id: &str, date: &str) -> RemoteMessage {
 }
 
 fn folder(id: &str) -> Folder {
-    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None }
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None, unread_count: None }
 }
 
 async fn store_with_account() -> Store {
@@ -315,4 +315,28 @@ async fn move_local_keeps_id_and_replaces_synced_copy() {
     let trash = store.list_messages("a", "Trash", MessageQuery::default(), 0, 10).await.unwrap();
     assert_eq!(trash.len(), 1);
     assert_eq!((trash[0].id, trash[0].tags.clone()), (id, vec!["keep".to_string()]));
+}
+
+#[tokio::test]
+async fn unread_count_follows_cache_between_server_counts() {
+    let store = store_with_account().await;
+    store.replace_folders("a", &[folder("INBOX")]).await.unwrap();
+    let unread = |store: Store| async move { store.folders("a").await.unwrap()[0].unread_count };
+    let mut m1 = remote("1", "2026-01-01T00:00:00+00:00");
+    m1.flags.read = false;
+    store.upsert_remote("a", "INBOX", &[m1, remote("2", "2026-01-02T00:00:00+00:00")]).await.unwrap();
+    assert_eq!(unread(store.clone()).await, Some(2), "no server count yet: the cache's");
+
+    // Server: 10 unread (8 outside the window).
+    assert!(store.set_folder_unread("a", "INBOX", 10).await.unwrap());
+    assert!(!store.set_folder_unread("a", "INBOX", 10).await.unwrap(), "unchanged");
+    assert_eq!(unread(store.clone()).await, Some(10));
+
+    // Read one locally; new unread mail arrives.
+    let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap()[1].id;
+    store.apply_flag_change(id, FlagChange::Read(true)).await.unwrap();
+    store.upsert_remote("a", "INBOX", &[remote("3", "2026-01-03T00:00:00+00:00")]).await.unwrap();
+    assert_eq!(unread(store.clone()).await, Some(10));
+    store.upsert_remote("a", "INBOX", &[remote("4", "2026-01-04T00:00:00+00:00")]).await.unwrap();
+    assert_eq!(unread(store.clone()).await, Some(11));
 }
