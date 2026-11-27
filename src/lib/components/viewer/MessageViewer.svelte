@@ -7,6 +7,7 @@
   import { messageStore } from '$lib/stores/messages.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
+  import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import darkReaderScript from '$lib/dark-reader/inject.js?raw';
 
   // ── Full-pane new-email compose ───────────────────────────────────────────────
@@ -29,8 +30,14 @@
     && draftStore.activeDraftId === draftForThisMessage.id
   );
 
-  // ── Dark / light mode toggle ─────────────────────────────────────────────────
-  let darkMode = $state(false);
+  // ── Email theme (System / Light / Dark, saved in settings) ──────────────────
+  const darkMode = $derived(settingsStore.emailDark);
+
+  const themeOptions: { value: EmailTheme; label: string }[] = [
+    { value: 'system', label: 'Follow system' },
+    { value: 'light',  label: 'Light (as sent)' },
+    { value: 'dark',   label: 'Dark' },
+  ];
 
   // ── Layout reset injected into every email ───────────────────────────────────
   const LAYOUT_RESET = [
@@ -190,31 +197,34 @@
           </svg>
           <span>Delete</span>
         </button>
-        <button
-          class="toolbar-btn"
-          onclick={() => darkMode = !darkMode}
-          title={darkMode ? 'Switch to light mode (as sent)' : 'Switch to dark mode'}
-        >
-          {#if darkMode}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="5"/>
-              <line x1="12" y1="1"  x2="12" y2="3"/>
-              <line x1="12" y1="21" x2="12" y2="23"/>
-              <line x1="4.22" y1="4.22"  x2="5.64" y2="5.64"/>
-              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-              <line x1="1"  y1="12" x2="3"  y2="12"/>
-              <line x1="21" y1="12" x2="23" y2="12"/>
-              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
-              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-            </svg>
-            <span>Light</span>
-          {:else}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-            </svg>
-            <span>Dark</span>
-          {/if}
-        </button>
+        <div class="theme-switch" role="radiogroup" aria-label="Email theme">
+          {#each themeOptions as opt}
+            <button
+              class="theme-opt"
+              class:active={settingsStore.general.emailTheme === opt.value}
+              role="radio"
+              aria-checked={settingsStore.general.emailTheme === opt.value}
+              title={opt.label}
+              onclick={() => settingsStore.setGeneral({ emailTheme: opt.value })}
+            >
+              {#if opt.value === 'system'}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2"/>
+                  <path d="M8 21h8M12 17v4"/>
+                </svg>
+              {:else if opt.value === 'light'}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <circle cx="12" cy="12" r="4"/>
+                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+                </svg>
+              {:else}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                </svg>
+              {/if}
+            </button>
+          {/each}
+        </div>
       </div>
     </div>
 
@@ -371,6 +381,39 @@
   }
 
   /* ── Toolbar draft state ── */
+  .theme-switch {
+    display: flex;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .theme-opt {
+    display: flex;
+    align-items: center;
+    padding: 3px 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    line-height: 1;
+    transition: background 0.1s, color 0.1s;
+  }
+
+  .theme-opt + .theme-opt {
+    border-left: 1px solid var(--border-subtle);
+  }
+
+  .theme-opt:hover {
+    background: var(--bg-hover, var(--bg-overlay));
+    color: var(--text-primary);
+  }
+
+  .theme-opt.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+
   .toolbar-btn-delete:hover {
     color: var(--color-error, #d4614e);
   }

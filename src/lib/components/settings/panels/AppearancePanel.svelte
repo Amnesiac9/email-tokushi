@@ -1,9 +1,30 @@
 <script lang="ts">
-  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
 </script>
 
 <div class="panel">
   <h2 class="panel-title">Appearance</h2>
+
+  <section class="setting-group">
+    <h3 class="group-title">Email display</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Email theme</span>
+        <span class="setting-desc">Show emails as sent (light), darkened, or follow your system's dark mode setting.</span>
+      </div>
+      <div class="setting-control">
+        <select
+          class="select-input"
+          value={settingsStore.general.emailTheme}
+          onchange={(e) => settingsStore.setGeneral({ emailTheme: (e.target as HTMLSelectElement).value as EmailTheme })}
+        >
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+    </div>
+  </section>
 
   <section class="setting-group">
     <h3 class="group-title">Message list</h3>

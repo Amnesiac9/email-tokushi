@@ -1,4 +1,12 @@
+import { MediaQuery } from 'svelte/reactivity';
 import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
+
+/** How email bodies are rendered: follow the OS, or force light / dark. */
+export type EmailTheme = 'system' | 'light' | 'dark';
+
+// On Linux, tao copies the desktop portal's color-scheme into GTK, which
+// WebKitGTK reports here (live changes included).
+const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
 
 export interface GeneralSettings {
   markReadAfter:         number;   // seconds; 0 = instantly, -1 = never
@@ -10,6 +18,7 @@ export interface GeneralSettings {
   notificationPreview:   'full' | 'subject' | 'count';
   compactList:           boolean;
   dateFormat:            'relative' | 'absolute';
+  emailTheme:            EmailTheme;
 }
 
 export interface AccountSettings {
@@ -35,6 +44,7 @@ const DEFAULTS: StorageShape = {
     notificationPreview:  'full',
     compactList:          false,
     dateFormat:           'relative',
+    emailTheme:           'system',
   },
   accounts: {},
 };
@@ -80,6 +90,12 @@ class SettingsStore {
   setGeneral(patch: Partial<GeneralSettings>) {
     Object.assign(this.general, patch);
     this._save();
+  }
+
+  /** Whether email bodies render dark, resolving 'system' against the OS. */
+  get emailDark(): boolean {
+    const theme = this.general.emailTheme;
+    return theme === 'system' ? systemDark.current : theme === 'dark';
   }
 
   // ── Per-account settings ───────────────────────────────────────────────────
