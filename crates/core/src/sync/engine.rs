@@ -58,8 +58,7 @@ impl AccountEngine {
             tokio::select! {
                 _ = tokio::time::sleep(interval) => self.cycle().await,
                 trigger = self.trigger_rx.recv() => match trigger {
-                    Some(Trigger::All) => self.cycle().await,
-                    Some(Trigger::Folder(id)) => self.sync_single(&id).await,
+                    Some(first) => self.handle_triggers(first).await,
                     None => break,
                 },
                 _ = self.cancel_rx.changed() => break,
@@ -86,6 +85,21 @@ impl AccountEngine {
             .await
             .ok()
             .and_then(|s| s.sync_lookback.since())
+    }
+
+    /// Run `first` plus anything queued behind it, once each (a bulk delete
+    /// asks for the Trash folder once per message).
+    async fn handle_triggers(&mut self, first: Trigger) {
+        let mut pending = coalesce(first, std::iter::from_fn(|| self.trigger_rx.try_recv().ok()));
+        if pending.contains(&Trigger::All) {
+            pending.clear();
+            self.cycle().await;
+        }
+        for trigger in pending {
+            if let Trigger::Folder(id) = trigger {
+                self.sync_single(&id).await;
+            }
+        }
     }
 
     /// One user-requested folder, outside a full cycle.
@@ -244,6 +258,17 @@ impl AccountEngine {
         }
         Ok(())
     }
+}
+
+/// `first` followed by `queued`, without repeats, in arrival order.
+pub(crate) fn coalesce(first: Trigger, queued: impl Iterator<Item = Trigger>) -> Vec<Trigger> {
+    let mut out = vec![first];
+    for t in queued {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// Errors that make the rest of the cycle pointless.

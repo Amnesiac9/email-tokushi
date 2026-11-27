@@ -149,8 +149,10 @@
 <div class="rte-root">
   {#if !plaintextMode}
     <!-- ── Formatting toolbar ──────────────────────────────────────────────── -->
+    <!-- Controls are out of the Tab order so Tab moves subject → body. -->
     <div class="rte-toolbar">
       <button
+        tabindex="-1"
         class="toolbar-btn"
         class:active={isBold}
         onmousedown={cmd(() => editor?.chain().focus().toggleBold().run())}
@@ -158,6 +160,7 @@
       ><strong>B</strong></button>
 
       <button
+        tabindex="-1"
         class="toolbar-btn"
         class:active={isItalic}
         onmousedown={cmd(() => editor?.chain().focus().toggleItalic().run())}
@@ -165,6 +168,7 @@
       ><em>I</em></button>
 
       <button
+        tabindex="-1"
         class="toolbar-btn"
         class:active={isUnderline}
         onmousedown={cmd(() => editor?.chain().focus().toggleUnderline().run())}
@@ -175,6 +179,7 @@
 
       <!-- Text color -->
       <button
+        tabindex="-1"
         bind:this={colorBtnEl}
         class="toolbar-btn color-btn"
         class:active={!!currentColor}
@@ -190,6 +195,7 @@
 
       <!-- Font family -->
       <select
+        tabindex="-1"
         class="font-select"
         value={currentFont}
         onmousedown={() => { if (editor) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to }; }}
@@ -204,6 +210,7 @@
       <div class="rte-toolbar-sep"></div>
 
       <button
+        tabindex="-1"
         class="toolbar-btn"
         class:active={isBullet}
         onmousedown={cmd(() => editor?.chain().focus().toggleBulletList().run())}
@@ -220,6 +227,7 @@
       </button>
 
       <button
+        tabindex="-1"
         class="toolbar-btn"
         class:active={isOrdered}
         onmousedown={cmd(() => editor?.chain().focus().toggleOrderedList().run())}
@@ -238,6 +246,7 @@
       <div class="rte-toolbar-sep"></div>
 
       <button
+        tabindex="-1"
         class="toolbar-btn"
         onmousedown={cmd(addLink)}
         title="Insert link"

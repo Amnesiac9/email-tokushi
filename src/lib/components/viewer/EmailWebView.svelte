@@ -1,5 +1,10 @@
 <script lang="ts">
   let { html, darkMode = false }: { html: string; darkMode?: boolean } = $props();
+
+  // A new frame paints its blank (white) document before the email loads;
+  // keep it hidden until `load` so the pane background shows instead.
+  let loadedHtml = $state<string | null>(null);
+  const ready = $derived(loadedHtml === html);
 </script>
 
 <div class="email-frame-container">
@@ -8,8 +13,10 @@
       title="Email content"
       srcdoc={html}
       class="email-frame"
-      style="background: {darkMode ? '#1a1c1e' : '#ffffff'}"
+      style:background={darkMode ? '#1a1c1e' : '#ffffff'}
+      style:visibility={ready ? 'visible' : 'hidden'}
       sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+      onload={() => (loadedHtml = html)}
     ></iframe>
   {:else}
     <div class="empty-state">

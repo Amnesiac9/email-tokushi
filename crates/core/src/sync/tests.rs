@@ -147,3 +147,14 @@ async fn initial_sync_streams_batches_then_reconciles() {
 
     manager.stop("a").await;
 }
+
+#[test]
+fn queued_triggers_are_coalesced() {
+    use super::engine::coalesce;
+    let folder = |id: &str| Trigger::Folder(id.into());
+    let queued = vec![folder("Trash"), folder("Inbox"), folder("Trash"), Trigger::All, Trigger::All];
+    assert_eq!(
+        coalesce(folder("Trash"), queued.into_iter()),
+        vec![folder("Trash"), folder("Inbox"), Trigger::All]
+    );
+}

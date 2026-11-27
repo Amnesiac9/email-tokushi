@@ -14,6 +14,16 @@
   import type { MessageSort } from '$lib/api';
   import { tick } from 'svelte';
 
+  function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
+    if (e.shiftKey) {
+      messageStore.selectRange(id, displayOrder);
+    } else if (e.ctrlKey || e.metaKey) {
+      messageStore.toggleSelect(id);
+    } else {
+      selectMessage(id);
+    }
+  }
+
   function selectMessage(id: number) {
     const aid = accountStore.activeAccountId;
     if (!aid) return;
@@ -55,6 +65,11 @@
     if (uiStore.collapsedGroups.has(key)) uiStore.collapsedGroups.delete(key);
     else uiStore.collapsedGroups.add(key);
   }
+
+  /** Rows in display order, skipping collapsed groups (for Shift-click / Ctrl+A). */
+  const displayOrder = $derived(
+    groups.filter(g => !uiStore.collapsedGroups.has(g.key)).flatMap(g => g.messages.map(m => m.id))
+  );
 
   /** Download progress while this folder's mail is still arriving. */
   const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
@@ -109,14 +124,23 @@
     tick().then(maybeLoadMore);
   });
 
-  // Delete key removes the open message (not while typing).
+  // List shortcuts (not while typing): Delete removes the selection, Ctrl+A
+  // selects every loaded row, Escape drops back to the open message.
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
-    if (e.key !== 'Delete' || messageStore.selectedId === null) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
-    e.preventDefault();
-    messageStore.remove(messageStore.selectedId);
+    if (uiStore.settingsOpen) return;
+
+    if (e.key === 'Delete' && (messageStore.selection.size > 0 || messageStore.selectedId !== null)) {
+      e.preventDefault();
+      messageStore.removeSelected();
+    } else if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      messageStore.selectAll(displayOrder);
+    } else if (e.key === 'Escape' && messageStore.multiSelected) {
+      messageStore.collapseSelection();
+    }
   }
 </script>
 
@@ -273,9 +297,9 @@
             <MessageListItem
               {message}
               accountId={aid}
-              selected={messageStore.selectedId === message.id}
+              selected={messageStore.isSelected(message.id)}
               hasDraft={draftStore.drafts.some(d => d.replyToId === message.id)}
-              onclick={() => selectMessage(message.id)}
+              onclick={(e) => onRowClick(message.id, e)}
             />
           {/each}
         {/if}

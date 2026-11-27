@@ -1,4 +1,5 @@
-import { api, isErrorKind, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary } from '$lib/api';
+import { SvelteSet } from 'svelte/reactivity';
+import { api, errorMessage, isErrorKind, type MessageBody, type MessageQuery, type MessageSort, type MessageSummary } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 
@@ -15,6 +16,24 @@ interface ListContext {
   accountId: string;
   folderId:  string;
   query:     MessageQuery;
+}
+
+/** Run `fn` over `items` with at most `limit` calls in flight. */
+async function settleAll<T>(items: T[], limit: number, fn: (item: T) => Promise<unknown>) {
+  const results: PromiseSettledResult<unknown>[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      try {
+        results[i] = { status: 'fulfilled', value: await fn(items[i]) };
+      } catch (reason) {
+        results[i] = { status: 'rejected', reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 /** Put `msg` back at `index` (clamped), unless it's already there. */
@@ -41,6 +60,10 @@ class MessageStore {
   bodyError      = $state<string | null>(null);
   actionError    = $state<string | null>(null);
   filter         = $state<ListFilter>({ unreadOnly: false, flaggedOnly: false });
+  /** Selected rows (Ctrl/Shift-click).  `selectedId` is the message shown. */
+  selection      = new SvelteSet<number>();
+  /** Where a Shift-click range starts. */
+  private anchorId: number | null = null;
 
   private context: ListContext | null = null;
   private markReadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -53,6 +76,70 @@ class MessageStore {
   private loadedRows = 0;
 
   selectedMessage = $derived(this.messages.find(m => m.id === this.selectedId));
+
+  isSelected(id: number): boolean {
+    return this.selection.has(id);
+  }
+
+  get multiSelected(): boolean {
+    return this.selection.size > 1;
+  }
+
+  /** Ctrl/Cmd-click: add or remove one row. */
+  toggleSelect(id: number) {
+    if (this.selection.size === 0 && this.selectedId !== null) this.selection.add(this.selectedId);
+    if (this.selection.has(id)) this.selection.delete(id);
+    else this.selection.add(id);
+    this.anchorId = id;
+    if (this.selection.size === 1) {
+      const only = [...this.selection][0];
+      if (only !== this.selectedId) this.select(only);
+    } else if (this.selection.size === 0) {
+      this.clearSelection();
+    }
+  }
+
+  /** Shift-click: select the rows from the anchor to `id`, in display order. */
+  selectRange(id: number, displayOrder: number[]) {
+    const anchor = this.anchorId ?? this.selectedId;
+    const a = anchor === null ? -1 : displayOrder.indexOf(anchor);
+    const b = displayOrder.indexOf(id);
+    if (a === -1 || b === -1) {
+      this.select(id);
+      return;
+    }
+    this.selection.clear();
+    for (const i of displayOrder.slice(Math.min(a, b), Math.max(a, b) + 1)) this.selection.add(i);
+    if (this.selection.size === 1) this.select(id);
+  }
+
+  /** Ctrl+A: every loaded row. */
+  selectAll(displayOrder: number[]) {
+    if (displayOrder.length === 0) return;
+    this.selection.clear();
+    for (const i of displayOrder) this.selection.add(i);
+    if (this.selection.size === 1) this.select(displayOrder[0]);
+  }
+
+  /** Back to a single selection: the open message if it was selected. */
+  collapseSelection() {
+    const open = this.selectedId;
+    if (open !== null && this.selection.has(open)) this.select(open);
+    else this.clearSelection();
+  }
+
+  /** Mark every selected message read or unread. */
+  async setReadMany(ids: number[], read: boolean) {
+    const changed = ids.filter(id => {
+      const msg = this.messages.find(m => m.id === id);
+      if (!msg || msg.is_read === read) return false;
+      msg.is_read = read;
+      return true;
+    });
+    const results = await settleAll(changed, 4, id => api.setMessageRead(id, read));
+    const failed = results.filter(r => r.status === 'rejected').length;
+    if (failed) this.actionError = `Couldn't update ${failed} message${failed === 1 ? '' : 's'}.`;
+  }
 
   get sort(): MessageSort {
     return settingsStore.general.listSort;
@@ -164,6 +251,9 @@ class MessageStore {
         list = reinsert(list, this.messages[index], index);
       }
       this.messages = list;
+      for (const id of [...this.selection]) {
+        if (!list.some(m => m.id === id)) this.selection.delete(id);
+      }
       this.loadedRows = rows.length;
       this.hasMore = rows.length >= limit;
       this.loading = false;
@@ -175,6 +265,9 @@ class MessageStore {
   async select(id: number) {
     if (this.markReadTimer) { clearTimeout(this.markReadTimer); this.markReadTimer = null; }
 
+    this.selection.clear();
+    this.selection.add(id);
+    this.anchorId       = id;
     this.selectedId     = id;
     this.selectedBody   = null;
     this.selectedImages = {};
@@ -200,6 +293,7 @@ class MessageStore {
       if (this.selectedId !== id) return;
       if (isErrorKind(e, 'not_found')) {
         this.deleted.add(id);
+        this.selection.delete(id);
         this.messages = this.messages.filter(m => m.id !== id);
         this.selectedId = null;
       } else {
@@ -230,37 +324,70 @@ class MessageStore {
     api.setMessageRead(id, read).catch(e => console.error('Failed to update read state:', e));
   }
 
+  /** Delete (move to Trash) one message. */
+  remove(id: number) {
+    return this.removeMany([id]);
+  }
+
+  /** Delete the selected messages (or just the open one). */
+  removeSelected() {
+    const ids = this.selection.size > 0 ? [...this.selection] : this.selectedId !== null ? [this.selectedId] : [];
+    return this.removeMany(ids);
+  }
+
   /**
-   * Delete (move to Trash).  Removed from the list immediately and the next
-   * message is opened; restored if the server refuses.
+   * Delete (move to Trash).  Removed from the list immediately; if the open
+   * message or the selection goes, the next message opens.  Anything the
+   * server refuses comes back.
    */
-  async remove(id: number) {
-    const index = this.messages.findIndex(m => m.id === id);
-    if (index === -1) return;
-    const removed = this.messages[index];
-    const wasSelected = this.selectedId === id;
+  async removeMany(ids: number[]) {
+    const before = this.messages;
+    const position = new Map(before.map((m, i) => [m.id, i]));
+    const doomed = ids.filter(id => position.has(id));
+    if (doomed.length === 0) return;
+    const gone = new Set(doomed);
+    const firstIndex = Math.min(...doomed.map(id => position.get(id)!));
+    const openRemoved = this.selectedId !== null && gone.has(this.selectedId);
+    const selectionHit = [...this.selection].some(id => gone.has(id));
 
-    this.deleted.add(id);
-    this.messages = this.messages.filter(m => m.id !== id);
-    if (wasSelected) {
-      const next = this.messages[index] ?? this.messages[index - 1];
-      if (next) this.select(next.id);
-      else this.clearSelection();
+    for (const id of doomed) {
+      this.deleted.add(id);
+      this.selection.delete(id);
+    }
+    this.messages = before.filter(m => !gone.has(m.id));
+    if (openRemoved || selectionHit) {
+      if (this.selection.size === 0) {
+        const next = this.messages[firstIndex] ?? this.messages[firstIndex - 1];
+        if (next) this.select(next.id);
+        else this.clearSelection();
+      } else if (this.selection.size === 1) {
+        this.select([...this.selection][0]);
+      }
     }
 
-    try {
-      await api.deleteMessage(id);
+    const results = await settleAll(doomed, 4, id => api.deleteMessage(id));
+    const failures = doomed
+      .map((id, i) => ({ id, result: results[i] }))
+      .filter((f): f is { id: number; result: PromiseRejectedResult } => f.result.status === 'rejected');
+    if (failures.length === 0) {
       this.actionError = null;
-    } catch (e) {
-      console.error('Delete failed:', e);
-      this.actionError = `Couldn't delete "${removed.subject || '(no subject)'}": ${e instanceof Error ? e.message : e}`;
-      this.deleted.delete(id);
-      this.messages = reinsert(this.messages, removed, index);
+      return;
     }
+    for (const { id } of failures) {
+      this.deleted.delete(id);
+      this.messages = reinsert(this.messages, before[position.get(id)!], position.get(id)!);
+    }
+    const reason = errorMessage(failures[0].result.reason);
+    console.error('Delete failed:', reason);
+    this.actionError = failures.length === 1
+      ? `Couldn't delete "${before[position.get(failures[0].id)!].subject || '(no subject)'}": ${reason}`
+      : `Couldn't delete ${failures.length} messages: ${reason}`;
   }
 
   clearSelection() {
     if (this.markReadTimer) { clearTimeout(this.markReadTimer); this.markReadTimer = null; }
+    this.selection.clear();
+    this.anchorId       = null;
     this.selectedId     = null;
     this.selectedBody   = null;
     this.selectedImages = {};

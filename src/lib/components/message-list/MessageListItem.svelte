@@ -19,7 +19,8 @@
     selected?:  boolean;
     hasDraft?:  boolean;
     accountId:  string;
-    onclick?:   () => void;
+    /** Gets the event so the list can read Shift / Ctrl for multi-select. */
+    onclick?:   (e: MouseEvent | KeyboardEvent) => void;
   } = $props();
 
   // ── Derived per-message flag state ────────────────────────────────────────
@@ -97,7 +98,7 @@
   role="button"
   tabindex="0"
   {onclick}
-  onkeydown={(e) => e.key === 'Enter' && onclick?.()}
+  onkeydown={(e) => e.key === 'Enter' && onclick?.(e)}
 >
   <!-- Unread dot / pin icon -->
   <span class="msg-unread-dot" class:pin-indicator={isPinned}>

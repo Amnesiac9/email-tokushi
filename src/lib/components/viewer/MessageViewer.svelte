@@ -40,13 +40,17 @@
   ];
 
   // ── Layout reset injected into every email ───────────────────────────────────
+  // Image and table caps are plain defaults (no !important) so an email's own
+  // sizing wins: logos are often `width:100%; max-width:48px`, and layouts
+  // `width:100%; max-width:600px`.  Heights are left alone (spacer images
+  // rely on their height attribute).
   const LAYOUT_RESET = [
     'html, body { max-width: 100% !important; overflow-x: hidden !important; }',
     'body { user-select: text !important; -webkit-user-select: text !important; }',
-    'img  { max-width: 100% !important; height: auto !important; display: inline-block; }',
-    'a    { word-break: break-all; }',
+    'img  { max-width: 100%; }',
+    'a    { overflow-wrap: break-word; }',
     'pre, code { white-space: pre-wrap; word-break: break-word; }',
-    'table { max-width: 100% !important; }',
+    'table { max-width: 100%; }',
   ].join('\n');
 
   function sanitizeEmailHtml(html: string): string {
@@ -161,6 +165,32 @@
       {#key draftStore.activeDraftId}
         <ReplyPane draft={draftStore.activeDraft!} />
       {/key}
+    </div>
+  {:else if messageStore.multiSelected}
+    <!-- Several rows selected (Ctrl/Shift-click): bulk actions -->
+    <div class="multi-select">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="7" width="15" height="13" rx="2"/>
+        <path d="M7 4h12a2 2 0 0 1 2 2v10"/>
+      </svg>
+      <div class="multi-count">{messageStore.selection.size} messages selected</div>
+      <div class="multi-actions">
+        <button class="toolbar-btn" onclick={() => messageStore.setReadMany([...messageStore.selection], true)}>
+          Mark as read
+        </button>
+        <button class="toolbar-btn" onclick={() => messageStore.setReadMany([...messageStore.selection], false)}>
+          Mark as unread
+        </button>
+        <button class="toolbar-btn toolbar-btn-delete" onclick={() => messageStore.removeSelected()} title="Delete (Del)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"/>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+          </svg>
+          <span>Delete</span>
+        </button>
+      </div>
+      <button class="multi-clear" onclick={() => messageStore.collapseSelection()}>Clear selection (Esc)</button>
     </div>
   {:else if messageStore.selectedMessage}
     <MessageHeader message={messageStore.selectedMessage} />
@@ -381,6 +411,41 @@
   }
 
   /* ── Toolbar draft state ── */
+  .multi-select {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 72px 20px 20px;
+    color: var(--text-tertiary);
+  }
+
+  .multi-count {
+    font-size: var(--text-md);
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .multi-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .multi-clear {
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .multi-clear:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
+
   .theme-switch {
     display: flex;
     border: 1px solid var(--border-subtle);

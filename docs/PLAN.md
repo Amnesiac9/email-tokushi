@@ -81,6 +81,15 @@ The detailed record of what was delivered is in **Delivered** at the end.
 - **Existing Outlook accounts must sign in again once** (Settings → account
   → Sign in again) to grant `Mail.Send`. Until then reading works (the token
   falls back to `Mail.ReadWrite`) and sending reports an auth error.
+- **TODO: sync pins with Outlook (investigate first).** Graph v1.0 has no
+  pin property, but Outlook stores its pin on the message as an extended
+  MAPI property. Pin a message in Outlook, read it with
+  `$expand=singleValueExtendedProperties` to find the property, then map
+  `FlagChange::Pinned` to it (and request it in sync). If it can't be found,
+  a Tokushi-named extended property would at least sync pins between Tokushi
+  installs. **When this lands, the server wins:** the first sync takes pin
+  state from Outlook and drops local pins (current local pins are test data),
+  instead of carrying cached pins over as `crates/graph` does now.
 - Folder counts: add `total_count` / `unread_count` to `Folder` from
   `totalItemCount` / `unreadItemCount`.
 - Batch flag writes through `/$batch` if bulk actions arrive.
