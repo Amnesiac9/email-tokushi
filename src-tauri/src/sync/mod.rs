@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod reconcile;
 pub mod settings;
 pub mod status;
 
@@ -123,9 +124,5 @@ impl SyncManager {
             last_synced_at: None,
             error:          None,
         })
-    }
-
-    pub fn get_db(&self) -> &SqlitePool {
-        &self.db
     }
 }

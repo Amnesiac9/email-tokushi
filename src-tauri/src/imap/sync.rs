@@ -135,34 +135,9 @@ pub(crate) fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<Mes
         .date
         .as_ref()
         .map(|b| parse_date(b))
-        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
 
-    let is_read = fetch
-        .flags()
-        .any(|f| matches!(f, async_imap::types::Flag::Seen));
-
-    let is_flagged = fetch
-        .flags()
-        .any(|f| matches!(f, async_imap::types::Flag::Flagged));
-
-    // Exchange Online stores pinned messages with the `$Pinned` keyword.
-    let is_pinned = fetch.flags().any(|f| {
-        if let async_imap::types::Flag::Custom(name) = f {
-            name.eq_ignore_ascii_case("$Pinned")
-        } else {
-            false
-        }
-    });
-
-    // Exchange Online marks a completed follow-up with `$FollowUpComplete`.
-    // When set, Outlook shows a grey checkmark instead of an orange flag.
-    let is_completed = fetch.flags().any(|f| {
-        if let async_imap::types::Flag::Custom(name) = f {
-            name.eq_ignore_ascii_case("$FollowUpComplete")
-        } else {
-            false
-        }
-    });
+    let flags = crate::sync::reconcile::Flags::from_fetch(fetch);
 
     let preview = fetch
         .text()
@@ -184,12 +159,12 @@ pub(crate) fn parse_message_meta(fetch: &async_imap::types::Fetch) -> Option<Mes
         from_name,
         from_address,
         date,
-        is_read,
+        is_read: flags.read,
         has_attachments: false,
         preview,
-        is_flagged,
-        is_pinned,
-        is_completed,
+        is_flagged: flags.flagged,
+        is_pinned: flags.pinned,
+        is_completed: flags.completed,
         internet_message_id,
     })
 }
@@ -528,10 +503,12 @@ fn decode_mime_text(bytes: &[u8]) -> String {
     result
 }
 
+/// Normalise an RFC 2822 Date header to RFC 3339 **UTC** so that sorting the
+/// stored strings sorts by time (mixed offsets would sort incorrectly).
 fn parse_date(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
     if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s.trim()) {
-        return dt.to_rfc3339();
+        return dt.with_timezone(&chrono::Utc).to_rfc3339();
     }
     s.into_owned()
 }
@@ -640,4 +617,22 @@ pub async fn upsert_to_drafts(
 
     eprintln!("[upsert_to_drafts] APPEND ok for draft_id={}", draft_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_date_normalises_to_utc() {
+        assert_eq!(
+            parse_date(b"Thu, 1 Jan 2026 09:00:00 -0800"),
+            "2026-01-01T17:00:00+00:00",
+        );
+    }
+
+    #[test]
+    fn parse_date_passes_through_garbage() {
+        assert_eq!(parse_date(b"not a date"), "not a date");
+    }
 }

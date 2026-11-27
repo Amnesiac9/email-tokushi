@@ -121,14 +121,18 @@
           </span>
         {:else if syncStore.hasError(account.id)}
           <!-- Error dot: visible when last sync failed -->
-          <span class="acct-sync-error" title={syncStore.getError(account.id) ?? 'Sync error'} aria-label="Sync error">●</span>
+          <span
+            class="acct-sync-error"
+            title={[syncStore.getError(account.id) ?? 'Sync error', syncStore.lastSyncedLabel(account.id)].filter(Boolean).join('\n')}
+            aria-label="Sync error"
+          >●</span>
         {/if}
 
         <!-- Manual sync button: visible on hover when not already syncing -->
         <button
           class="acct-sync-btn"
           class:hidden={syncStore.isSyncing(account.id)}
-          title="Sync now"
+          title={['Sync now', syncStore.lastSyncedLabel(account.id)].filter(Boolean).join(' · ')}
           aria-label="Sync now"
           disabled={syncStore.isSyncing(account.id)}
           onclick={(e) => { e.stopPropagation(); syncStore.triggerSync(account.id); }}

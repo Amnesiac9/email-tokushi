@@ -1,6 +1,7 @@
 use anyhow::Result;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use crate::sync::reconcile::{Flags, ReconcilePlan};
 use crate::types::{Account, DraftRow, Folder, MessageBody, MessageMeta, OutboxRow};
 
 // ── Accounts ──────────────────────────────────────────────────────────────────
@@ -220,6 +221,80 @@ pub async fn get_cached_messages(
             }
         })
         .collect())
+}
+
+pub async fn count_messages(pool: &SqlitePool, account_id: &str, folder_name: &str) -> Result<i64> {
+    let (n,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_name = ?",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .fetch_one(pool)
+    .await?;
+    Ok(n)
+}
+
+/// UID + mirrored server flags for every cached message in a folder.
+pub async fn get_cached_flags(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+) -> Result<Vec<(u32, Flags)>> {
+    let rows: Vec<(i64, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT uid, is_read, is_flagged, is_pinned, is_completed
+         FROM messages WHERE account_id = ? AND folder_name = ?",
+    )
+    .bind(account_id)
+    .bind(folder_name)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(uid, read, flagged, pinned, completed)| {
+            (uid as u32, Flags { read, flagged, pinned, completed })
+        })
+        .collect())
+}
+
+/// Apply a reconcile plan atomically: drop deleted messages (and their
+/// cached images) and update changed flags.
+pub async fn apply_reconcile(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_name: &str,
+    plan: &ReconcilePlan,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    for &uid in &plan.deleted {
+        for sql in [
+            "DELETE FROM messages       WHERE account_id = ? AND folder_name = ? AND uid = ?",
+            "DELETE FROM message_images WHERE account_id = ? AND folder_name = ? AND uid = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(account_id)
+                .bind(folder_name)
+                .bind(uid as i64)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    for &(uid, f) in &plan.updated {
+        sqlx::query(
+            "UPDATE messages SET is_read = ?, is_flagged = ?, is_pinned = ?, is_completed = ?
+             WHERE account_id = ? AND folder_name = ? AND uid = ?",
+        )
+        .bind(f.read)
+        .bind(f.flagged)
+        .bind(f.pinned)
+        .bind(f.completed)
+        .bind(account_id)
+        .bind(folder_name)
+        .bind(uid as i64)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Update the cached `is_flagged` for a single message (called after IMAP STORE).
@@ -659,4 +734,101 @@ pub async fn get_cached_body(
     .await?;
 
     Ok(row.map(|(html, text)| MessageBody { html, text }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_pool;
+
+    fn meta(uid: u32, date: &str) -> MessageMeta {
+        MessageMeta {
+            uid,
+            subject: format!("msg {uid}"),
+            from_name: String::new(),
+            from_address: String::new(),
+            date: date.to_string(),
+            is_read: false,
+            has_attachments: false,
+            preview: String::new(),
+            is_flagged: false,
+            is_pinned: false,
+            is_completed: false,
+            internet_message_id: None,
+        }
+    }
+
+    async fn seed_account(pool: &SqlitePool) {
+        upsert_account(pool, &Account {
+            id: "a".into(),
+            email: "a@example.com".into(),
+            display_name: "A".into(),
+        })
+        .await
+        .unwrap();
+    }
+
+    fn folder(name: &str) -> Folder {
+        Folder { name: name.into(), delimiter: Some("/".into()), special_use: None }
+    }
+
+    #[tokio::test]
+    async fn apply_reconcile_deletes_and_updates() {
+        let pool = test_pool().await;
+        seed_account(&pool).await;
+        let msgs = [meta(1, "2026-01-01T00:00:00+00:00"), meta(2, "2026-01-02T00:00:00+00:00")];
+        cache_messages(&pool, "a", "INBOX", &msgs).await.unwrap();
+        cache_images(&pool, "a", "INBOX", 2, &HashMap::from([("cid".into(), "data:".into())]))
+            .await
+            .unwrap();
+
+        let read = Flags { read: true, ..Default::default() };
+        let plan = ReconcilePlan { deleted: vec![2], updated: vec![(1, read)] };
+        apply_reconcile(&pool, "a", "INBOX", &plan).await.unwrap();
+
+        assert_eq!(get_cached_flags(&pool, "a", "INBOX").await.unwrap(), vec![(1, read)]);
+        assert!(get_cached_images(&pool, "a", "INBOX", 2).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replace_folders_prunes_removed_folders_and_their_messages() {
+        let pool = test_pool().await;
+        seed_account(&pool).await;
+        replace_folders(&pool, "a", &[folder("INBOX"), folder("Old")]).await.unwrap();
+        cache_messages(&pool, "a", "Old", &[meta(1, "2026-01-01T00:00:00+00:00")]).await.unwrap();
+
+        replace_folders(&pool, "a", &[folder("INBOX"), folder("New")]).await.unwrap();
+
+        let names: Vec<_> = get_cached_folders(&pool, "a").await.unwrap().into_iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["INBOX", "New"]);
+        assert_eq!(count_messages(&pool, "a", "Old").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_folders_ignores_empty_list() {
+        let pool = test_pool().await;
+        seed_account(&pool).await;
+        replace_folders(&pool, "a", &[folder("INBOX")]).await.unwrap();
+        replace_folders(&pool, "a", &[]).await.unwrap();
+        assert_eq!(get_cached_folders(&pool, "a").await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn utc_migration_fixes_mixed_offset_ordering() {
+        let pool = test_pool().await;
+        seed_account(&pool).await;
+        // 09:00-08:00 == 17:00 UTC, which is *later* than 10:00 UTC, but sorts
+        // first as a raw string.
+        let msgs = [meta(1, "2026-01-01T09:00:00-08:00"), meta(2, "2026-01-01T10:00:00+00:00")];
+        cache_messages(&pool, "a", "INBOX", &msgs).await.unwrap();
+
+        sqlx::raw_sql(include_str!("migrations/014_utc_timestamps.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let list = get_cached_messages(&pool, "a", "INBOX", 0, 10).await.unwrap();
+        assert_eq!(list.iter().map(|m| m.uid).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(list[0].date, "2026-01-01T17:00:00+00:00");
+    }
 }

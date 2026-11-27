@@ -169,10 +169,27 @@ pub async fn get_sync_state(
     }))
 }
 
+/// Current time as RFC 3339 UTC (`2026-01-02T03:04:05Z`).  All stored
+/// timestamps use UTC so string ordering matches time ordering.
+pub fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Most recent successful folder sync for an account, if any.
+pub async fn get_last_synced_at(pool: &SqlitePool, account_id: &str) -> Result<Option<String>> {
+    let row: (Option<String>,) = sqlx::query_as(
+        "SELECT MAX(last_synced_at) FROM sync_state WHERE account_id = ?",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.0)
+}
+
 pub async fn upsert_sync_state(pool: &SqlitePool, state: &SyncState) -> Result<()> {
     sqlx::query(
         "INSERT INTO sync_state (account_id, folder_name, last_uid, uid_validity, last_synced_at)
-         VALUES (?, ?, ?, ?, datetime('now'))
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(account_id, folder_name) DO UPDATE SET
            last_uid       = excluded.last_uid,
            uid_validity   = excluded.uid_validity,
@@ -182,6 +199,7 @@ pub async fn upsert_sync_state(pool: &SqlitePool, state: &SyncState) -> Result<(
     .bind(&state.folder_name)
     .bind(state.last_uid as i64)
     .bind(state.uid_validity as i64)
+    .bind(&state.last_synced_at)
     .execute(pool)
     .await?;
     Ok(())
@@ -192,15 +210,14 @@ pub async fn reset_sync_state_for_folder(
     account_id: &str,
     folder_name: &str,
 ) -> Result<()> {
-    sqlx::query("DELETE FROM messages WHERE account_id = ? AND folder_name = ?")
-        .bind(account_id)
-        .bind(folder_name)
-        .execute(pool)
-        .await?;
-    sqlx::query("DELETE FROM sync_state WHERE account_id = ? AND folder_name = ?")
-        .bind(account_id)
-        .bind(folder_name)
-        .execute(pool)
-        .await?;
+    let mut tx = pool.begin().await?;
+    for sql in [
+        "DELETE FROM messages       WHERE account_id = ? AND folder_name = ?",
+        "DELETE FROM message_images WHERE account_id = ? AND folder_name = ?",
+        "DELETE FROM sync_state     WHERE account_id = ? AND folder_name = ?",
+    ] {
+        sqlx::query(sql).bind(account_id).bind(folder_name).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

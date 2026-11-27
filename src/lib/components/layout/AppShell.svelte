@@ -17,25 +17,20 @@
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
       settingsStore.init(accountStore.accounts[0].id);
-      const ids = accountStore.accounts.map(a => a.id);
-      await syncStore.init(ids);
-
-      // When sync finds new messages, only refresh the top of the list if the
-      // user hasn't scrolled down yet. Older synced emails are already in the
-      // DB and will appear naturally as the user scrolls — no reload needed.
-      syncStore.onNewMessages(({ account_id, folder_name }) => {
-        if (
-          accountStore.activeAccountId === account_id &&
-          folderStore.activeFolder === folder_name
-        ) {
-          if (messageStore.messages.length <= 50) {
-            messageStore.load(account_id, folder_name);
-          } else {
-            messageStore.hasMore = true;
-          }
-        }
-      });
     }
+    // Always subscribe, so accounts added later still get live sync updates.
+    await syncStore.init(accountStore.accounts.map(a => a.id));
+
+    // Background sync already wrote any changes to the local cache; re-read
+    // the visible list from there (no IMAP round-trip) when it affects the
+    // folder on screen.
+    const refreshIfVisible = ({ account_id, folder_name }: { account_id: string; folder_name: string }) => {
+      const isVisible = () =>
+        accountStore.activeAccountId === account_id && folderStore.activeFolder === folder_name;
+      if (isVisible()) messageStore.refreshFromCache(account_id, folder_name, isVisible);
+    };
+    syncStore.onNewMessages(refreshIfVisible);
+    syncStore.onFolderChanged(refreshIfVisible);
   });
 
   // Load persisted drafts whenever the active account changes.

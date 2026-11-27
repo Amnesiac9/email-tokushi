@@ -30,6 +30,11 @@ class MessageStore {
     // ── 1. Show cached data immediately ─────────────────────────────────────
     try {
       const cached = await getMessagesCached(accountId, folder, offset, limit);
+      for (const msg of cached) {
+        messageFlagsStore.syncFromImap(
+          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned, msg.is_completed,
+        );
+      }
       if (cached.length > 0) {
         this.messages = offset === 0 ? cached : [...this.messages, ...cached];
       }
@@ -76,12 +81,48 @@ class MessageStore {
     }
   }
 
+  /**
+   * Re-read the visible list from the local cache after background sync
+   * changed it (new mail, deletions, flag changes made elsewhere).  Keeps the
+   * currently loaded depth and never touches IMAP.
+   */
+  async refreshFromCache(accountId: string, folder: string, isStillActive: () => boolean) {
+    const limit = Math.max(50, this.messages.length);
+    try {
+      const cached = await getMessagesCached(accountId, folder, 0, limit);
+      if (!isStillActive()) return;
+
+      for (const msg of cached) {
+        messageFlagsStore.syncFromImap(
+          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned, msg.is_completed,
+        );
+      }
+
+      // Don't yank the message the user is reading out of the list.
+      const sel = this.selectedUid;
+      const selected = sel !== null && this.selectedBody !== null && !cached.some(m => m.uid === sel)
+        ? this.messages.find(m => m.uid === sel)
+        : undefined;
+      this.messages = selected
+        ? [...cached, selected].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+        : cached;
+      this.hasMore = cached.length >= limit;
+    } catch (e) {
+      console.error('Failed to refresh messages from cache:', e);
+    }
+  }
+
   async loadMore(accountId: string, folder: string, limit = 50) {
     if (this.loadingMore || this.loading || !this.hasMore) return;
     this.loadingMore = true;
     try {
       const offset = this.messages.length;
       const more = await getMessagesCached(accountId, folder, offset, limit);
+      for (const msg of more) {
+        messageFlagsStore.syncFromImap(
+          accountId, folder, msg.uid, msg.is_flagged, msg.is_pinned, msg.is_completed,
+        );
+      }
       if (more.length > 0) {
         const existingUids = new Set(this.messages.map(m => m.uid));
         const fresh = more.filter(m => !existingUids.has(m.uid));

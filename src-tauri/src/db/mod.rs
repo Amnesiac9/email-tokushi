@@ -11,3 +11,15 @@ pub async fn create_pool(app_dir: &Path) -> Result<SqlitePool> {
     sqlx::migrate!("src/db/migrations").run(&pool).await?;
     Ok(pool)
 }
+
+/// Fresh in-memory database with all migrations applied.
+#[cfg(test)]
+pub async fn test_pool() -> SqlitePool {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("open in-memory sqlite");
+    sqlx::migrate!("src/db/migrations").run(&pool).await.expect("run migrations");
+    pool
+}
