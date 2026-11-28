@@ -1,12 +1,15 @@
 //! The demo's people, folders and mail.  Everything is fictional; addresses
 //! use the reserved `.example` domain.
 
+use std::collections::HashMap;
+
+use base64::Engine;
 use chrono::{Duration, Local, NaiveTime, SecondsFormat, TimeZone, Utc};
 use tokushi_core::account::ProviderKind;
 use tokushi_core::provider::RemoteMessage;
 use tokushi_core::types::{Flags, Folder, TagDefinition};
 
-use crate::{DemoFile, Msg};
+use crate::{art, DemoFile, Msg};
 
 pub struct DemoAccount {
     pub id:    &'static str,
@@ -135,6 +138,7 @@ fn mail(folder: &'static str, id: &str, from: (&str, &str), subject: &str, date:
             },
             html,
             files: Vec::new(),
+            inline: HashMap::new(),
         },
     }
 }
@@ -167,6 +171,12 @@ impl B {
     fn file(mut self, name: &str, content_type: &str, data: Vec<u8>) -> Self {
         self.msg.files.push(DemoFile { name: name.into(), content_type: content_type.into(), data });
         self.msg.meta.has_attachments = true;
+        self
+    }
+    /// An inline image the body shows as `cid:<cid>`.
+    fn image(mut self, cid: &str, svg: String) -> Self {
+        let data = base64::engine::general_purpose::STANDARD.encode(svg);
+        self.msg.inline.insert(cid.into(), format!("data:image/svg+xml;base64,{data}"));
         self
     }
     fn done(self) -> (&'static str, Msg) {
@@ -242,9 +252,18 @@ fn work() -> MailboxData {
 <li>They&rsquo;d like to see the green a shade darker.</li>
 <li>The tasting notes should move to the back.</li>
 </ul>
+<table cellpadding="0" cellspacing="0" style="margin: 16px 0"><tr>
+<td style="padding-right: 12px; text-align: center; font-size: 12px; color: #666"><img src="cid:concept-a" width="150" height="190" alt="Concept A" style="border-radius: 6px"><br>A · Meadow</td>
+<td style="padding-right: 12px; text-align: center; font-size: 12px; color: #2f5d50"><img src="cid:concept-b" width="150" height="190" alt="Concept B" style="border-radius: 6px; outline: 2px solid #2f5d50; outline-offset: 2px"><br><strong>B · Evergreen (chosen)</strong></td>
+<td style="text-align: center; font-size: 12px; color: #666"><img src="cid:concept-c" width="150" height="190" alt="Concept C" style="border-radius: 6px"><br>C · Dusk</td>
+</tr></table>
 <p>Next check-in is Tuesday.</p>
 <p>Jonas</p>"#)
-            .tags(&["Client"]).to(ME_WORK).done(),
+            .tags(&["Client"]).to(ME_WORK)
+            .image("concept-a", art::tin("#e9dcc3", "#7a8f5a", "#c8d6a6", "MEADOW"))
+            .image("concept-b", art::tin("#2f5d50", "#f4efe6", "#3e7363", "EVERGREEN"))
+            .image("concept-c", art::tin("#3d3f6b", "#e8d9c4", "#9a8fc9", "DUSK"))
+            .done(),
 
         mail("inbox", "w6", LENA, "Staging site is live", day(1, 11, 5), r#"
 <p>The staging site is up with the new product pages. Image loading is much faster now that the gallery is lazy-loaded.</p>
@@ -270,6 +289,7 @@ fn work() -> MailboxData {
     <div style="font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8">The Weekly Sketch · Issue 48</div>
     <div style="font-size: 26px; font-weight: 600; margin-top: 6px">Grids that breathe</div>
   </div>
+  <img src="cid:sketch-hero" width="560" height="200" alt="" style="display: block; width: 100%; height: auto">
   <div style="background: #faf7f2; padding: 20px 24px; border-radius: 0 0 8px 8px">
     <p>This week: why generous margins make dense layouts easier to read, three ways to break a grid on purpose, and a reader&rsquo;s question about pairing a serif with a mono.</p>
     <p><strong>1. Margins first.</strong> Set the outer margins before the columns, and the columns stop fighting for space.</p>
@@ -277,7 +297,24 @@ fn work() -> MailboxData {
     <p><strong>3. Reader question.</strong> A mono pairs best with a serif that has a similar x-height.</p>
   </div>
 </div>"#)
-            .unread().to(ME_WORK).done(),
+            .unread().to(ME_WORK).image("sketch-hero", art::grid()).done(),
+
+        mail("inbox", "w15", ("Studio Ops", "ops@kumostudio.example"), "November studio report", day(2, 8, 30), r#"
+<div style="max-width: 560px">
+  <p style="font-size: 18px; font-weight: 600; margin: 0 0 4px">November at a glance</p>
+  <p style="margin: 0 0 16px; color: #666">Busiest month of the year so far, and every deadline met.</p>
+  <table cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 18px"><tr>
+    <td style="background: #eef4f1; border-radius: 8px; padding: 12px 14px; width: 33%"><div style="font-size: 22px; font-weight: 600; color: #2f5d50">71</div><div style="font-size: 12px; color: #666">deliverables shipped</div></td>
+    <td style="width: 10px"></td>
+    <td style="background: #fdf3e7; border-radius: 8px; padding: 12px 14px; width: 33%"><div style="font-size: 22px; font-weight: 600; color: #b9702e">4</div><div style="font-size: 12px; color: #666">new clients</div></td>
+    <td style="width: 10px"></td>
+    <td style="background: #eef1f8; border-radius: 8px; padding: 12px 14px; width: 33%"><div style="font-size: 22px; font-weight: 600; color: #3d5a80">98%</div><div style="font-size: 12px; color: #666">on time</div></td>
+  </tr></table>
+  <p style="font-weight: 600; margin: 0 0 8px">Deliverables per month</p>
+  <img src="cid:report-chart" width="520" height="210" alt="Bar chart of deliverables per month, rising to 71 in November" style="max-width: 100%; height: auto; border: 1px solid #e6e8ea; border-radius: 8px">
+  <p style="color: #666; font-size: 13px">Full numbers are in the shared drive. Questions? Just reply.</p>
+</div>"#)
+            .tags(&["Internal"]).to(ME_WORK).image("report-chart", art::chart()).done(),
 
         mail("inbox", "w10", AIKO, "Copy for the about page", day(5, 10, 15), r#"
 <p>Hi Alex,</p>
@@ -377,17 +414,79 @@ fn home() -> MailboxData {
             .unread().to(ME_HOME).done(),
 
         mail("inbox", "h2", ("Lantern Books", "orders@lanternbooks.example"), "Your order has shipped", ago(240), r#"
-<p>Good news! Your order is on its way.</p>
-<p><strong>A Field Guide to Clouds</strong> · paperback<br>Expected delivery: Thursday</p>"#)
-            .to(ME_HOME).done(),
+<table cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; border: 1px solid #ece6dc; border-radius: 10px; overflow: hidden">
+  <tr><td style="background: #3d5a80; color: #fdf6e3; padding: 18px 24px; font-family: Georgia, serif; font-size: 20px">Lantern Books</td></tr>
+  <tr><td style="padding: 22px 24px 8px">
+    <p style="font-size: 18px; font-weight: 600; margin: 0 0 6px">Good news, Alex! Your order is on its way.</p>
+    <p style="margin: 0; color: #666">Order #48213 · Expected delivery Thursday</p>
+  </td></tr>
+  <tr><td style="padding: 16px 24px">
+    <table cellpadding="0" cellspacing="0" width="100%"><tr>
+      <td width="110" valign="top"><img src="cid:book-cover" width="96" height="137" alt="A Field Guide to Clouds" style="border-radius: 3px; box-shadow: 0 2px 6px rgba(0,0,0,0.2)"></td>
+      <td valign="top" style="padding-left: 8px">
+        <div style="font-weight: 600">A Field Guide to Clouds</div>
+        <div style="color: #666; font-size: 13px">Paperback · Qty 1</div>
+        <div style="margin-top: 8px; font-weight: 600">$18.00</div>
+      </td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding: 0 24px 6px">
+    <table cellpadding="0" cellspacing="0" width="100%" style="border-top: 1px solid #ece6dc; font-size: 14px">
+      <tr><td style="padding-top: 10px; color: #666">Subtotal</td><td align="right" style="padding-top: 10px">$18.00</td></tr>
+      <tr><td style="color: #666">Shipping</td><td align="right">Free</td></tr>
+      <tr><td style="padding-top: 6px; font-weight: 600">Total</td><td align="right" style="padding-top: 6px; font-weight: 600">$18.00</td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding: 18px 24px 24px">
+    <a href="https://lanternbooks.example/orders/48213" style="display: inline-block; background: #e0a458; color: #1f2a2a; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 6px">Track your package</a>
+  </td></tr>
+</table>
+<p style="font-size: 12px; color: #999; max-width: 560px">You're getting this because you ordered from Lantern Books. Happy reading!</p>"#)
+            .to(ME_HOME).image("book-cover", art::book()).done(),
+
+        mail("inbox", "h8", ("Coastline Rail", "news@coastlinerail.example"), "Autumn escapes by the sea", day(1, 7, 15), r#"
+<table cellpadding="0" cellspacing="0" width="100%" style="max-width: 600px; background: #fffaf3">
+  <tr><td><img src="cid:coast-hero" width="600" height="260" alt="Sunset over the sea" style="display: block; width: 100%; height: auto"></td></tr>
+  <tr><td style="padding: 24px 28px 8px">
+    <div style="font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: #c96f4a">Autumn timetable</div>
+    <div style="font-size: 26px; font-weight: 700; color: #2b2a33; margin: 6px 0 10px">Slow weekends by the sea</div>
+    <p style="color: #4d4b55; margin: 0">Golden light, quiet beaches and warm caf&eacute;s. Our autumn timetable adds an extra morning train to the coast every Saturday.</p>
+  </td></tr>
+  <tr><td style="padding: 16px 20px">
+    <table cellpadding="0" cellspacing="0" width="100%"><tr>
+      <td width="50%" valign="top" style="padding: 8px">
+        <img src="cid:card-forest" width="300" height="150" alt="Pine forest" style="width: 100%; height: auto; border-radius: 8px">
+        <div style="font-weight: 600; margin-top: 8px; color: #2b2a33">The pine coast trail</div>
+        <div style="font-size: 13px; color: #6b6875">A gentle 9 km walk from the station.</div>
+      </td>
+      <td width="50%" valign="top" style="padding: 8px">
+        <img src="cid:card-lake" width="300" height="150" alt="A lake with a sailing boat" style="width: 100%; height: auto; border-radius: 8px">
+        <div style="font-weight: 600; margin-top: 8px; color: #2b2a33">Lakeside day trip</div>
+        <div style="font-size: 13px; color: #6b6875">Boats run until the end of October.</div>
+      </td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding: 8px 28px 28px">
+    <a href="https://coastlinerail.example/autumn" style="display: inline-block; background: #3d5a80; color: #ffffff; text-decoration: none; font-weight: 600; padding: 11px 20px; border-radius: 24px">See the autumn timetable</a>
+  </td></tr>
+  <tr><td style="padding: 16px 28px; background: #f3ece1; font-size: 12px; color: #8a8692">Coastline Rail · You're receiving this because you signed up for travel news.</td></tr>
+</table>"#)
+            .unread().to(ME_HOME)
+            .image("coast-hero", art::coast())
+            .image("card-forest", art::forest())
+            .image("card-lake", art::lake())
+            .done(),
 
         mail("inbox", "h3", ("Riverside Library", "holds@riversidelibrary.example"), "3 holds are ready for pickup", day(1, 8, 0), r#"
 <p>Three items you reserved are waiting at the front desk. They&rsquo;ll be held for 7 days.</p>"#)
             .to(ME_HOME).done(),
 
         mail("inbox", "h4", ("Photo Club", "club@photowalk.example"), "November meetup: night photography", day(2, 19, 10), r#"
-<p>This month we&rsquo;re heading to the harbour after sunset. Bring a tripod and a warm jacket!</p>"#)
-            .unread().to(ME_HOME).done(),
+<p>This month we&rsquo;re heading to the harbour after sunset. Bring a tripod and a warm jacket!</p>
+<p>Here&rsquo;s the members&rsquo; favourite from last year&rsquo;s night walk:</p>
+<img src="cid:harbour" width="600" height="280" alt="The harbour at night under a crescent moon" style="max-width: 100%; height: auto; border-radius: 8px">
+<p style="color: #666; font-size: 13px">Meet at the pier, 6:30 PM on Saturday.</p>"#)
+            .unread().to(ME_HOME).image("harbour", art::harbour()).done(),
 
         mail("inbox", "h5", ("Rosa Rivera", "rosa@hoshi.example"), "The miso soup recipe", day(4, 12, 30), r#"
 <p>Here&rsquo;s the recipe you asked for. The secret is to add the miso at the very end, off the heat.</p>
@@ -400,7 +499,10 @@ fn home() -> MailboxData {
             .file("receipt-november.txt", "text/plain", text("Maple Street Apartments\nReceipt: November rent\nPaid in full. Thank you!\n"))
             .done(),
 
+        // A web image, so the email shows the "images blocked" bar (in the
+        // demo the address doesn't exist, so "Show images" shows nothing).
         mail("inbox", "h7", ("Harbor Running Club", "results@harborrunning.example"), "Results from Sunday’s 10K", day(9, 18, 0), r#"
+<img src="https://harborrunning.example/photos/finish-line.jpg" width="560" alt="Runners at the finish line" style="max-width: 100%">
 <p>Great run, everyone! Your time: <strong>52:18</strong>, a new personal best.</p>"#)
             .to(ME_HOME).done(),
 

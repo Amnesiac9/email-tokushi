@@ -7,6 +7,7 @@
 //! drafts and sending all work, and are forgotten when the app quits.  Each
 //! launch re-dates the messages relative to now, so "Today" stays today.
 
+mod art;
 mod data;
 
 use std::collections::{HashMap, HashSet};
@@ -92,9 +93,11 @@ pub(crate) struct DemoFile {
 }
 
 pub(crate) struct Msg {
-    pub meta:  RemoteMessage,
-    pub html:  String,
-    pub files: Vec<DemoFile>,
+    pub meta:   RemoteMessage,
+    pub html:   String,
+    pub files:  Vec<DemoFile>,
+    /// Inline images: `cid` → `data:` URI.
+    pub inline: HashMap<String, String>,
 }
 
 struct Mailbox {
@@ -184,7 +187,7 @@ impl MailProvider for DemoProvider {
         let flags: Vec<_> = metas
             .iter()
             .filter(|m| cached.get(&m.remote_id).is_some_and(|f| *f != m.flags))
-            .map(|m| (m.remote_id.clone(), m.flags.clone()))
+            .map(|m| (m.remote_id.clone(), m.flags))
             .collect();
         let gone: Vec<String> = cached.keys().filter(|id| !server.contains(id.as_str())).cloned().collect();
 
@@ -203,7 +206,7 @@ impl MailProvider for DemoProvider {
         let m = mb.find(msg)?;
         Ok(FetchedBody {
             body:          MessageBody { html: Some(m.html.clone()), text: None },
-            inline_images: HashMap::new(),
+            inline_images: m.inline.clone(),
             attachments:   Some(file_list(&m.files)),
         })
     }
@@ -360,6 +363,7 @@ fn outgoing(id: &str, msg: &OutgoingMessage) -> Msg {
             cc:                  Some(msg.cc_address.clone()),
         },
         html,
+        inline: HashMap::new(),
         files: msg
             .attachments
             .iter()
@@ -394,6 +398,9 @@ mod tests {
                 assert!(ids.insert(&msg.meta.remote_id), "duplicate id {}", msg.meta.remote_id);
                 assert!(!msg.meta.preview.is_empty());
                 assert!(msg.meta.from_address.ends_with(".example"), "{} isn't fictional", msg.meta.from_address);
+                for cid in msg.html.split("cid:").skip(1).map(|r| r.split('"').next().unwrap()) {
+                    assert!(msg.inline.contains_key(cid), "{} shows cid:{cid} but has no such image", msg.meta.remote_id);
+                }
             }
         }
     }
