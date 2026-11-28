@@ -158,6 +158,8 @@ pub fn run() {
             // Dev builds register the URL scheme at runtime; installers do it at install time.
             #[cfg(debug_assertions)]
             app.deep_link().register("tokushi").ok();
+            #[cfg(all(debug_assertions, target_os = "linux"))]
+            dev_desktop_entry(app);
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
@@ -168,6 +170,29 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");
+}
+
+/// Desktop docks (GNOME on Wayland especially) take a window's icon from the
+/// `.desktop` entry matching its app id, not from the window.  An installed
+/// package ships one; a dev build writes its own, pointing at the repo icon.
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn dev_desktop_entry(app: &tauri::App) {
+    let (Ok(dir), Ok(exe)) = (app.path().data_dir(), std::env::current_exe()) else { return };
+    let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.png");
+    // The window's app id is the binary name; `StartupWMClass` covers X11.
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Tokushi (dev)\nExec=\"{}\"\nIcon={icon}\n\
+         StartupWMClass=tokushi\nTerminal=false\nNoDisplay=true\n",
+        exe.display()
+    );
+    let path = dir.join("applications/tokushi.desktop");
+    // Rewriting an unchanged file would still make the desktop rescan its apps.
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+        let _ = std::fs::create_dir_all(dir.join("applications"));
+        if let Err(e) = std::fs::write(&path, entry) {
+            tracing::warn!("couldn't write {}: {e}", path.display());
+        }
+    }
 }
 
 /// Log to stderr.  Override with `RUST_LOG`, e.g. `RUST_LOG=tokushi=trace`.
