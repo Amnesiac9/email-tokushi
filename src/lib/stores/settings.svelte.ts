@@ -99,6 +99,8 @@ function load(): StorageShape {
   const general = { ...DEFAULTS.general, ...(stored?.general ?? {}) };
   // Briefly saved as 'system' before the app had its own theme.
   if ((general.emailTheme as string) === 'system') general.emailTheme = 'app';
+  // Brass was briefly called Graphite.
+  if ((general.colorTheme as string) === 'graphite') general.colorTheme = 'brass';
   if (!THEMES.some(t => t.id === general.colorTheme)) general.colorTheme = DEFAULT_THEME;
   return {
     defaultAccountId: stored?.defaultAccountId ?? null,

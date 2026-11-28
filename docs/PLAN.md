@@ -79,7 +79,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Tray | System tray icon (Show, Check for new mail, Quit); closing the window hides it in the tray (setting, on by default); minimize to tray (setting, off; not possible on Wayland); Ctrl+Q quits; a second launch shows the window | ✅ Done 2026-11-27 |
 | 7 | Push sync: IMAP IDLE on each IMAP account's Inbox (own connection; quiet Inbox sync on each change; off for manual accounts). Graph stays on delta polling | ✅ Done 2026-11-27 for IMAP (live: IDLE connection seen on Zoho; arrival of new mail not yet watched) |
 | Packaging | `npm run tauri build` makes `.deb`, `.rpm` and AppImage (description, category, `%u` for `tokushi://` links, hicolor icons 32–512, deb/rpm depends on libsecret) | ✅ Done 2026-11-27 (.deb inspected; not yet installed and run) |
-| Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Graphite, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
+| Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Brass, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
 | OSS | Open-source release prep (see **Open-source release**) | Next |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
