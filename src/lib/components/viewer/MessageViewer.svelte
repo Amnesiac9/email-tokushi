@@ -49,7 +49,7 @@
   const selectedFrame = $derived.by(() => {
     const body = messageStore.selectedBody;
     return body
-      ? emailDocument(body, messageStore.selectedImages, { dark: darkMode, remoteContent: remoteAllowed })
+      ? emailDocument(body, messageStore.selectedImages, { dark: darkMode, remoteContent: remoteAllowed, palette: settingsStore.emailPalette })
       : null;
   });
 
@@ -216,7 +216,7 @@
           </span>
         </div>
       {:else}
-        <EmailWebView html={selectedFrame?.html ?? ''} {darkMode} accountId={messageStore.selectedMessage?.account_id} />
+        <EmailWebView html={selectedFrame?.html ?? ''} {darkMode} darkBg={settingsStore.emailPalette.bg} accountId={messageStore.selectedMessage?.account_id} />
       {/if}
     </div>
 

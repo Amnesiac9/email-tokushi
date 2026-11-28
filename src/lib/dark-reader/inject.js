@@ -1,18 +1,21 @@
 (function () {
   'use strict';
 
+  // Colours of the app's colour theme (set by emailHtml.ts before this runs).
+  const theme = window.__tokushiTheme || { bg: '#1a1c1e', fg: '#e8e3dc', link: '#c8a882', visited: '#b89468' };
+
   // Inject a baseline dark style immediately — prevents any flash
   const baseStyle = document.createElement('style');
   baseStyle.id = '__tokushi_dark';
   baseStyle.textContent = `
     :root { color-scheme: dark !important; }
     html, body {
-      background: #1a1c1e !important;
-      color: #e8e3dc !important;
+      background: ${theme.bg} !important;
+      color: ${theme.fg} !important;
     }
     * { border-color: rgba(255,255,255,0.08) !important; }
-    a { color: #c8a882 !important; }
-    a:visited { color: #b89468 !important; }
+    a { color: ${theme.link} !important; }
+    a:visited { color: ${theme.visited} !important; }
   `;
   (document.head || document.documentElement).prepend(baseStyle);
 
@@ -139,10 +142,10 @@
 
   function applyDarkMode(root) {
     // Force document-level background
-    document.documentElement.style.setProperty('background', '#1a1c1e', 'important');
+    document.documentElement.style.setProperty('background', theme.bg, 'important');
     if (document.body) {
-      document.body.style.setProperty('background', '#1a1c1e', 'important');
-      document.body.style.setProperty('color', '#e8e3dc', 'important');
+      document.body.style.setProperty('background', theme.bg, 'important');
+      document.body.style.setProperty('color', theme.fg, 'important');
     }
 
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);

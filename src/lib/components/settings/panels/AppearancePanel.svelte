@@ -1,5 +1,12 @@
 <script lang="ts">
   import { settingsStore, type AppTheme, type EmailTheme } from '$lib/stores/settings.svelte';
+  import { THEMES, themeOption } from '$lib/themes';
+
+  const modes: { value: AppTheme; label: string }[] = [
+    { value: 'system', label: 'System' },
+    { value: 'light',  label: 'Light' },
+    { value: 'dark',   label: 'Dark' },
+  ];
 </script>
 
 <div class="panel">
@@ -9,19 +16,45 @@
     <h3 class="group-title">Theme</h3>
     <div class="setting-row">
       <div class="setting-info">
-        <span class="setting-label">App theme</span>
+        <span class="setting-label">Mode</span>
         <span class="setting-desc">Light, dark, or follow your system's dark mode setting.</span>
       </div>
       <div class="setting-control">
-        <select
-          class="select-input"
-          value={settingsStore.general.appTheme}
-          onchange={(e) => settingsStore.setGeneral({ appTheme: (e.target as HTMLSelectElement).value as AppTheme })}
-        >
-          <option value="system">System</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
+        <div class="segmented" role="radiogroup" aria-label="Mode">
+          {#each modes as m (m.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={settingsStore.general.appTheme === m.value}
+              class:active={settingsStore.general.appTheme === m.value}
+              onclick={() => settingsStore.setGeneral({ appTheme: m.value })}
+            >{m.label}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Color theme</span>
+        <span class="setting-desc">{themeOption(settingsStore.general.colorTheme).label}: tints the app's surfaces and accent color, in light and dark.</span>
+      </div>
+      <div class="setting-control">
+        <div class="swatches" role="radiogroup" aria-label="Color theme">
+          {#each THEMES as t (t.id)}
+            <button
+              type="button"
+              role="radio"
+              class="swatch"
+              aria-checked={settingsStore.general.colorTheme === t.id}
+              aria-label={t.label}
+              title={t.label}
+              class:active={settingsStore.general.colorTheme === t.id}
+              style:--sw-1={t.swatch[0]}
+              style:--sw-2={t.swatch[1]}
+              onclick={() => settingsStore.setGeneral({ colorTheme: t.id })}
+            ></button>
+          {/each}
+        </div>
       </div>
     </div>
     <div class="setting-row">
@@ -82,4 +115,57 @@
 
 <style>
   @import '../settings-shared.css';
+
+  .segmented {
+    display: inline-flex;
+    padding: 2px;
+    gap: 2px;
+    border-radius: 7px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-muted);
+  }
+  .segmented button {
+    padding: 4px 12px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .segmented button:hover { color: var(--text-primary); }
+  .segmented button.active {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+  .swatch {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    border: 2px solid var(--border-muted);
+    overflow: hidden;
+    cursor: pointer;
+    background: linear-gradient(135deg, var(--sw-1) 0% 50%, var(--sw-2) 50% 100%);
+  }
+  .swatch:hover { border-color: var(--border-strong); }
+  .swatch.active {
+    border-color: var(--text-primary);
+    box-shadow: 0 0 0 2px var(--accent-dim);
+  }
+  .segmented button:focus-visible,
+  .swatch:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
 </style>

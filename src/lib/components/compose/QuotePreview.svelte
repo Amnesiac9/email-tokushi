@@ -32,7 +32,7 @@
   // Remote images only if the original's are allowed (see the viewer).
   const remoteContent = $derived(messageStore.remoteAllowed(messageStore.find(messageId)));
   const doc = $derived(
-    quote === null ? null : emailDocument({ html: quote }, images, { dark, remoteContent, extraScript: HEIGHT_REPORTER })?.html
+    quote === null ? null : emailDocument({ html: quote }, images, { dark, remoteContent, extraScript: HEIGHT_REPORTER, palette: settingsStore.emailPalette })?.html
   );
 
   let frame  = $state<HTMLIFrameElement | null>(null);
@@ -61,7 +61,7 @@
     scrolling="no"
     tabindex="-1"
     style:height="{height || 120}px"
-    style:background={dark ? '#1a1c1e' : '#ffffff'}
+    style:background={dark ? settingsStore.emailPalette.bg : '#ffffff'}
     sandbox="allow-scripts"
   ></iframe>
 {:else if failed}

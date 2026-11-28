@@ -9,6 +9,13 @@
       body { background: #1a1c1e; margin: 0; overflow: hidden; }
       @media (prefers-color-scheme: light) { body { background: #ffffff; } }
     </style>
+    <script>
+      // The theme's background from last time, so the window doesn't flash.
+      try {
+        var bg = localStorage.getItem('tokushi.paint');
+        if (bg) document.documentElement.style.background = bg;
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

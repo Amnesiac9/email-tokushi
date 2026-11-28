@@ -1,9 +1,11 @@
 <script lang="ts">
   import { openEmailLink } from '$lib/links';
 
-  let { html, darkMode = false, accountId }: {
+  let { html, darkMode = false, darkBg = '#1a1c1e', accountId }: {
     html:       string;
     darkMode?:  boolean;
+    /** The frame's background while dark (the colour theme's). */
+    darkBg?:    string;
     /** Account the email is in (mailto: links write from it). */
     accountId?: string;
   } = $props();
@@ -85,7 +87,7 @@
       title="Email content"
       srcdoc={html}
       class="email-frame"
-      style:background={darkMode ? '#1a1c1e' : '#ffffff'}
+      style:background={darkMode ? darkBg : '#ffffff'}
       style:visibility={ready ? 'visible' : 'hidden'}
       sandbox="allow-scripts"
       onload={onLoad}

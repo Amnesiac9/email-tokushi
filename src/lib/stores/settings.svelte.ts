@@ -3,6 +3,7 @@ import type { MessageSort } from '$lib/api';
 import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
 import { normalizeEmailColors } from '$lib/emailColors';
 import { DEFAULT_VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
+import { DEFAULT_THEME, THEMES, themeOption, type ColorTheme, type EmailDarkPalette } from '$lib/themes';
 
 /** App colour theme: follow the OS, or force light / dark. */
 export type AppTheme = 'system' | 'light' | 'dark';
@@ -35,8 +36,16 @@ export interface GeneralSettings {
   remoteImages:          'ask' | 'always';
   /** Senders (lower-case addresses) whose emails always load remote images. */
   imageSenders:          string[];
+  /**
+   * Received attachments can't be opened, saved or forwarded (names are
+   * still shown).  The backend enforces it too: it reads this key from the
+   * saved `settings` pref (`MailService::attachments_blocked`).
+   */
+  blockAttachments:      boolean;
   dateFormat:            'relative' | 'absolute';
   appTheme:              AppTheme;
+  /** Colour tint (src/lib/themes.ts), independent of light / dark. */
+  colorTheme:            ColorTheme;
   emailTheme:            EmailTheme;
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
@@ -73,8 +82,10 @@ const DEFAULTS: StorageShape = {
     viewerActions:        DEFAULT_VIEWER_ACTIONS,
     remoteImages:         'ask',
     imageSenders:         [],
+    blockAttachments:     false,
     dateFormat:           'relative',
     appTheme:             'system',
+    colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
     listSort:             'newest',
     closeToTray:          true,
@@ -88,6 +99,7 @@ function load(): StorageShape {
   const general = { ...DEFAULTS.general, ...(stored?.general ?? {}) };
   // Briefly saved as 'system' before the app had its own theme.
   if ((general.emailTheme as string) === 'system') general.emailTheme = 'app';
+  if (!THEMES.some(t => t.id === general.colorTheme)) general.colorTheme = DEFAULT_THEME;
   return {
     defaultAccountId: stored?.defaultAccountId ?? null,
     general,
@@ -158,6 +170,11 @@ class SettingsStore {
   get emailDark(): boolean {
     const theme = this.general.emailTheme;
     return theme === 'app' ? this.appDark : theme === 'dark';
+  }
+
+  /** Colours for emails shown dark, from the colour theme. */
+  get emailPalette(): EmailDarkPalette {
+    return themeOption(this.general.colorTheme).dark;
   }
 
   // ── Per-account settings ───────────────────────────────────────────────────

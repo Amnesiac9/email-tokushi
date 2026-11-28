@@ -2,6 +2,7 @@
   import AppShell from '$lib/components/layout/AppShell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
+  import { DEFAULT_THEME } from '$lib/themes';
 
   // What closing / minimizing the window does (the backend handles the window).
   $effect(() => {
@@ -17,9 +18,19 @@
     }
   }
 
-  // Palette switch: app.css keys the light colours off `data-theme`.
+  // Palette switch: app.css keys the light colours off `data-theme` and the
+  // colour theme off `data-tint` (none for the default, Washi).
   $effect(() => {
-    document.documentElement.dataset.theme = settingsStore.appDark ? 'dark' : 'light';
+    const root = document.documentElement;
+    root.dataset.theme = settingsStore.appDark ? 'dark' : 'light';
+    const tint = settingsStore.general.colorTheme;
+    if (tint === DEFAULT_THEME) delete root.dataset.tint;
+    else root.dataset.tint = tint;
+    // index.html paints this before the app loads next time.
+    root.style.background = '';
+    try {
+      localStorage.setItem('tokushi.paint', getComputedStyle(root).getPropertyValue('--bg-base').trim());
+    } catch { /* first paint just uses the default */ }
   });
 </script>
 

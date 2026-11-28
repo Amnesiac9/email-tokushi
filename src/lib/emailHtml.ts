@@ -11,6 +11,7 @@
 //  3. The frame is sandboxed without same-origin access (EmailWebView).
 
 import darkReaderScript from '$lib/dark-reader/inject.js?raw';
+import { THEMES, type EmailDarkPalette } from '$lib/themes';
 
 // ── Layout reset injected into every email ───────────────────────────────────
 // Image and table caps are plain defaults (no !important) so an email's own
@@ -218,6 +219,8 @@ export interface EmailFrameOptions {
   remoteContent:  boolean;
   /** Another of Tokushi's scripts to run in the frame. */
   extraScript?:   string;
+  /** Colours for `dark` (the colour theme's); default: the original palette. */
+  palette?:       EmailDarkPalette;
 }
 
 /** A frame document: cleaned email, policy, theme, and Tokushi's scripts. */
@@ -237,9 +240,11 @@ function frameDocument(doc: Document, opts: EmailFrameOptions): string {
     head.appendChild(s);
   };
   if (opts.dark) {
+    const p = opts.palette ?? THEMES[0].dark;
     add('<meta name="color-scheme" content="dark">');
     add(`<style id="__tokushi_reset">${LAYOUT_RESET}</style>`);
-    add('<style id="__tokushi_dark_base">html, body { background: #1a1c1e !important; color: #e8e3dc !important; }</style>');
+    add(`<style id="__tokushi_dark_base">html, body { background: ${p.bg} !important; color: ${p.fg} !important; }</style>`);
+    script('__tokushi_theme', `window.__tokushiTheme = ${JSON.stringify(p)};`);
     script('__tokushi_dark_reader', darkReaderScript);
   } else {
     add('<meta name="color-scheme" content="light only">');
