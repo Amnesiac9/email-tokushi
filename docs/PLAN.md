@@ -81,6 +81,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Packaging | `npm run tauri build` makes `.deb`, `.rpm` and AppImage (description, category, `%u` for `tokushi://` links, hicolor icons 32–512, deb/rpm depends on libsecret) | ✅ Done 2026-11-27 (.deb inspected; not yet installed and run) |
 | Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Brass, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
+| Report | Report junk / Report phishing / Not junk (message and multi-select menus, reading-pane Report button; undo). Outlook: Graph `reportMessage` (tells Microsoft; plain move where unavailable). IMAP: `$Junk` / `$Phishing` / `$NotJunk` keywords, then the move to Junk that Gmail / Zoho filters learn from. Every web link in an email now asks first, showing where it really goes (Safe Links / Google redirects unwrapped) with warnings for text naming another site, look-alike characters and `user@` addresses | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
 | OSS | Open-source release prep (see **Open-source release**): license, notices, README, workflows and secrets scan done; screenshot (take it in `npm run demo`) and first CI run left | In progress |
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
@@ -295,6 +296,16 @@ Behaviour worth knowing:
   and near-black/white greys (the reader's default text colour) and darkens
   pale tints, since HTML copied from a dark-mode view bakes in colours that
   vanish on white and that Outlook's dark mode turns dark.
+- **Reporting.** `report_message(id, kind)` moves to Junk (junk, phishing)
+  or the Inbox (not junk) through `MailProvider::report_message` and returns
+  a `DeletedMessage` token, so undo is `undo_delete`. Graph may file a
+  report somewhere other than the folder asked for (e.g. phishing in Deleted
+  Items): the provider returns where it went, and the service tracks it
+  there. Frontend: `messageStore.report` (shares `removeMany`),
+  `reportItems` in `src/lib/messageActions.ts`.
+- **Links.** `openEmailLink` always confirms web links (`LinkWarning.svelte`);
+  `src/lib/linkCheck.ts` works out the real destination and the warnings.
+  The wrapper's address (Safe Links) is what opens, so its checks still run.
 - **Prefs safety.** `writePref` does nothing until `loadPersistedState`
   succeeded, and the stores that save whole blobs (settings, folder prefs,
   tag lists, list prefs) only save once hydrated. A dev hot reload of a

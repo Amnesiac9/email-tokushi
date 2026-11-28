@@ -5,12 +5,24 @@
   import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
   import MessageActionBar from './MessageActionBar.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
+  import { reportItems } from '$lib/messageActions';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import { emailDocument } from '$lib/emailHtml';
   import type { MessageSummary } from '$lib/api';
+
+  /** Report junk / phishing (or Not junk) for the selected rows. */
+  function openReportMenu(e: MouseEvent) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    contextMenu.open(
+      new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom + 4 }),
+      reportItems(messageStore.selectedIds()),
+    );
+  }
 
   // ── Full-pane new-email compose ───────────────────────────────────────────────
   /** True when the active draft is a brand-new email (not a reply). */
@@ -110,6 +122,10 @@
         </button>
         <button class="toolbar-btn" onclick={() => messageStore.setReadMany(messageStore.selectedIds(), false)}>
           Mark as unread
+        </button>
+        <button class="toolbar-btn" onclick={openReportMenu}>
+          <Icon name="shield" size={13} />
+          <span>Report</span>
         </button>
         <button class="toolbar-btn toolbar-btn-delete" onclick={() => messageStore.removeSelected()} title="Delete (Del)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

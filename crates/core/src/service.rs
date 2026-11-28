@@ -15,7 +15,7 @@ use crate::store::Store;
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
+    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -421,15 +421,28 @@ impl MailService {
         to_folder_id: &str,
         internet_message_id: Option<&str>,
     ) -> ApiResult<Option<String>> {
-        if let Some(id) = provider.move_message(mref, to_folder_id).await? {
-            return Ok(Some(id));
+        let moved = provider.move_message(mref, to_folder_id).await?;
+        Ok(self.track_moved(provider, moved, to_folder_id, internet_message_id).await)
+    }
+
+    /// The moved message's id in `to_folder_id`: `moved` when the provider
+    /// reported it, else found by Message-ID.
+    async fn track_moved(
+        &self,
+        provider: &Arc<dyn MailProvider>,
+        moved: Option<String>,
+        to_folder_id: &str,
+        internet_message_id: Option<&str>,
+    ) -> Option<String> {
+        if moved.is_some() {
+            return moved;
         }
-        let Some(mid) = internet_message_id else { return Ok(None) };
+        let mid = internet_message_id?;
         match provider.find_message(to_folder_id, mid).await {
-            Ok(found) => Ok(found),
+            Ok(found) => found,
             Err(e) => {
                 tracing::debug!(error = %format!("{e:#}"), "couldn't find the moved message");
-                Ok(None)
+                None
             }
         }
     }
@@ -495,10 +508,58 @@ impl MailService {
         }))
     }
 
+    /// Report a message as junk or phishing (it moves to Junk) or as not junk
+    /// (it moves to the Inbox).  Returns what `undo_delete` needs to move it
+    /// back, or `None` when it didn't move.
+    pub async fn report_message(&self, id: i64, kind: ReportKind) -> ApiResult<Option<DeletedMessage>> {
+        let msg = self.cached(id).await?;
+        let account_id = msg.summary.account_id.clone();
+        let provider = self.provider(&account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
+        let (special, missing) = match kind {
+            ReportKind::Junk | ReportKind::Phishing => ("Junk", "This account has no Junk folder."),
+            ReportKind::NotJunk => ("Inbox", "This account has no Inbox."),
+        };
+        let dest = self.store.folder_by_special_use(&account_id, special).await?.ok_or_else(|| ApiError::invalid(missing))?;
+
+        let reported = provider.report_message(&mref, kind, &dest.id).await?;
+        if reported.folder_id == mref.folder_id {
+            return Ok(None);
+        }
+        // Graph may file it somewhere else (e.g. phishing in Deleted Items).
+        let known = self.store.folders(&account_id).await?.iter().any(|f| f.id == reported.folder_id);
+        let mid = msg.summary.internet_message_id.as_deref();
+        let moved_id = match known {
+            true => self.track_moved(&provider, reported.remote_id, &reported.folder_id, mid).await,
+            false => None,
+        };
+        let kept = match &moved_id {
+            Some(remote_id) => self.store.move_local(id, &reported.folder_id, remote_id).await.is_ok(),
+            None => false,
+        };
+        if !kept {
+            self.store.delete_message(id).await?;
+        }
+        self.folder_changed(&account_id, &mref.folder_id);
+        if !known {
+            self.sync.trigger(&account_id, Trigger::All).await;
+            return Ok(None);
+        }
+        self.folder_changed(&account_id, &reported.folder_id);
+        self.sync.trigger(&account_id, Trigger::Folder(reported.folder_id.clone())).await;
+        Ok(Some(DeletedMessage {
+            account_id,
+            folder_id: mref.folder_id,
+            trash_folder_id: reported.folder_id,
+            message_id: kept.then_some(id),
+            internet_message_id: msg.summary.internet_message_id,
+        }))
+    }
+
     /// Move a deleted message back from Trash to where it was.
     pub async fn undo_delete(&self, deleted: DeletedMessage) -> ApiResult<()> {
         let provider = self.provider(&deleted.account_id).await?;
-        let gone = || ApiError::not_found("The message is no longer in Trash.");
+        let gone = || ApiError::not_found("The message is no longer where it was moved to.");
 
         // The row moved with it: move it back the same way.
         if let Some(id) = deleted.message_id {
@@ -831,3 +892,7 @@ mod attachment_block_tests {
         assert!(!blocks_attachments(&json!({})));
     }
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

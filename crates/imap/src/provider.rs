@@ -9,10 +9,10 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tokushi_core::account::ServerConfig;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
-    SyncSink,
+    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, Reported,
+    SyncRequest, SyncSink,
 };
-use tokushi_core::types::{Folder, MessageAttachment};
+use tokushi_core::types::{Folder, MessageAttachment, ReportKind};
 use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
@@ -197,19 +197,45 @@ impl MailProvider for ImapProvider {
             let (folder, dest) = (folder.clone(), dest.clone());
             Box::pin(async move {
                 s.select(&folder).await.context("SELECT")?;
-                let caps = s.capabilities().await.context("CAPABILITY")?;
-                if caps.has_str("MOVE") {
-                    s.uid_mv(uid.to_string(), &dest).await.context("UID MOVE")?;
-                } else {
-                    s.uid_copy(uid.to_string(), &dest).await.context("UID COPY")?;
-                    store_flag(s, uid, "\\Deleted", true).await?;
-                    expunge(s, uid, caps.has_str("UIDPLUS")).await?;
+                move_uid(s, uid, &dest).await
+            })
+        })
+        .await?;
+        Ok(None)
+    }
+
+    /// Junk keywords (RFC 9051 `$Junk`, `$NotJunk`, `$Phishing`) where the
+    /// folder takes them, then the move, which is what server filters
+    /// (Gmail, Zoho, Dovecot) learn from.
+    async fn report_message(&self, msg: &MessageRef, kind: ReportKind, to_folder_id: &str) -> Result<Reported> {
+        let (folder, uid, dest) = (msg.folder_id.clone(), parse_uid(msg)?, to_folder_id.to_string());
+        let (add, remove) = match kind {
+            ReportKind::Junk     => ("$Junk", "$NotJunk"),
+            ReportKind::Phishing => ("$Junk $Phishing", "$NotJunk"),
+            ReportKind::NotJunk  => ("$NotJunk", "$Junk $Phishing"),
+        };
+        self.run(WRITE_TIMEOUT, |s| {
+            let (folder, dest) = (folder.clone(), dest.clone());
+            Box::pin(async move {
+                let mailbox = s.select(&folder).await.context("SELECT")?;
+                if mailbox.permanent_flags.iter().any(|f| matches!(f, async_imap::types::Flag::MayCreate)) {
+                    // Only a hint for the filter: a server that refuses the
+                    // keywords still gets the move.
+                    for (flags, on) in [(add, true), (remove, false)] {
+                        if let Err(e) = store_flag(s, uid, flags, on).await {
+                            tracing::debug!(error = %format!("{e:#}"), flags, "couldn't store junk keywords");
+                        }
+                    }
+                }
+                if folder != dest {
+                    move_uid(s, uid, &dest).await?;
                 }
                 Ok(())
             })
         })
         .await?;
-        Ok(None)
+        let remote_id = (msg.folder_id == to_folder_id).then(|| msg.remote_id.clone());
+        Ok(Reported { folder_id: to_folder_id.to_string(), remote_id })
     }
 
     /// Tags as keywords where the folder accepts new ones; otherwise they
@@ -420,6 +446,20 @@ async fn store_flag(session: &mut ImapSession, uid: u32, flag: &str, add: bool) 
         .await;
     for r in responses {
         r.context("UID STORE")?;
+    }
+    Ok(())
+}
+
+/// Move a message out of the selected folder (`MOVE`, else copy, delete
+/// and expunge).
+async fn move_uid(session: &mut ImapSession, uid: u32, dest: &str) -> Result<()> {
+    let caps = session.capabilities().await.context("CAPABILITY")?;
+    if caps.has_str("MOVE") {
+        session.uid_mv(uid.to_string(), dest).await.context("UID MOVE")?;
+    } else {
+        session.uid_copy(uid.to_string(), dest).await.context("UID COPY")?;
+        store_flag(session, uid, "\\Deleted", true).await?;
+        expunge(session, uid, caps.has_str("UIDPLUS")).await?;
     }
     Ok(())
 }

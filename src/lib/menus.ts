@@ -10,7 +10,7 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { syncStore } from '$lib/stores/sync.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
-import { respond } from '$lib/messageActions';
+import { reportItems, respond } from '$lib/messageActions';
 
 /** Folder icon colours: the tag palette plus a couple of brighter ones. */
 export const FOLDER_COLORS = [...TAG_COLOR_PRESETS, '#e0b341', '#5b8def'];
@@ -170,6 +170,7 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       },
       { label: 'Clear flag', action: () => ids.forEach(id => messageFlagsStore.setFlagState(id, null)) },
       { kind: 'separator' },
+      ...reportItems(ids),
       { label: `Delete ${n} messages`, icon: 'trash', danger: true, hint: 'Del', action: () => messageStore.removeSelected() },
     ];
   }
@@ -206,6 +207,7 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       action: () => messageFlagsStore.togglePin(m.id),
     },
     { kind: 'separator' },
+    ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),
     {
       label: row && row.members.length > 1 ? `Delete conversation (${row.members.length})` : 'Delete',
       icon: 'trash',

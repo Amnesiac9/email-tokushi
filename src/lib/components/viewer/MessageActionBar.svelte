@@ -3,7 +3,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import TagPopover from '$lib/components/message-list/TagPopover.svelte';
   import { VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
-  import { actionLabel, runAction } from '$lib/messageActions';
+  import { actionLabel, reportItems, runAction } from '$lib/messageActions';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -31,9 +31,20 @@
 
   let tagAnchor = $state<HTMLElement | null>(null);
 
+  /** Open a menu under a button. */
+  function menuAt(button: HTMLElement, items: MenuItem[]) {
+    const rect = button.getBoundingClientRect();
+    contextMenu.open(new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom + 4 }), items);
+  }
+
   function run(id: ViewerActionId, button?: HTMLElement | null) {
     if (id === 'tag') {
       tagAnchor = button ?? moreBtn;
+      return;
+    }
+    if (id === 'report') {
+      const anchor = button ?? moreBtn;
+      if (anchor) menuAt(anchor, reportItems([message.id]));
       return;
     }
     runAction(id, message);
@@ -42,12 +53,15 @@
   let moreBtn = $state<HTMLButtonElement | null>(null);
 
   function openMore(e: MouseEvent) {
-    const items: MenuItem[] = hidden.map(a => ({
-      label: actionLabel(a.id, message),
-      icon: a.icon,
-      danger: a.id === 'delete',
-      action: () => run(a.id, moreBtn),
-    }));
+    // Report has its own choices: list them here instead of a submenu.
+    const items: MenuItem[] = hidden.flatMap((a): MenuItem[] => a.id === 'report'
+      ? reportItems([message.id])
+      : [{
+          label: actionLabel(a.id, message),
+          icon: a.icon,
+          danger: a.id === 'delete',
+          action: () => run(a.id, moreBtn),
+        }]);
     items.push(
       { kind: 'separator' },
       {
@@ -56,8 +70,7 @@
         action: () => uiStore.openSettings({ type: 'general', category: 'reading' }),
       },
     );
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    contextMenu.open(new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom + 4 }), items);
+    menuAt(e.currentTarget as HTMLElement, items);
   }
 </script>
 

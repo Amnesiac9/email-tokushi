@@ -68,6 +68,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             open_link,
             search_server,
             delete_message,
+            report_message,
             undo_delete,
             clear_message_cache,
             load_drafts,

@@ -6,6 +6,8 @@ import { VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { draftStore } from '$lib/stores/draft.svelte';
+import { folderStore } from '$lib/stores/folders.svelte';
+import type { MenuItem } from '$lib/stores/contextMenu.svelte';
 
 export type RespondMode = 'reply' | 'replyAll' | 'forward';
 
@@ -37,8 +39,28 @@ export function actionLabel(id: ViewerActionId, m: MessageSummary): string {
   }
 }
 
-/** Run an action (`tag` needs the bar's button, so the caller handles it). */
-export function runAction(id: Exclude<ViewerActionId, 'tag'>, m: MessageSummary) {
+/** Whether a message is in its account's Junk folder. */
+export function inJunk(m: MessageSummary): boolean {
+  return folderStore.findSpecial(m.account_id, 'Junk')?.id === m.folder_id;
+}
+
+/**
+ * Report items for messages: Report junk / Report phishing, or Not junk
+ * when they're all in Junk already.
+ */
+export function reportItems(ids: number[]): MenuItem[] {
+  const all = ids.map(id => messageStore.find(id)).filter((m): m is MessageSummary => !!m);
+  if (all.length > 0 && all.every(inJunk)) {
+    return [{ label: 'Not junk', icon: 'inbox', action: () => messageStore.report(ids, 'not_junk') }];
+  }
+  return [
+    { label: 'Report junk', icon: 'junk', action: () => messageStore.report(ids, 'junk') },
+    { label: 'Report phishing', icon: 'shield', action: () => messageStore.report(ids, 'phishing') },
+  ];
+}
+
+/** Run an action (`tag` and `report` need the bar's button, so the caller handles them). */
+export function runAction(id: Exclude<ViewerActionId, 'tag' | 'report'>, m: MessageSummary) {
   switch (id) {
     case 'reply':      return respond(m, 'reply');
     case 'replyAll':   return respond(m, 'replyAll');

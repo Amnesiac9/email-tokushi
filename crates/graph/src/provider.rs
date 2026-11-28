@@ -10,9 +10,9 @@ use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
     CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, MailProvider, MessageRef, OutgoingMessage,
-    RemoteMessage, SyncRequest, SyncSink,
+    RemoteMessage, Reported, SyncRequest, SyncSink,
 };
-use tokushi_core::types::{Folder, MessageAttachment, MessageBody, TagDefinition};
+use tokushi_core::types::{Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
@@ -534,6 +534,48 @@ impl MailProvider for GraphProvider {
             .post(&format!("/me/messages/{}/move", segment(&msg.remote_id)), &json!({ "destinationId": to_folder_id }))
             .await?;
         Ok(moved.as_ref().and_then(|m| m["id"].as_str()).map(String::from))
+    }
+
+    /// Graph `reportMessage`: reports to Microsoft (and the organisation's
+    /// reporting mailbox, if it has one), trains the account's filter and
+    /// moves the message (junk to Junk Email, phishing wherever the
+    /// organisation files it, not junk to the Inbox).  Where the action
+    /// isn't available it's a plain move.
+    async fn report_message(&self, msg: &MessageRef, kind: ReportKind, to_folder_id: &str) -> Result<Reported> {
+        let action = match kind {
+            ReportKind::Junk     => "junk",
+            ReportKind::Phishing => "phish",
+            ReportKind::NotJunk  => "notJunk",
+        };
+        let move_requested = msg.folder_id != to_folder_id;
+        let url = format!("/me/messages/{}/reportMessage", segment(&msg.remote_id));
+        let body = json!({ "IsMessageMoveRequested": move_requested, "ReportAction": action });
+        let reported = match self.client.post(&url, &body).await {
+            Ok(reported) => reported.unwrap_or_default(),
+            Err(e) if GraphError::of(&e).is_some_and(|g| matches!(g.status, 400 | 404 | 405 | 501)) => {
+                tracing::warn!(error = %format!("{e:#}"), "reportMessage unavailable; moving instead");
+                let remote_id = match move_requested {
+                    true => self.move_message(msg, to_folder_id).await?,
+                    false => Some(msg.remote_id.clone()),
+                };
+                return Ok(Reported { folder_id: to_folder_id.to_string(), remote_id });
+            }
+            Err(e) => return Err(e),
+        };
+        let remote_id = reported["id"].as_str().unwrap_or(&msg.remote_id).to_string();
+        // The returned message may show it before the move: ask where it is.
+        let mut folder_id = reported["parentFolderId"].as_str().map(String::from);
+        if move_requested && folder_id.as_deref().is_none_or(|f| f == msg.folder_id) {
+            let url = url_with(&format!("/me/messages/{}", segment(&remote_id)), &[("$select", "parentFolderId")]);
+            folder_id = match self.client.get_value(&url, &[]).await {
+                Ok(v) => v["parentFolderId"].as_str().map(String::from),
+                Err(e) => {
+                    tracing::debug!(error = %format!("{e:#}"), "couldn't look up the reported message's folder");
+                    None
+                }
+            };
+        }
+        Ok(Reported { folder_id: folder_id.unwrap_or_else(|| to_folder_id.to_string()), remote_id: Some(remote_id) })
     }
 
     async fn find_message(&self, folder_id: &str, internet_message_id: &str) -> Result<Option<String>> {
