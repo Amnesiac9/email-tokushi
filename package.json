@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "demo": "tauri dev --features demo --config src-tauri/tauri.demo.conf.json",
+    "demo:reset": "TOKUSHI_DEMO_RESET=1 npm run demo",
     "install-deb": "tauri build --bundles deb && cp \"$(ls -t target/release/bundle/deb/*.deb | head -1)\" /tmp/tokushi.deb && sudo apt install --reinstall /tmp/tokushi.deb"
   },
   "devDependencies": {

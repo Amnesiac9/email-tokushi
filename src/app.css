@@ -19,6 +19,8 @@
   --bg-surface:    #252729;
   --bg-overlay:    #2b2e31;
   --bg-inset:      #161819;
+  /* The folder sidebar; a tint can set it apart from the other panes. */
+  --bg-sidebar:    var(--bg-elevated);
 
   --border-subtle: rgba(255,255,255,0.06);
   --border-muted:  rgba(255,255,255,0.10);
@@ -96,6 +98,7 @@
   --bg-surface:     #1d2d25;
   --bg-overlay:     #25382e;
   --bg-inset:       #0d1612;
+  --bg-sidebar:     #0f1a14;
   --text-primary:   #e8efea;
   --text-secondary: #9aaba1;
   --text-tertiary:  #6b7c72;
@@ -112,6 +115,7 @@
   --bg-surface:     #f6f7f5;
   --bg-overlay:     #e6e9e3;
   --bg-inset:       #eceee9;
+  --bg-sidebar:     #e9eee7;
   --text-primary:   #1a1f1c;
   --text-secondary: #5a635c;
   --text-tertiary:  #8a938b;
@@ -130,6 +134,7 @@
   --bg-surface:     #262b1f;
   --bg-overlay:     #303627;
   --bg-inset:       #12150e;
+  --bg-sidebar:     #151810;
   --text-primary:   #ebeee8;
   --text-secondary: #a3a99b;
   --text-tertiary:  #74796c;
@@ -146,6 +151,7 @@
   --bg-surface:     #f6f7f5;
   --bg-overlay:     #e6e9e3;
   --bg-inset:       #eceee9;
+  --bg-sidebar:     #eaece7;
   --text-primary:   #1a1d17;
   --text-secondary: #5e6257;
   --text-tertiary:  #8e9287;
@@ -164,6 +170,7 @@
   --bg-surface:     #28282a;
   --bg-overlay:     #34342f;
   --bg-inset:       #131312;
+  --bg-sidebar:     #161615;
   --text-primary:   #ededeb;
   --text-secondary: #a3a39c;
   --text-tertiary:  #74746e;
@@ -180,6 +187,7 @@
   --bg-surface:     #f5f5f4;
   --bg-overlay:     #e0e0dd;
   --bg-inset:       #e6e6e4;
+  --bg-sidebar:     #e5e5e2;
   --text-primary:   #1c1c1b;
   --text-secondary: #5b5b58;
   --text-tertiary:  #8a8a85;
@@ -198,6 +206,7 @@
   --bg-surface:     #222a32;
   --bg-overlay:     #2b343e;
   --bg-inset:       #101419;
+  --bg-sidebar:     #12171c;
   --text-primary:   #e9edf1;
   --text-secondary: #9ea7b1;
   --text-tertiary:  #707881;
@@ -214,6 +223,7 @@
   --bg-surface:     #f5f7f8;
   --bg-overlay:     #e4e8ed;
   --bg-inset:       #eaeef2;
+  --bg-sidebar:     #e8ecf0;
   --text-primary:   #181c21;
   --text-secondary: #5a616a;
   --text-tertiary:  #899199;
@@ -232,6 +242,7 @@
   --bg-surface:     #322622;
   --bg-overlay:     #3e2f2a;
   --bg-inset:       #191210;
+  --bg-sidebar:     #1c1512;
   --text-primary:   #f2ebe9;
   --text-secondary: #b1a39e;
   --text-tertiary:  #81746f;
@@ -248,6 +259,7 @@
   --bg-surface:     #f9f6f5;
   --bg-overlay:     #eee6e3;
   --bg-inset:       #f2ece9;
+  --bg-sidebar:     #f1eae7;
   --text-primary:   #211a18;
   --text-secondary: #6a5d59;
   --text-tertiary:  #9a8d88;
@@ -266,6 +278,7 @@
   --bg-surface:     #28263a;
   --bg-overlay:     #332f47;
   --bg-inset:       #14121d;
+  --bg-sidebar:     #171521;
   --text-primary:   #ecebf6;
   --text-secondary: #a5a3ba;
   --text-tertiary:  #76748b;
@@ -282,6 +295,7 @@
   --bg-surface:     #f7f6f9;
   --bg-overlay:     #e7e7ef;
   --bg-inset:       #ececf3;
+  --bg-sidebar:     #ebebf2;
   --text-primary:   #1b1b23;
   --text-secondary: #605e6d;
   --text-tertiary:  #8f8e9d;
@@ -300,6 +314,7 @@
   --bg-surface:     #1e2945;
   --bg-overlay:     #26314f;
   --bg-inset:       #0a1124;
+  --bg-sidebar:     #0d1428;
   --text-primary:   #e7eaf5;
   --text-secondary: #9aa3c0;
   --text-tertiary:  #6c7596;
@@ -316,6 +331,7 @@
   --bg-surface:     #f4f6fa;
   --bg-overlay:     #e3e8f0;
   --bg-inset:       #e8ecf3;
+  --bg-sidebar:     #e7ebf2;
   --text-primary:   #0f1729;
   --text-secondary: #56607a;
   --text-tertiary:  #8990a4;
@@ -399,7 +415,7 @@ html, body {
 }
 
 .pane-sidebar {
-  background: var(--bg-elevated);
+  background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
 }
 

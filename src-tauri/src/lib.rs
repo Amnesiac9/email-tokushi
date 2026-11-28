@@ -2,10 +2,13 @@
 //! `crates/core` (see docs/PLAN.md); this crate only adapts it.
 
 mod commands;
+#[cfg(feature = "demo")]
+mod demo;
 mod files;
 mod loopback;
 mod events;
 mod oauth;
+#[cfg_attr(feature = "demo", allow(dead_code))]
 mod providers;
 mod tray;
 
@@ -13,9 +16,9 @@ use std::sync::Arc;
 
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
-use tokushi_auth::KeyringStore;
 use tokushi_core::events::CoreEvent;
 use tokushi_core::secrets::SecretStore;
+use tokushi_core::service::ProviderFactory;
 use tokushi_core::store::Store;
 use tokushi_core::{ApiError, MailService};
 
@@ -65,6 +68,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             open_link,
             search_server,
             delete_message,
+            report_message,
             undo_delete,
             clear_message_cache,
             load_drafts,
@@ -141,15 +145,12 @@ pub fn run() {
             }
 
             files::clear_opened(app.handle());
-            let data_dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&data_dir)?;
-            let store = tauri::async_runtime::block_on(Store::open(&data_dir))?;
-            let secrets: Arc<dyn SecretStore> = Arc::new(KeyringStore);
+            let (store, secrets, factory) = open_backend(app)?;
             let service = Arc::new(MailService::new(
                 store,
                 Arc::new(events::TauriEvents(app.handle().clone())),
-                secrets.clone(),
-                Arc::new(providers::Providers { secrets }),
+                secrets,
+                factory,
             ));
             app.manage(AppState { service: service.clone(), flows: Default::default() });
             tauri::async_runtime::spawn(async move { service.start().await });
@@ -170,6 +171,22 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Tokushi");
+}
+
+/// The database, secret store and mail providers: the real ones, or the
+/// demo's (`npm run demo`).
+fn open_backend(app: &tauri::App) -> anyhow::Result<(Store, Arc<dyn SecretStore>, Arc<dyn ProviderFactory>)> {
+    #[cfg(feature = "demo")]
+    return demo::open(app);
+    #[cfg(not(feature = "demo"))]
+    {
+        let data_dir = app.path().app_data_dir()?;
+        std::fs::create_dir_all(&data_dir)?;
+        let store = tauri::async_runtime::block_on(Store::open(&data_dir))?;
+        let secrets: Arc<dyn SecretStore> = Arc::new(tokushi_auth::KeyringStore);
+        let factory = Arc::new(providers::Providers { secrets: secrets.clone() });
+        Ok((store, secrets, factory))
+    }
 }
 
 /// Desktop docks (GNOME on Wayland especially) take a window's icon from the

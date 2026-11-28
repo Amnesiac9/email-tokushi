@@ -6,7 +6,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::NaiveDate;
 
-use crate::types::{Flags, Folder, MessageAttachment, MessageBody, TagDefinition};
+use crate::types::{Flags, Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 
 /// Identifies a message on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +112,15 @@ pub struct FetchedBody {
     /// The message's attached files, when fetching the body listed them
     /// (`None`: ask [`MailProvider::list_attachments`]).
     pub attachments:   Option<Vec<MessageAttachment>>,
+}
+
+/// Where a reported message ended up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    /// The folder it's in now (the same one when it wasn't moved).
+    pub folder_id: String,
+    /// Its id there, when the provider knows it.
+    pub remote_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +247,12 @@ pub trait MailProvider: Send + Sync {
         Err(anyhow::anyhow!(crate::MailError::NotFound("This account can't download attachments".into())))
     }
 
+    /// The whole message as received (RFC 5322), for forwarding it as an
+    /// attachment (phishing reports).
+    async fn fetch_raw(&self, _msg: &MessageRef) -> Result<Vec<u8>> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't download the original message".into())))
+    }
+
     /// Up to `limit` messages of a folder older than `before` (RFC 3339; the
     /// oldest cached message's date), newest first, skipping `known` remote
     /// ids.  Used to show mail from beyond the sync window on request.
@@ -260,6 +275,19 @@ pub trait MailProvider: Send + Sync {
     /// Move to another folder.  Returns the message's id there when the
     /// provider knows it (Graph: the same immutable id); `None` otherwise.
     async fn move_message(&self, msg: &MessageRef, to_folder_id: &str) -> Result<Option<String>>;
+
+    /// Report a message to the server's filter: junk or phishing (moving it
+    /// to `to_folder_id`, the Junk folder) or not junk (moving it to the
+    /// Inbox).  When it's already there it stays put.  The default just
+    /// moves it, which is what trains the filter on most servers.
+    async fn report_message(&self, msg: &MessageRef, _kind: ReportKind, to_folder_id: &str) -> Result<Reported> {
+        let remote_id = if msg.folder_id == to_folder_id {
+            Some(msg.remote_id.clone())
+        } else {
+            self.move_message(msg, to_folder_id).await?
+        };
+        Ok(Reported { folder_id: to_folder_id.to_string(), remote_id })
+    }
 
     /// Id of the message with this RFC 5322 Message-ID in a folder (used to
     /// undo a delete when the moved message's id isn't known).

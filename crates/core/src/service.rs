@@ -9,13 +9,13 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
-use crate::provider::{FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage};
+use crate::provider::{format_addresses, parse_addresses, FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage};
 use crate::secrets::{password_key, tokens_key, SecretStore};
-use crate::store::Store;
+use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
+    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -421,15 +421,28 @@ impl MailService {
         to_folder_id: &str,
         internet_message_id: Option<&str>,
     ) -> ApiResult<Option<String>> {
-        if let Some(id) = provider.move_message(mref, to_folder_id).await? {
-            return Ok(Some(id));
+        let moved = provider.move_message(mref, to_folder_id).await?;
+        Ok(self.track_moved(provider, moved, to_folder_id, internet_message_id).await)
+    }
+
+    /// The moved message's id in `to_folder_id`: `moved` when the provider
+    /// reported it, else found by Message-ID.
+    async fn track_moved(
+        &self,
+        provider: &Arc<dyn MailProvider>,
+        moved: Option<String>,
+        to_folder_id: &str,
+        internet_message_id: Option<&str>,
+    ) -> Option<String> {
+        if moved.is_some() {
+            return moved;
         }
-        let Some(mid) = internet_message_id else { return Ok(None) };
+        let mid = internet_message_id?;
         match provider.find_message(to_folder_id, mid).await {
-            Ok(found) => Ok(found),
+            Ok(found) => found,
             Err(e) => {
                 tracing::debug!(error = %format!("{e:#}"), "couldn't find the moved message");
-                Ok(None)
+                None
             }
         }
     }
@@ -495,10 +508,101 @@ impl MailService {
         }))
     }
 
+    /// Report a message as junk or phishing (it moves to Junk) or as not junk
+    /// (it moves to the Inbox).  Returns what `undo_delete` needs to move it
+    /// back, or `None` when it didn't move.
+    pub async fn report_message(&self, id: i64, kind: ReportKind) -> ApiResult<Option<DeletedMessage>> {
+        let msg = self.cached(id).await?;
+        let account_id = msg.summary.account_id.clone();
+        let provider = self.provider(&account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
+        let (special, missing) = match kind {
+            ReportKind::Junk | ReportKind::Phishing => ("Junk", "This account has no Junk folder."),
+            ReportKind::NotJunk => ("Inbox", "This account has no Inbox."),
+        };
+        let dest = self.store.folder_by_special_use(&account_id, special).await?.ok_or_else(|| ApiError::invalid(missing))?;
+        // Forward first: if that fails nothing has moved, so it can be retried.
+        if kind == ReportKind::Phishing {
+            if let Some(to) = self.phishing_report_address(&account_id).await? {
+                self.forward_phishing(&provider, &msg, &mref, &to).await?;
+            }
+        }
+
+        let reported = provider.report_message(&mref, kind, &dest.id).await?;
+        if reported.folder_id == mref.folder_id {
+            return Ok(None);
+        }
+        // Graph may file it somewhere else (e.g. phishing in Deleted Items).
+        let known = self.store.folders(&account_id).await?.iter().any(|f| f.id == reported.folder_id);
+        let mid = msg.summary.internet_message_id.as_deref();
+        let moved_id = match known {
+            true => self.track_moved(&provider, reported.remote_id, &reported.folder_id, mid).await,
+            false => None,
+        };
+        let kept = match &moved_id {
+            Some(remote_id) => self.store.move_local(id, &reported.folder_id, remote_id).await.is_ok(),
+            None => false,
+        };
+        if !kept {
+            self.store.delete_message(id).await?;
+        }
+        self.folder_changed(&account_id, &mref.folder_id);
+        if !known {
+            self.sync.trigger(&account_id, Trigger::All).await;
+            return Ok(None);
+        }
+        self.folder_changed(&account_id, &reported.folder_id);
+        self.sync.trigger(&account_id, Trigger::Folder(reported.folder_id.clone())).await;
+        Ok(Some(DeletedMessage {
+            account_id,
+            folder_id: mref.folder_id,
+            trash_folder_id: reported.folder_id,
+            message_id: kept.then_some(id),
+            internet_message_id: msg.summary.internet_message_id,
+        }))
+    }
+
+    /// Settings → account → Phishing reports: the address (or addresses)
+    /// phishing reports are also forwarded to.
+    async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
+        let parsed = parse_addresses(&to);
+        if parsed.is_empty() || parsed.iter().any(|(_, addr)| !addr.contains('@')) {
+            return Err(ApiError::invalid(format!(
+                "\"{to}\" isn't an email address. Fix it in Settings → this account → Phishing reports."
+            )));
+        }
+        Ok(Some(to))
+    }
+
+    /// Send the original, attached, to the phishing report address.
+    async fn forward_phishing(
+        &self,
+        provider: &Arc<dyn MailProvider>,
+        msg: &CachedMessage,
+        mref: &MessageRef,
+        to: &str,
+    ) -> ApiResult<()> {
+        let account = self.account(&msg.summary.account_id).await?;
+        let forward = async {
+            let raw = provider.fetch_raw(mref).await?;
+            provider.send(&phishing_report(&account, &msg.summary, to, raw), None).await
+        };
+        if let Err(e) = forward.await {
+            let e = ApiError::from(e);
+            return Err(ApiError { message: format!("Couldn't forward it to {to}: {}", e.message), ..e });
+        }
+        if let Some(sent) = self.store.folder_by_special_use(&account.id, "Sent").await? {
+            self.sync.trigger(&account.id, Trigger::Folder(sent.id)).await;
+        }
+        Ok(())
+    }
+
     /// Move a deleted message back from Trash to where it was.
     pub async fn undo_delete(&self, deleted: DeletedMessage) -> ApiResult<()> {
         let provider = self.provider(&deleted.account_id).await?;
-        let gone = || ApiError::not_found("The message is no longer in Trash.");
+        let gone = || ApiError::not_found("The message is no longer where it was moved to.");
 
         // The row moved with it: move it back the same way.
         if let Some(id) = deleted.message_id {
@@ -813,6 +917,46 @@ impl MailService {
 /// The frontend's settings blob (`src/lib/stores/settings.svelte.ts`).
 const PREF_SETTINGS: &str = "settings";
 
+/// `accounts.<id>.phishingReportTo` in the settings blob, if set.
+fn report_address(settings: &serde_json::Value, account_id: &str) -> Option<String> {
+    let to = settings.get("accounts")?.get(account_id)?.get("phishingReportTo")?.as_str()?.trim();
+    (!to.is_empty()).then(|| to.to_string())
+}
+
+/// A phishing report: a short note naming the message, with the original
+/// attached as `message/rfc822` (what security teams' tools read).
+fn phishing_report(account: &Account, m: &MessageSummary, to: &str, raw: Vec<u8>) -> OutgoingMessage {
+    let subject = match m.subject.trim() {
+        "" => "(no subject)",
+        s => s,
+    };
+    let sender = format_addresses([(m.from_name.as_str(), m.from_address.as_str())]);
+    OutgoingMessage {
+        from_name: account.display_name.clone(),
+        from_address: account.email.clone(),
+        to_address: to.to_string(),
+        subject: format!("Phishing report: {subject}"),
+        body_text: format!(
+            "I reported this message as phishing. The original is attached.\n\nFrom: {sender}\nSubject: {subject}\nDate: {}\n",
+            m.date
+        ),
+        attachments: vec![FileAttachment { name: eml_name(subject), content_type: "message/rfc822".into(), data: raw }],
+        ..OutgoingMessage::default()
+    }
+}
+
+/// File name for an attached message: its subject without characters file
+/// systems refuse, shortened.
+fn eml_name(subject: &str) -> String {
+    let clean: String =
+        subject.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let short: String = clean.trim().trim_matches('.').chars().take(80).collect();
+    match short.trim() {
+        "" => "message.eml".into(),
+        name => format!("{name}.eml"),
+    }
+}
+
 /// `general.blockAttachments` in the settings blob.
 fn blocks_attachments(settings: &serde_json::Value) -> bool {
     settings.pointer("/general/blockAttachments").and_then(serde_json::Value::as_bool).unwrap_or(false)
@@ -831,3 +975,7 @@ mod attachment_block_tests {
         assert!(!blocks_attachments(&json!({})));
     }
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

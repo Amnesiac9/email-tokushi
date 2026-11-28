@@ -83,6 +83,12 @@ export const commands = {
 	 *  `undo_delete` needs, or `null` when the delete was permanent.
 	 */
 	deleteMessage: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<DeletedMessage | null>("delete_message", { messageId }, options),
+	/**
+	 *  Report as junk or phishing (moves to Junk) or not junk (moves to the
+	 *  Inbox).  Returns what `undo_delete` needs to move it back, or `null` when
+	 *  it didn't move.
+	 */
+	reportMessage: (messageId: number, kind: ReportKind, options?: InvokeOptions) => __TAURI_INVOKE<DeletedMessage | null>("report_message", { messageId, kind }, options),
 	/**  Move a deleted message back from Trash. */
 	undoDelete: (deleted: DeletedMessage, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_delete", { deleted }, options),
 	/**  Drop cached bodies and images (they re-download on open). */
@@ -160,11 +166,15 @@ export type CoreEvent =
 /**  The folder list of an account changed. */
 { type: "folders_changed"; account_id: string };
 
-/**  What a delete did, so it can be undone (moved back from Trash). */
+/**
+ *  What a delete (or a junk report) did, so it can be undone: the message
+ *  moves back from `trash_folder_id` (Trash, or Junk / Inbox after a report).
+ */
 export type DeletedMessage = {
 	account_id: string,
 	/**  Folder the message was deleted from. */
 	folder_id: string,
+	/**  Folder it went to. */
 	trash_folder_id: string,
 	/**
 	 *  Local id, kept when the provider reports the moved message's id
@@ -374,6 +384,18 @@ export type ProviderKind =
 "outlook" | "gmail" | "zoho" | 
 /**  Any other IMAP/SMTP server, configured manually. */
 "imap";
+
+/**  How a message is reported to the mail server's filter. */
+export type ReportKind = 
+/**  Spam: moved to Junk. */
+"junk" | 
+/**
+ *  Phishing (Outlook tells Microsoft; elsewhere treated as junk and
+ *  marked `$Phishing`): moved to Junk.
+ */
+"phishing" | 
+/**  A good message the filter caught: moved to the Inbox. */
+"not_junk";
 
 export type Security = 
 /**  Implicit TLS (IMAP 993, SMTP 465). */

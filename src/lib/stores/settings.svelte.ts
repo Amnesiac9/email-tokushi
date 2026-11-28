@@ -57,7 +57,15 @@ export interface GeneralSettings {
 export interface AccountSettings {
   signature:     string;           // HTML
   signatureMode: 'new' | 'all';
+  /**
+   * Report phishing also forwards the message, attached, to this address
+   * ('' = don't).  The backend reads it from the saved `settings` pref
+   * (`MailService::phishing_report_address`).
+   */
+  phishingReportTo: string;
 }
+
+const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '' };
 
 interface StorageShape {
   defaultAccountId: string | null;
@@ -182,7 +190,7 @@ class SettingsStore {
   // ── Per-account settings ───────────────────────────────────────────────────
 
   getAccountSettings(id: string): AccountSettings {
-    return this._accounts[id] ?? { signature: '', signatureMode: 'new' };
+    return { ...ACCOUNT_DEFAULTS, ...this._accounts[id] };
   }
 
   setAccountSettings(id: string, patch: Partial<AccountSettings>) {

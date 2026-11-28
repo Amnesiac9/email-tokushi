@@ -5256,6 +5256,7 @@ dependencies = [
  "tokio",
  "tokushi-auth",
  "tokushi-core",
+ "tokushi-demo",
  "tokushi-graph",
  "tokushi-imap",
  "tracing",
@@ -5300,6 +5301,19 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "tokushi-demo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "serde_json",
+ "tokio",
+ "tokushi-core",
 ]
 
 [[package]]

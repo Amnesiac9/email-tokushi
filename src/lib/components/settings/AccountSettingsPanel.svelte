@@ -23,6 +23,29 @@
   const account      = $derived(accountStore.accounts.find(a => a.id === accountId));
   const acctSettings = $derived(settingsStore.getAccountSettings(accountId));
 
+  // ── Phishing reports ────────────────────────────────────────────────────────
+  let reportToError = $state<string | null>(null);
+  $effect(() => {
+    void accountId;
+    reportToError = null;
+  });
+
+  /** Plain addresses, separated by commas or semicolons. */
+  function validAddresses(value: string): boolean {
+    return value.split(/[,;]/).map(a => a.trim()).filter(Boolean)
+      .every(a => /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(a));
+  }
+
+  function saveReportTo(value: string) {
+    const to = value.trim();
+    if (!validAddresses(to)) {
+      reportToError = `"${to}" isn't an email address.`;
+      return;
+    }
+    reportToError = null;
+    settingsStore.setAccountSettings(accountId, { phishingReportTo: to });
+  }
+
   // ── Signature editor ────────────────────────────────────────────────────────
   let editorEl   = $state<HTMLDivElement | null>(null);
   let editor     = $state<Editor | null>(null);
@@ -373,6 +396,38 @@
       </div>
     </section>
 
+    <!-- ── Phishing reports ──────────────────────────────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Phishing reports</h3>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Also send reports to</span>
+          <span class="setting-desc">
+            Report phishing forwards the message here as an attachment, for example to your IT or
+            security team.
+            {account.provider === 'outlook'
+              ? 'Outlook reports it to Microsoft either way.'
+              : 'Leave empty to only move it to Junk.'}
+          </span>
+          {#if reportToError}
+            <span class="setting-error">{reportToError}</span>
+          {/if}
+        </div>
+        <div class="setting-control">
+          <input
+            class="text-input report-to"
+            type="email"
+            placeholder="security@example.com"
+            autocomplete="off"
+            spellcheck="false"
+            value={acctSettings.phishingReportTo}
+            onchange={(e) => saveReportTo((e.target as HTMLInputElement).value)}
+          />
+        </div>
+      </div>
+    </section>
+
     <!-- ── Maintenance ───────────────────────────────────────────────────────── -->
     <section class="setting-group">
       <h3 class="group-title">Maintenance</h3>
@@ -516,6 +571,10 @@
     transition: border-color 80ms;
   }
   
+  .report-to {
+    width: 240px;
+  }
+
   .text-input:focus {
     outline: none;
     border-color: var(--accent-border);

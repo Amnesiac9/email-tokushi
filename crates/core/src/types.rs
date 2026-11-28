@@ -93,17 +93,32 @@ pub struct MessageSummary {
     pub cc_addresses:        String,
 }
 
-/// What a delete did, so it can be undone (moved back from Trash).
+/// What a delete (or a junk report) did, so it can be undone: the message
+/// moves back from `trash_folder_id` (Trash, or Junk / Inbox after a report).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct DeletedMessage {
     pub account_id:          String,
     /// Folder the message was deleted from.
     pub folder_id:           String,
+    /// Folder it went to.
     pub trash_folder_id:     String,
     /// Local id, kept when the provider reports the moved message's id
     /// (Graph); otherwise the message re-syncs under a new id after undo.
     pub message_id:          Option<i64>,
     pub internet_message_id: Option<String>,
+}
+
+/// How a message is reported to the mail server's filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKind {
+    /// Spam: moved to Junk.
+    Junk,
+    /// Phishing (Outlook tells Microsoft; elsewhere treated as junk and
+    /// marked `$Phishing`): moved to Junk.
+    Phishing,
+    /// A good message the filter caught: moved to the Inbox.
+    NotJunk,
 }
 
 /// A tag the account defines (Outlook master category for Graph accounts).

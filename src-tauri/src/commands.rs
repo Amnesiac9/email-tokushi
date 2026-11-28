@@ -8,7 +8,7 @@ use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncS
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, SyncStatus, TagDefinition,
+    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
@@ -301,6 +301,15 @@ pub async fn set_message_completed(state: State<'_, AppState>, message_id: i64, 
 #[specta::specta]
 pub async fn delete_message(state: State<'_, AppState>, message_id: i64) -> Res<Option<DeletedMessage>> {
     state.service.delete_message(message_id).await
+}
+
+/// Report as junk or phishing (moves to Junk) or not junk (moves to the
+/// Inbox).  Returns what `undo_delete` needs to move it back, or `null` when
+/// it didn't move.
+#[tauri::command]
+#[specta::specta]
+pub async fn report_message(state: State<'_, AppState>, message_id: i64, kind: ReportKind) -> Res<Option<DeletedMessage>> {
+    state.service.report_message(message_id, kind).await
 }
 
 /// Move a deleted message back from Trash.

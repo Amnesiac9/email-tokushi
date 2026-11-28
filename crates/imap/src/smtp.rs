@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use lettre::message::{header::ContentType, Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::message::header::{ContentTransferEncoding, ContentType};
+use lettre::message::{Attachment, Body, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokushi_core::account::{Endpoint, Security};
@@ -54,15 +55,7 @@ pub fn build_message(msg: &OutgoingMessage) -> Result<Message> {
         let references = msg.references.clone().unwrap_or_else(|| id.clone());
         builder = builder.in_reply_to(id.clone()).references(references);
     }
-    let files: Vec<SinglePart> = msg
-        .attachments
-        .iter()
-        .map(|f| {
-            let ct = ContentType::parse(&f.content_type)
-                .unwrap_or_else(|_| ContentType::parse("application/octet-stream").expect("valid"));
-            Attachment::new(f.name.clone()).body(f.data.clone(), ct)
-        })
-        .collect();
+    let files: Vec<SinglePart> = msg.attachments.iter().map(file_part).collect();
     let message = match &msg.body_html {
         Some(html) => {
             let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
@@ -88,6 +81,25 @@ pub fn build_message(msg: &OutgoingMessage) -> Result<Message> {
         }
     };
     Ok(message)
+}
+
+/// An attached file.  An attached email (`message/rfc822`) may only be sent
+/// 7bit or 8bit (RFC 2046); one that fits neither goes as a plain file.
+fn file_part(f: &tokushi_core::provider::FileAttachment) -> SinglePart {
+    let octets = || ContentType::parse("application/octet-stream").expect("valid");
+    let attachment = Attachment::new(f.name.clone());
+    if f.content_type.eq_ignore_ascii_case("message/rfc822") {
+        // lettre only considers 8bit for text (7bit-safe data is UTF-8 too).
+        if let Ok(text) = String::from_utf8(f.data.clone()) {
+            for encoding in [ContentTransferEncoding::SevenBit, ContentTransferEncoding::EightBit] {
+                if let Ok(body) = Body::new_with_encoding(text.clone(), encoding) {
+                    return attachment.body(body, ContentType::parse("message/rfc822").expect("valid"));
+                }
+            }
+        }
+        return attachment.body(f.data.clone(), octets());
+    }
+    attachment.body(f.data.clone(), ContentType::parse(&f.content_type).unwrap_or_else(|_| octets()))
 }
 
 /// MIME parts for the message's inline images (undecodable ones are skipped).
@@ -209,6 +221,29 @@ mod tests {
         assert!(!raw.contains("hidden@example.com"), "Bcc isn't in the headers");
         assert_eq!(built.envelope().to().len(), 4, "but it is a recipient");
         assert!(raw.contains("multipart/mixed") && raw.contains("filename=\"q.pdf\""));
+    }
+
+    #[test]
+    fn attached_emails_are_never_base64() {
+        let file = |data: &[u8]| tokushi_core::provider::FileAttachment {
+            name: "Win a prize.eml".into(),
+            content_type: "message/rfc822".into(),
+            data: data.to_vec(),
+        };
+        let built = |data: &[u8]| {
+            let mut m = outgoing();
+            m.attachments = vec![file(data)];
+            String::from_utf8_lossy(&build_message(&m).unwrap().formatted()).into_owned()
+        };
+        let ascii = built(b"Subject: Win\r\n\r\nClick here\r\n");
+        assert!(ascii.contains("Content-Type: message/rfc822"), "{ascii}");
+        assert!(ascii.contains("Content-Transfer-Encoding: 7bit") && ascii.contains("Subject: Win"), "{ascii}");
+
+        let utf8 = built("Subject: Gewinn\r\n\r\nKlicken Sie hier für Ihren Preis\r\n".as_bytes());
+        assert!(utf8.contains("Content-Transfer-Encoding: 8bit") && utf8.contains("für"), "{utf8}");
+
+        let long = built(format!("Subject: x\r\n\r\n{}\r\n", "a".repeat(2000)).as_bytes());
+        assert!(long.contains("application/octet-stream") && long.contains("Win a prize.eml"), "{long}");
     }
 
     #[test]

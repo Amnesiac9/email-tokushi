@@ -49,6 +49,15 @@ impl Store {
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
+
+    /// A write transaction.  `BEGIN IMMEDIATE` takes the write lock up
+    /// front, so a transaction that reads before it writes waits for other
+    /// writers (`busy_timeout`).  A plain `BEGIN` fails at once with
+    /// "database is locked" when another connection wrote in between (seen
+    /// when two accounts start syncing together).
+    pub(crate) async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
 }
 
 /// Current time as RFC 3339 UTC (`2026-01-02T03:04:05Z`).

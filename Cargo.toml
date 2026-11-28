@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members  = ["src-tauri", "crates/core", "crates/imap", "crates/auth", "crates/graph"]
+members  = ["src-tauri", "crates/core", "crates/imap", "crates/auth", "crates/graph", "crates/demo"]
 
 [workspace.package]
 version    = "0.1.0"
@@ -14,6 +14,7 @@ tokushi-core = { path = "crates/core" }
 tokushi-imap = { path = "crates/imap" }
 tokushi-auth = { path = "crates/auth" }
 tokushi-graph = { path = "crates/graph" }
+tokushi-demo = { path = "crates/demo" }
 
 anyhow      = "1"
 async-trait = "0.1"

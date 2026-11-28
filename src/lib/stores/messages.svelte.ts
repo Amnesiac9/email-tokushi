@@ -3,7 +3,7 @@ import { groupConversations, type ConversationRow } from '$lib/messageList';
 import {
   api, errorMessage, isErrorKind,
   type DeletedMessage, type FolderRef, type MessageAttachment, type MessageBody, type MessageQuery, type MessageSort,
-  type MessageSummary,
+  type MessageSummary, type ReportKind,
 } from '$lib/api';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
@@ -35,6 +35,23 @@ interface ListContext {
   /** Full-text search across the account's folders instead of the folder. */
   search?:   string;
 }
+
+/** An action that takes messages out of the folder: delete or report. */
+interface MoveOp {
+  run:      (id: number) => Promise<DeletedMessage | null>;
+  /** Toast text for `n` messages, e.g. "3 messages deleted". */
+  done:     (n: number) => string;
+  /** Error text: "Couldn't {verb} …". */
+  verb:     string;
+  /** Offer Undo (not after a permanent delete). */
+  undoable: boolean;
+}
+
+const REPORTED: Record<ReportKind, string> = {
+  junk:     'reported as junk',
+  phishing: 'reported as phishing',
+  not_junk: 'moved to Inbox',
+};
 
 /** Key of a conversation (conversation ids are only unique within an account). */
 export function threadKey(m: Pick<MessageSummary, 'account_id' | 'conversation_id'>): string {
@@ -680,16 +697,43 @@ class MessageStore {
   }
 
   /**
-   * Delete (move to Trash).  Removed from the list immediately; if the open
-   * message or the selection goes, the next message opens.  Anything the
-   * server refuses comes back.
+   * Report messages as junk or phishing (they move to Junk) or as not junk
+   * (to the Inbox).  `ids` as for `removeMany`; pass `selectedIds()` or
+   * `withConversations([id])` to report whole conversations.
    */
-  async removeMany(ids: number[]) {
+  report(ids: number[], kind: ReportKind) {
+    const what = REPORTED[kind];
+    return this.removeMany(ids, {
+      run:      id => api.reportMessage(id, kind),
+      done:     n => (n === 1 ? `Message ${what}` : `${n} messages ${what}`),
+      verb:     kind === 'not_junk' ? 'move' : 'report',
+      undoable: true,
+    });
+  }
+
+  /** Deleting from Trash is permanent, so there's nothing to undo. */
+  private deleteOp(): MoveOp {
+    const ctx = this.context;
+    const inTrash = ctx !== null && !ctx.sources && folderStore.findSpecial(ctx.accountId, 'Trash')?.id === ctx.folderId;
+    return {
+      run:      id => api.deleteMessage(id),
+      done:     n => (n === 1 ? 'Message deleted' : `${n} messages deleted`),
+      verb:     'delete',
+      undoable: !inTrash,
+    };
+  }
+
+  /**
+   * Delete (move to Trash), or another move out of the folder (`op`).
+   * Removed from the list immediately; if the open message or the selection
+   * goes, the next message opens.  Anything the server refuses comes back.
+   */
+  async removeMany(ids: number[], op: MoveOp = this.deleteOp()) {
     const before = this.messages;
     const position = new Map(before.map((m, i) => [m.id, i]));
     // Messages opened from a conversation (e.g. a reply in Sent).
     const elsewhere = ids.filter(id => !position.has(id) && this.find(id));
-    if (elsewhere.length) this.removeFromThreads(elsewhere);
+    if (elsewhere.length) this.removeFromThreads(elsewhere, op);
     const doomed = ids.filter(id => position.has(id));
     if (doomed.length === 0) return;
     const gone = new Set(doomed);
@@ -712,14 +756,11 @@ class MessageStore {
       }
     }
 
-    // Deleting from Trash is permanent, so there's nothing to undo.
-    const results = settleAll(doomed, 4, id => api.deleteMessage(id));
-    const ctx = this.context;
-    const inTrash = ctx !== null && !ctx.sources && folderStore.findSpecial(ctx.accountId, 'Trash')?.id === ctx.folderId;
-    if (!inTrash) {
+    const results = settleAll(doomed, 4, op.run);
+    if (op.undoable) {
       const removed = doomed.map(id => ({ msg: before[position.get(id)!], index: position.get(id)! }));
       undoStore.push({
-        label: doomed.length === 1 ? 'Message deleted' : `${doomed.length} messages deleted`,
+        label: op.done(doomed.length),
         run: async () => {
           const settled = await results;
           const tokens = settled.flatMap((r, i) =>
@@ -742,14 +783,14 @@ class MessageStore {
       this.messages = reinsert(this.messages, before[position.get(id)!], position.get(id)!);
     }
     const reason = errorMessage(failures[0].result.reason);
-    console.error('Delete failed:', reason);
+    console.error(`Couldn't ${op.verb}:`, reason);
     this.actionError = failures.length === 1
-      ? `Couldn't delete "${before[position.get(failures[0].id)!].subject || '(no subject)'}": ${reason}`
-      : `Couldn't delete ${failures.length} messages: ${reason}`;
+      ? `Couldn't ${op.verb} "${before[position.get(failures[0].id)!].subject || '(no subject)'}": ${reason}`
+      : `Couldn't ${op.verb} ${failures.length} messages: ${reason}`;
   }
 
-  /** Delete messages that are only shown in a conversation, not the list. */
-  private async removeFromThreads(ids: number[]) {
+  /** Delete (or `op`) messages that are only shown in a conversation, not the list. */
+  private async removeFromThreads(ids: number[], op: MoveOp) {
     const gone = new Set(ids);
     const doomed = ids.map(id => this.find(id)!);
     for (const [key, list] of Object.entries(this.threads)) {
@@ -765,9 +806,10 @@ class MessageStore {
       else this.clearSelection();
     }
 
-    const results = settleAll(ids, 4, id => api.deleteMessage(id));
+    const results = settleAll(ids, 4, op.run);
+    // Always offered: they're from other folders than the one shown.
     undoStore.push({
-      label: ids.length === 1 ? 'Message deleted' : `${ids.length} messages deleted`,
+      label: op.done(ids.length),
       run: async () => {
         const settled = await results;
         const tokens = settled.flatMap(r => (r.status === 'fulfilled' && r.value ? [r.value as DeletedMessage] : []));
@@ -779,10 +821,10 @@ class MessageStore {
     });
     const failed = (await results).find((r): r is PromiseRejectedResult => r.status === 'rejected');
     this.refreshThreads();
-    if (failed) this.actionError = `Couldn't delete: ${errorMessage(failed.reason)}`;
+    if (failed) this.actionError = `Couldn't ${op.verb}: ${errorMessage(failed.reason)}`;
   }
 
-  /** Move deleted messages back from Trash (Ctrl+Z after a delete). */
+  /** Move deleted (or reported) messages back (Ctrl+Z). */
   private async undoDeletes(items: { token: DeletedMessage; msg: MessageSummary; index: number }[]) {
     const results = await settleAll(items, 4, item => api.undoDelete(item.token));
     let restored = 0;
