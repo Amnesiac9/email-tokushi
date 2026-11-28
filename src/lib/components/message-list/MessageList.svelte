@@ -80,6 +80,11 @@
     return pinned.length ? [{ key: pinnedKey, label: 'Pinned', messages: pinned }, ...grouped] : grouped;
   });
 
+  /** Rows in a group with something unread (counted as the rows' own dots are). */
+  function unreadIn(group: MessageGroup): number {
+    return group.messages.filter(m => (messageStore.rowOf(m.id)?.members ?? [m]).some(x => !x.is_read)).length;
+  }
+
   function toggleGroup(key: string) {
     uiStore.toggleGroup(key);
   }
@@ -419,6 +424,7 @@
   {:else}
     {#each groups as group, gi (group.key)}
       {@const collapsed = uiStore.collapsedGroups.has(group.key)}
+      {@const unread = unreadIn(group)}
       <section class="msg-group">
         {#if group.label}
           <button
@@ -437,6 +443,11 @@
               </svg>
             {/if}
             <span class="msg-group-label">{group.label}</span>
+            {#if unread}
+              <span class="msg-group-unread" title="{unread} unread">
+                <span class="msg-group-unread-dot"></span>{unread}
+              </span>
+            {/if}
             {#if collapsed}
               <span class="msg-group-count">
                 {group.messages.length}{gi === groups.length - 1 && messageStore.hasMore ? '+' : ''}
@@ -799,6 +810,25 @@
 
   .msg-group-chevron.collapsed {
     transform: rotate(-90deg);
+  }
+
+  /* Unread rows in the group, shown open or collapsed (a collapsed Pinned
+     group would otherwise hide new mail). */
+  .msg-group-unread {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 2px;
+    color: var(--color-unread);
+    letter-spacing: normal;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .msg-group-unread-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-unread);
   }
 
   .msg-group-count {
