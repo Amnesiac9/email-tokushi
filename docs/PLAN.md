@@ -84,7 +84,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
 | Report | Report junk / Report phishing / Not junk (message and multi-select menus, reading-pane Report button; undo). Outlook: Graph `reportMessage` (tells Microsoft; plain move where unavailable). IMAP: `$Junk` / `$Phishing` / `$NotJunk` keywords, then the move to Junk that Gmail / Zoho filters learn from. Every web link in an email now asks first, showing where it really goes (Safe Links / Google redirects unwrapped) with warnings for text naming another site, look-alike characters and `user@` addresses | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
 | Phishing forward | Settings → account → Phishing reports: Report phishing also forwards the original, attached as `message/rfc822` (`.eml`; 7bit / 8bit per RFC 2046, else a plain file), to an address such as the IT / security team. Forwarded before the report, so a failed forward leaves the message where it was. `MailProvider::fetch_raw` (IMAP `BODY.PEEK[]`, Graph `$value`) | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
-| OSS | Open-source release prep (see **Open-source release**): license, notices, README (with `docs/screenshot.png`, from `npm run demo`), workflows and secrets scan done; first CI run left | In progress |
+| OSS | Open-source release prep (see **Open-source release**): license, notices, README (screenshots in `docs/screenshots/`, from `npm run demo`), workflows and secrets scan done; first CI run left | In progress |
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
@@ -117,7 +117,7 @@ Before making the repo public:
   text). 22 crates ship no license file and get the standard text with
   their authors. The bundles carry `LICENSE` and the notices as resources.
 - **README.** ✅ Slim `README.md` (install, build, accounts, license,
-  releasing) with a screenshot (`docs/screenshot.png`, taken in `npm run demo`).
+  releasing) with screenshots in `docs/screenshots/` (taken in `npm run demo`): `main.png`, `reply.png`, `links.png`, and `themes.webp` built by `scripts/readme_animation.py`.
 - **Release workflow.** ✅ `.github/workflows/release.yml`: a `v*` tag
   (must match `tauri.conf.json`'s version) builds deb/rpm/AppImage on
   ubuntu-22.04 with `tauri-action` into a draft release.

@@ -6,7 +6,26 @@ A desktop email client for Linux. It supports Outlook / Microsoft 365 (through M
 
 Built with Tauri 2, Svelte 5 and Rust.
 
-![Tokushi with two accounts: favorites and folders on the left, the Inbox grouped into pinned mail and today's conversations, and an open reply on the right](docs/screenshot.png)
+![Tokushi with two accounts: favorites and folders on the left, the Inbox grouped by day, and a newsletter with images open on the right](docs/screenshots/main.png)
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/themes.webp" alt="The same window in light and dark and in each color theme, then the Settings pages">
+      <br><sub>Light and dark, eight color themes, and settings</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/reply.png" alt="A reply open over the reading pane, with the quoted original underneath">
+      <br><sub>Replies open over the reading pane, quoting the original</sub>
+    </td>
+    <td width="33%" valign="top">
+      <img src="docs/screenshots/links.png" alt="A dialog asking whether to open a link, showing the site it really goes to">
+      <br><sub>Every link shows where it really goes before it opens</sub>
+    </td>
+  </tr>
+</table>
+
+Screenshots are of `npm run demo` (fictional accounts). The theme animation is built with `scripts/readme_animation.py`.
 
 ## Features
 
