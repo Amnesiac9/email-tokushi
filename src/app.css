@@ -541,13 +541,14 @@ html, body {
   grid-column: 2 / 4;
   grid-row: 2;
   font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.msg-item.unread .msg-subject { color: var(--text-primary); }
+.msg-item.unread .msg-subject { color: var(--text-primary); font-weight: var(--weight-semibold); }
 
 .msg-preview {
   grid-column: 2 / 4;
