@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "install-deb": "tauri build --bundles deb && sudo apt install --reinstall \"./$(ls -t target/release/bundle/deb/*.deb | head -1)\""
+    "install-deb": "tauri build --bundles deb && cp \"$(ls -t target/release/bundle/deb/*.deb | head -1)\" /tmp/tokushi.deb && sudo apt install --reinstall /tmp/tokushi.deb"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",

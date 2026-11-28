@@ -22,7 +22,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: asset: data: blob:; img-src * data: blob:; style-src 'self' 'unsafe-inline' *; font-src * data:; connect-src 'self' tauri: asset:; script-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' tauri: asset: data: blob:; img-src * data: blob:; style-src 'self' 'unsafe-inline' *; font-src * data:; connect-src 'self' tauri: asset: ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline'",
+      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
     }
   },
   "bundle": {

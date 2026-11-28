@@ -336,7 +336,12 @@ Behaviour worth knowing:
   or your own mail). The frame bridge only forwards trusted (`isTrusted`)
   input. Links open through `openEmailLink`: http(s) in the browser (with
   the mismatch warning in `linkGuard`), `mailto:` as a new email, anything
-  else ignored.
+  else ignored. `srcdoc` frames also inherit the app's CSP, so
+  `tauri.conf.json` sets `dangerousDisableAssetCspModification` for
+  `script-src` and `style-src`: in release builds Tauri otherwise adds
+  hashes/nonces there, which turns off `'unsafe-inline'` and blocks the
+  frame's theme styles and scripts (dev builds don't do this, so it only
+  showed once installed).
 - **Tray** (`src-tauri/src/tray.rs`). Tauri's `tray-icon` (Linux:
   libayatana-appindicator, a deb dependency). The frontend sends Settings →
   Window & tray (`closeToTray`, default on; `minimizeToTray`, default off)
