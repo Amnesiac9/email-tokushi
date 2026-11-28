@@ -85,9 +85,10 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
 | Report | Report junk / Report phishing / Not junk (message and multi-select menus, reading-pane Report button; undo). Outlook: Graph `reportMessage` (tells Microsoft; plain move where unavailable). IMAP: `$Junk` / `$Phishing` / `$NotJunk` keywords, then the move to Junk that Gmail / Zoho filters learn from. Every web link in an email now asks first, showing where it really goes (Safe Links / Google redirects unwrapped) with warnings for text naming another site, look-alike characters and `user@` addresses | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
 | Phishing forward | Settings → account → Phishing reports: Report phishing also forwards the original, attached as `message/rfc822` (`.eml`; 7bit / 8bit per RFC 2046, else a plain file), to an address such as the IT / security team. Forwarded before the report, so a failed forward leaves the message where it was. `MailProvider::fetch_raw` (IMAP `BODY.PEEK[]`, Graph `$value`) | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
-| OSS | Open-source release prep (see **Open-source release**): license, notices, README (screenshots in `docs/screenshots/`, from `npm run demo`), workflows and secrets scan done; first CI run left | In progress |
+| OSS | Open-source release prep (see **Open-source release**): license, notices, README (screenshots in `docs/screenshots/`, from `npm run demo`), workflows and secrets scan done; CI passing on Linux and Windows (first run 2026-11-28, PR #1); v0.1.0 tagged 2026-11-28 to test the release workflow | In progress (repo still private) |
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | Windows | Windows build: keyring uses Credential Manager (`windows-native`; long secrets such as Microsoft tokens split across entries, as an entry holds 1280 UTF-16 units); attachment names safe on Windows (trailing dots/spaces, device names like `CON`), more risky types refused for Open (`.url`, `.iso`, `.reg`, ...), saved files get the Mark of the Web; native drag-drop off on Windows (`tauri.windows.conf.json`) so HTML5 drag and drop works (sidebar reorder, files into compose); `.gitattributes` forces LF; notices cover Windows crates; CI tests on Windows; releases build `.exe` (NSIS, per user, no admin) and `.msi` (per machine, for all users or IT deployment), both unsigned | ✅ Done 2026-11-28 (tested on Windows: Outlook and Zoho, restart, drag and drop, attachments, tray, installer) |
+| Contrast | Text easier to read, mainly the message list: `--text-secondary` (read subjects) and `--text-tertiary` (previews, dates, hints) mixed toward `--text-primary` in every theme, light and dark, until they reach WCAG AA on every surface they're drawn on (list, hover, selected row, panes, sidebar, overlay): tertiary from about 2.5:1 to at least 4.6:1, secondary to at least 5.5:1 | In progress (needs a look in the app; a stronger High contrast option could follow) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
@@ -113,8 +114,8 @@ Before making the repo public:
   and `bundle.license` / `licenseFile` / `publisher` / `copyright` in
   `tauri.conf.json`.
 - **Dependency licenses.** ✅ `scripts/third_party_notices.py` writes
-  `THIRD-PARTY-NOTICES.md` (Rust normal dependencies on Linux + non-dev npm
-  packages; one license per dual-licensed package; identical texts merged;
+  `THIRD-PARTY-NOTICES.md` (Rust normal dependencies on Linux and Windows +
+  non-dev npm packages; one license per dual-licensed package; identical texts merged;
   fails on a license outside its GPLv3-compatible allow-list or a missing
   text). 22 crates ship no license file and get the standard text with
   their authors. The bundles carry `LICENSE` and the notices as resources.
@@ -122,9 +123,11 @@ Before making the repo public:
   releasing) with screenshots in `docs/screenshots/` (taken in `npm run demo`): `main.png`, `reply.png`, `links.png`, and `themes.webp` built by `scripts/readme_animation.py`.
 - **Release workflow.** ✅ `.github/workflows/release.yml`: a `v*` tag
   (must match `tauri.conf.json`'s version) builds deb/rpm/AppImage on
-  ubuntu-22.04 with `tauri-action` into a draft release.
-  `.github/workflows/ci.yml` runs `npm run check`, `cargo test` and checks
-  that `bindings.ts` and the notices are up to date. Neither has run yet.
+  ubuntu-22.04 and the Windows `.exe` / `.msi` on windows-latest with
+  `tauri-action` into one draft release. First run: v0.1.0 (2026-11-28).
+  `.github/workflows/ci.yml` runs on PRs into `main` only: `npm run check`,
+  `cargo test` and a check that `bindings.ts` and the notices are up to date
+  on Linux, and `cargo test` on Windows. `main` requires both to pass.
 - **Secrets / history check.** ✅ gitleaks 8.30.1 over all 89 commits:
   no leaks (2026-11-27). Only public OAuth client IDs belong in the repo.
   Check docs for personal details (`commands.md` is a quick reference and stays).
@@ -141,6 +144,26 @@ Before making the repo public:
   (`http://127.0.0.1:<port>`), not `tokushi://`; reuse
   `src-tauri/src/loopback.rs`. Scope `https://mail.google.com/` for
   IMAP/SMTP XOAUTH2.
+- **FOLLOW-UP: Higher contrast themes** (user asked 2026-11-28; first pass in the **Contrast** row). Text should
+  be easier to read, mainly in the email list (`MessageListItem.svelte`):
+  sender, subject, preview and date. Either raise contrast in the existing
+  themes (`src/lib/themes.ts`, tints in `src/app.css`) or add high-contrast
+  variants; aim for WCAG AA (4.5:1) on body text in light and dark.
+- **Auto-updates** (user asked 2026-11-28). `tauri-plugin-updater` checking
+  GitHub Releases (a `latest.json` that `tauri-action` can upload), so
+  installs update in place instead of a manual download per version. Needs
+  an updater signing key pair (public key in `tauri.conf.json`, private key
+  as a CI secret); separate from Windows code signing. Works with the NSIS
+  `.exe`, `.msi` and AppImage; `.deb` / `.rpm` installs would still update
+  through the package.
+- **Windows title bar follows the app theme** (user asked 2026-11-28). The
+  native title bar follows the Windows light/dark setting, not Tokushi's
+  Mode; call `Window::set_theme` when the mode changes (check it doesn't
+  change GTK's header bar on Linux unexpectedly).
+- **Windows code signing** (optional). Unsigned installers get SmartScreen's
+  "Windows protected your PC" on first run. Azure Trusted Signing (about
+  $10/month, identity verification) or an OV certificate; `tauri-action`
+  signs with `bundle.windows.signCommand` or the certificate settings.
 - **Gmail OAuth (phase 6).** Needs a Google Cloud OAuth client. Gmail mail
   scopes are "restricted": public use requires Google verification plus an
   annual security assessment. Unverified apps in "Testing" mode get refresh
