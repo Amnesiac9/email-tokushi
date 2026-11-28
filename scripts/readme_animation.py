@@ -67,6 +67,7 @@ def main() -> None:
     ap.add_argument("--themes", nargs="+", required=True)
     ap.add_argument("--settings", nargs="*", default=[])
     ap.add_argument("--width", type=int, default=1200)
+    ap.add_argument("--quality", type=int, default=82)
     args = ap.parse_args()
 
     themes = [Image.open(p).convert("RGBA") for p in args.themes]
@@ -83,8 +84,12 @@ def main() -> None:
         for k in range(1, FADE_STEPS + 1):
             frames.append(Image.blend(slide, following, k / (FADE_STEPS + 1)))
             durations.append(FADE_MS // FADE_STEPS)
+    # Every frame a key frame.  Otherwise libwebp stores each frame as the
+    # change from the previous one, skipping pixels that moved by only a few
+    # levels: a fade between two dark themes is all such small steps, so the
+    # skips add up and the picture never leaves the first theme.
     frames[0].save(args.output, save_all=True, append_images=frames[1:], duration=durations, loop=0,
-                   quality=82, method=6, minimize_size=True)
+                   quality=args.quality, method=6, kmin=0, kmax=1)
     print(f"{args.output}: {len(slides)} slides, {args.width}x{height}, {os.path.getsize(args.output) / 1e6:.1f} MB")
 
 

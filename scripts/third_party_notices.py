@@ -153,7 +153,8 @@ def fallback(lic: str, name: str, authors: list[str]) -> str | None:
     if lic in ("BSD-2-Clause", "BSD-3-Clause"):
         third = BSD_3RD_CLAUSE if lic == "BSD-3-Clause" else ""
         return f"{note}Copyright (c) {holders}\n\n{BSD_CONDITIONS}{third}{BSD_DISCLAIMER}"
-    common = Path("/usr/share/common-licenses") / lic
+    # Kept in the repo (Debian's copies) so this works on Windows too.
+    common = ROOT / "scripts" / "licenses" / lic
     if common.is_file():
         return common.read_text(encoding="utf-8").strip()
     return None

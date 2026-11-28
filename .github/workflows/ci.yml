@@ -1,9 +1,10 @@
 name: CI
 
+# Only on PRs into main: main is protected and takes changes through PRs
+# with these checks passing, so a run after the merge would repeat the PR's.
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
 
 jobs:
   test:
