@@ -77,8 +77,10 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | 5 | Microsoft Graph provider for Outlook | ✅ Done 2026-11-27 (forwarding, attachments and Mark all as read tried live) |
 | Gaps | Received attachments (list, open, save to Downloads; paperclip in the list); IMAP attachment guess (`multipart/mixed`); IMAP moves keep the local row (tags survive delete / undo); IMAP drafts get `\Draft` and are removed from the server after sending or discarding; "Load older messages from the server" (beyond the sync window, kept a day); server message counts per folder; Favorites in any order across accounts (live drag reorder); Tab from To skips the Cc / Bcc buttons | ✅ Done 2026-11-27 |
 | Tray | System tray icon (Show, Check for new mail, Quit); closing the window hides it in the tray (setting, on by default); minimize to tray (setting, off; not possible on Wayland); Ctrl+Q quits; a second launch shows the window | ✅ Done 2026-11-27 |
+| 7 | Push sync: IMAP IDLE on each IMAP account's Inbox (own connection; quiet Inbox sync on each change; off for manual accounts). Graph stays on delta polling | ✅ Done 2026-11-27 for IMAP (live: IDLE connection seen on Zoho; arrival of new mail not yet watched) |
+| Packaging | `npm run tauri build` makes `.deb`, `.rpm` and AppImage (description, category, `%u` for `tokushi://` links, hicolor icons 32–512, deb/rpm depends on libsecret) | ✅ Done 2026-11-27 (.deb inspected; not yet installed and run) |
+| OSS | Open-source release prep (see **Open-source release**) | Next |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
-| 7 | Push sync (IMAP IDLE, Graph change notifications) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
 
@@ -93,6 +95,36 @@ The detailed record of what was delivered is in **Delivered** at the end.
   sync on messages, but colours come from Tokushi and new tags aren't added
   to Outlook's category list.
 - Batch flag writes through `/$batch` if bulk actions arrive.
+
+## Open-source release
+
+Before making the repo public:
+
+- **License.** Pick one (owner's call): MIT, Apache-2.0, MIT OR
+  Apache-2.0 (the Rust-ecosystem default), or GPL-3.0 if forks must stay
+  open. Add `LICENSE`, set `license` in the workspace `Cargo.toml`,
+  `package.json` and `bundle.license` in `tauri.conf.json`, and set
+  `authors` (the .deb's Maintainer is currently just `tokushi`).
+- **Dependency licenses.** Rust: `cargo deny check licenses` (allow-list in
+  `deny.toml`) or `cargo about` to also generate a third-party notices file
+  to ship. npm: `npx license-checker --production --summary`. Watch for
+  GPL/AGPL/LGPL, unlicensed or "UNKNOWN" crates, and `ring`'s mixed
+  ISC/OpenSSL-style terms. Ship the notices with the bundles.
+- **README** (slim): what it is, a screenshot, features, install (deb /
+  rpm / AppImage from Releases), build from source (`npm install`, `npm run
+  tauri dev`; system packages: webkit2gtk-4.1, libsecret,
+  libayatana-appindicator), account notes (Gmail/Zoho app passwords),
+  license.
+- **Release workflow.** GitHub Actions on a `v*` tag: `tauri-apps/tauri-action`
+  on `ubuntu-22.04` (older glibc so the AppImage/deb run on more distros)
+  with the apt packages above, uploading the `.deb`, `.rpm` and AppImage to a
+  draft release. Plus a CI workflow on push: `cargo test --workspace`,
+  `npm run check`.
+- **Secrets / history check.** Only public OAuth client IDs belong in the
+  repo; scan history (e.g. `gitleaks detect`) before flipping visibility.
+  Drop or genericise `commands.md` and personal details in docs if needed.
+- Versioning: bump `version` in the workspace and `tauri.conf.json` per
+  release.
 
 ## Later
 
@@ -114,8 +146,8 @@ The detailed record of what was delivered is in **Delivered** at the end.
 - **Zoho OAuth.** Zoho Mail currently uses an app password. Org accounts use
   `imappro.zoho.<region>` / `smtppro.zoho.<region>`; the preset defaults to
   `.com` and is editable under Advanced.
-- **Push.** IMAP IDLE on Inbox for "instant" mode; Graph change notifications
-  need a public endpoint, so keep delta polling on desktop.
+- **Graph push.** Change notifications need a public HTTPS endpoint, so
+  Outlook keeps delta polling (Inbox every minute) on desktop.
 - **IMAP server search.** Search is local (FTS5) for IMAP accounts; Graph
   also asks the server. IMAP could run `UID SEARCH TEXT` on Inbox/Archive.
 - **Gmail labels.** IMAP keywords work on Gmail but aren't Gmail labels;
@@ -318,6 +350,23 @@ Behaviour worth knowing:
   tray icon the window closes normally. Linux trays only show the menu (no
   click events). Tray Quit, Ctrl+Q (`quit_app`) quit; launching again shows
   the hidden window (single-instance).
+- **Push (IMAP IDLE)** (`crates/core/src/sync/push.rs`,
+  `crates/imap/src/idle.rs`). `SyncManager::start` spawns a push task
+  next to each engine when the provider `supports_push` and the account
+  isn't manual. It calls `wait_for_change(inbox)` in a loop and sends
+  `Trigger::Inbox` on a change, which the engine runs as the quiet Inbox
+  sync (also mid-cycle, even if the cycle already did Inbox). The IMAP side
+  keeps a third connection with Inbox EXAMINEd, re-enters IDLE every
+  5 minutes (so a dead connection is noticed), and after a reconnect
+  compares EXISTS with the last count to catch mail that arrived while
+  disconnected. A server without IDLE stops push for that account (polling
+  only); failures back off 15 s → 5 min.
+- **Packaging.** `src-tauri/tokushi.desktop` is the desktop entry template
+  for deb and rpm (`Exec=tokushi %u` so `tokushi://` links reach the app).
+  Dev builds write `~/.local/share/applications/tokushi.desktop` (no
+  `StartupWMClass`, so an installed `Tokushi.desktop` wins). Dev and
+  installed builds share the same data, keyring entries and
+  single-instance lock: run one at a time.
 - **WebKitGTK on Wayland.** The app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
   unless it's already set: with the DMABUF renderer the window could stay
   blank (the page rendered, nothing reached the screen).

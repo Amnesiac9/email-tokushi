@@ -344,7 +344,13 @@
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Check for new mail</span>
-          <span class="setting-desc">How often to check for new messages in the background.</span>
+          <span class="setting-desc">
+            {#if account?.provider === 'outlook'}
+              How often to check for new messages in the background.
+            {:else}
+              New Inbox mail shows up right away (unless this is Never); this sets how often everything else is checked.
+            {/if}
+          </span>
         </div>
         <div class="setting-control">
           <select

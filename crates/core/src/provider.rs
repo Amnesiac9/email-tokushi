@@ -327,6 +327,20 @@ pub trait MailProvider: Send + Sync {
         None
     }
 
+    /// Whether the server can tell us about changes as they happen
+    /// ([`wait_for_change`](Self::wait_for_change)).
+    fn supports_push(&self) -> bool {
+        false
+    }
+
+    /// Wait until the server reports a change in the folder (IMAP IDLE).
+    /// `Ok(true)`: something changed (new mail, deletions, flags), so sync it.
+    /// `Ok(false)`: nothing happened for a while; call again.  Fails with
+    /// [`MailError::Invalid`](crate::MailError::Invalid) when the server can't push.
+    async fn wait_for_change(&self, _folder_id: &str) -> Result<bool> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't push changes".into())))
+    }
+
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}
 }

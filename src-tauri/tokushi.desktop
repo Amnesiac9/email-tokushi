@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+Comment=Desktop email for Outlook, Gmail and IMAP
+Exec={{exec}} %u
+Icon={{icon}}
+StartupWMClass=tokushi
+Terminal=false
+Categories=Network;Email;Office;
+Keywords=mail;email;outlook;gmail;imap;
+MimeType=x-scheme-handler/tokushi;

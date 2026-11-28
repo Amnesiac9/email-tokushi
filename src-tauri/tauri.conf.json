@@ -28,17 +28,27 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Desktop email for Outlook, Gmail and IMAP",
+    "longDescription": "Tokushi is a desktop email client for Outlook / Microsoft 365 (Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox.",
+    "homepage": "https://github.com/Amnesiac9/email-tokushi",
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",
+      "icons/64x64.png",
       "icons/128x128.png",
-      "icons/128x128@2x.png",
+      "icons/256x256.png",
       "icons/icon.icns",
       "icons/icon.ico"
     ],
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libsecret-1-0", "libgtk-3-0", "libayatana-appindicator3-1"]
+        "depends": ["libsecret-1-0"],
+        "desktopTemplate": "tokushi.desktop"
+      },
+      "rpm": {
+        "depends": ["libsecret"],
+        "desktopTemplate": "tokushi.desktop"
       }
     }
   },

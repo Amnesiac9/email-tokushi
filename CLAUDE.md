@@ -9,6 +9,7 @@ next phase's task list. Update its status table when a phase lands.
 
 - Run in dev: `npm run tauri dev` (Vite on :1420; Rust changes rebuild automatically)
 - More logs: `RUST_LOG=warn,tokushi_core=trace,tokushi_imap=trace,tokushi_graph=trace npm run tauri dev`
+- Build installers: `npm run tauri build` (`.deb`, `.rpm`, AppImage in `target/release/bundle/`)
 - Rust tests: `cargo test --workspace`
 - Frontend type-check: `npm run check`
 - Regenerate TS bindings after changing commands/DTOs: `cargo test -p tokushi export_bindings` (dev runs also regenerate them)

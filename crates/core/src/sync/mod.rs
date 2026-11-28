@@ -1,6 +1,7 @@
 //! Background sync: one [`engine::AccountEngine`] task per account.
 
 pub mod engine;
+mod push;
 pub mod sink;
 pub mod status;
 
@@ -22,6 +23,8 @@ struct Task {
     cancel_tx:  watch::Sender<bool>,
     trigger_tx: mpsc::Sender<Trigger>,
     handle:     JoinHandle<()>,
+    /// Waits on the server for Inbox changes (IMAP IDLE).
+    push:       JoinHandle<()>,
 }
 
 pub struct SyncManager {
@@ -42,6 +45,13 @@ impl SyncManager {
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (trigger_tx, trigger_rx) = mpsc::channel(16);
+        let push = tokio::spawn(push::run(
+            account_id.to_string(),
+            provider.clone(),
+            self.store.clone(),
+            trigger_tx.clone(),
+            cancel_rx.clone(),
+        ));
         let engine = engine::AccountEngine {
             account_id: account_id.to_string(),
             provider,
@@ -57,13 +67,15 @@ impl SyncManager {
         self.tasks
             .lock()
             .await
-            .insert(account_id.to_string(), Task { cancel_tx, trigger_tx, handle });
+            .insert(account_id.to_string(), Task { cancel_tx, trigger_tx, handle, push });
     }
 
     pub async fn stop(&self, account_id: &str) {
         let task = self.tasks.lock().await.remove(account_id);
         if let Some(task) = task {
             let _ = task.cancel_tx.send(true);
+            // Dropping a wait mid-IDLE just closes that connection.
+            task.push.abort();
             // The engine checks for cancellation between folders; don't wait forever.
             let mut handle = task.handle;
             if tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle).await.is_err() {

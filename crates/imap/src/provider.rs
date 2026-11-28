@@ -19,7 +19,7 @@ use crate::conn::{self, ImapSession};
 use crate::keywords::{tag_keywords, tag_to_keyword};
 use crate::parse::{detect_special_use, file_list, parse_attachments, parse_message};
 use crate::pool::{self, ConnSlot};
-use crate::{smtp, sync};
+use crate::{idle, smtp, sync};
 
 const LIST_TIMEOUT:  Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,11 +32,13 @@ pub struct ImapProvider {
     ui:          ConnSlot,
     /// Background sync, so a long download never blocks the UI.
     sync:        ConnSlot,
+    /// Inbox push (IDLE).
+    push:        tokio::sync::Mutex<idle::PushState>,
 }
 
 impl ImapProvider {
     pub fn new(config: ServerConfig, credentials: Arc<dyn CredentialSource>) -> Self {
-        Self { config, credentials, ui: ConnSlot::default(), sync: ConnSlot::default() }
+        Self { config, credentials, ui: ConnSlot::default(), sync: ConnSlot::default(), push: Default::default() }
     }
 
     async fn connect(&self) -> Result<ImapSession> {
@@ -322,9 +324,25 @@ impl MailProvider for ImapProvider {
         smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await
     }
 
+    fn supports_push(&self) -> bool {
+        true
+    }
+
+    async fn wait_for_change(&self, folder_id: &str) -> Result<bool> {
+        let mut state = self.push.lock().await;
+        idle::wait(&mut state, folder_id, || self.connect()).await.map_err(pool::classify)
+    }
+
     async fn close(&self) {
         self.ui.close().await;
         self.sync.close().await;
+        // Locked means a wait is in flight; its task is being stopped, and
+        // the connection closes with it.
+        if let Ok(mut push) = self.push.try_lock() {
+            if let Some(mut session) = push.take_session() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), session.logout()).await;
+            }
+        }
     }
 }
 

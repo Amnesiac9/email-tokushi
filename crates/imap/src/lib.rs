@@ -2,6 +2,7 @@
 //! Serves Gmail, Zoho and generic IMAP servers (Outlook uses Graph).
 
 mod conn;
+mod idle;
 mod keywords;
 mod parse;
 mod pool;

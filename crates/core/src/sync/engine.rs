@@ -27,6 +27,8 @@ pub enum Trigger {
     All,
     /// Sync this folder as soon as possible (the user opened it).
     Folder(String),
+    /// The server reported an Inbox change (push): sync it quietly.
+    Inbox,
 }
 
 pub struct AccountEngine {
@@ -126,8 +128,10 @@ impl AccountEngine {
             self.cycle().await;
         }
         for trigger in pending {
-            if let Trigger::Folder(id) = trigger {
-                self.sync_single(&id).await;
+            match trigger {
+                Trigger::Folder(id) => self.sync_single(&id).await,
+                Trigger::Inbox => self.check_inbox().await,
+                Trigger::All => {}
             }
         }
     }
@@ -136,10 +140,7 @@ impl AccountEngine {
     /// the UI doesn't flicker every minute; only failures are reported.
     async fn check_inbox(&mut self) {
         let folders = self.store.folders(&self.account_id).await.unwrap_or_default();
-        let Some((inbox, _)) = sync_order(&folders).into_iter().next().filter(|(_, priority)| *priority) else {
-            return;
-        };
-        let inbox = inbox.clone();
+        let Some(inbox) = inbox(&folders).cloned() else { return };
         let since = self.window().await;
         if let Err(e) = self.sync_folder(&inbox, since, true).await {
             tracing::warn!(account_id = %self.account_id, error = %format!("{e:#}"), "inbox check failed");
@@ -240,13 +241,17 @@ impl AccountEngine {
             if self.cancelled() {
                 break;
             }
-            // Folders the user just opened jump the queue.
+            // Folders the user just opened jump the queue, as does an Inbox
+            // the server says changed (even if this cycle already synced it).
             while let Ok(trigger) = self.trigger_rx.try_recv() {
-                if let Trigger::Folder(id) = trigger {
-                    if let Some(f) = folders.iter().find(|f| f.id == id) {
-                        if synced.insert(f.id.clone()) {
-                            self.sync_folder(f, since, true).await.or_else(non_fatal)?;
-                        }
+                let (f, again) = match &trigger {
+                    Trigger::Folder(id) => (folders.iter().find(|f| &f.id == id), false),
+                    Trigger::Inbox => (inbox(&folders), true),
+                    Trigger::All => (None, false),
+                };
+                if let Some(f) = f {
+                    if synced.insert(f.id.clone()) || again {
+                        self.sync_folder(f, since, true).await.or_else(non_fatal)?;
                     }
                 }
             }
@@ -346,11 +351,15 @@ fn non_fatal(e: anyhow::Error) -> Result<()> {
     }
 }
 
+pub(crate) fn inbox(folders: &[Folder]) -> Option<&Folder> {
+    folders.iter().find(|f| f.special_use.as_deref() == Some("Inbox") || f.id.eq_ignore_ascii_case("inbox"))
+}
+
 /// Inbox, Sent, Drafts first (`true` = priority), then every other folder.
 pub fn sync_order(folders: &[Folder]) -> Vec<(&Folder, bool)> {
     let mut out: Vec<(&Folder, bool)> = Vec::new();
     let priority = [
-        folders.iter().find(|f| f.special_use.as_deref() == Some("Inbox") || f.id.eq_ignore_ascii_case("inbox")),
+        inbox(folders),
         folders.iter().find(|f| f.special_use.as_deref() == Some("Sent")),
         folders.iter().find(|f| f.special_use.as_deref() == Some("Drafts")),
     ];

@@ -179,10 +179,12 @@ pub fn run() {
 fn dev_desktop_entry(app: &tauri::App) {
     let (Ok(dir), Ok(exe)) = (app.path().data_dir(), std::env::current_exe()) else { return };
     let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.png");
-    // The window's app id is the binary name; `StartupWMClass` covers X11.
+    // Found through its file name, which matches the window's app id (the
+    // binary name).  No `StartupWMClass`: an installed Tokushi.desktop claims
+    // that, and should win when both exist.
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Tokushi (dev)\nExec=\"{}\"\nIcon={icon}\n\
-         StartupWMClass=tokushi\nTerminal=false\nNoDisplay=true\n",
+         Terminal=false\nNoDisplay=true\n",
         exe.display()
     );
     let path = dir.join("applications/tokushi.desktop");

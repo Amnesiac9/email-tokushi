@@ -1,5 +1,6 @@
 //! Engine tests against a fake provider (no network).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,8 +24,14 @@ impl EventSink for Recorder {
 }
 
 /// Two folders; Inbox has 250 messages on first sync, and one of them is
-/// gone on every later (reconciling) sync.
-struct FakeProvider;
+/// gone on every later (reconciling) sync.  With `push`, the server reports
+/// one Inbox change once Inbox has synced, then stays quiet.
+#[derive(Default)]
+struct FakeProvider {
+    push:        bool,
+    pushed:      AtomicBool,
+    inbox_syncs: AtomicUsize,
+}
 
 fn folder(id: &str, special: Option<&str>) -> Folder {
     Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into), unread_count: None, total_count: None }
@@ -62,6 +69,7 @@ impl MailProvider for FakeProvider {
         if req.folder.id != "INBOX" {
             return Ok(serde_json::json!({}));
         }
+        self.inbox_syncs.fetch_add(1, Ordering::SeqCst);
         if req.cursor.is_none() {
             let all: Vec<_> = (1..=250).map(msg).collect();
             sink.progress(0, Some(250));
@@ -86,6 +94,19 @@ impl MailProvider for FakeProvider {
         Ok(None)
     }
     async fn send(&self, _: &OutgoingMessage, _: Option<&str>) -> Result<()> { Ok(()) }
+
+    fn supports_push(&self) -> bool { self.push }
+
+    async fn wait_for_change(&self, folder_id: &str) -> Result<bool> {
+        assert_eq!(folder_id, "INBOX");
+        while self.inbox_syncs.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if !self.pushed.swap(true, Ordering::SeqCst) {
+            return Ok(true);
+        }
+        std::future::pending().await
+    }
 }
 
 async fn wait_for(events: &Recorder, pred: impl Fn(&[CoreEvent]) -> bool) {
@@ -125,7 +146,7 @@ async fn initial_sync_streams_batches_then_reconciles() {
 
     let events = Arc::new(Recorder::default());
     let manager = SyncManager::new(store.clone(), events.clone());
-    manager.start("a", Arc::new(FakeProvider)).await;
+    manager.start("a", Arc::new(FakeProvider::default())).await;
 
     wait_for(&events, |e| idle_count(e) >= 1).await;
     {
@@ -198,7 +219,8 @@ async fn manual_accounts_sync_only_on_request() {
 
     let events = Arc::new(Recorder::default());
     let manager = SyncManager::new(store.clone(), events.clone());
-    manager.start("a", Arc::new(FakeProvider)).await;
+    let provider = Arc::new(FakeProvider { push: true, ..Default::default() });
+    manager.start("a", provider.clone()).await;
 
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 0, "nothing on start");
@@ -212,6 +234,46 @@ async fn manual_accounts_sync_only_on_request() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 250);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!provider.pushed.load(Ordering::SeqCst), "no push for manual accounts");
+
+    manager.stop("a").await;
+}
+
+#[tokio::test]
+async fn pushed_inbox_changes_sync_the_inbox() {
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    store
+        .set_sync_settings(&SyncSettings { account_id: "a".into(), sync_lookback: SyncLookback::All, sync_mode: SyncMode::OneDay })
+        .await
+        .unwrap();
+    store.replace_folders("a", &[folder("INBOX", Some("Inbox")), folder("Archive", None)]).await.unwrap();
+
+    let events = Arc::new(Recorder::default());
+    let manager = SyncManager::new(store.clone(), events.clone());
+    let provider = Arc::new(FakeProvider { push: true, ..Default::default() });
+    manager.start("a", provider.clone()).await;
+
+    // The start-up cycle syncs Inbox once; the pushed change syncs it again,
+    // long before the daily poll.
+    for _ in 0..200 {
+        if provider.inbox_syncs.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(provider.pushed.load(Ordering::SeqCst));
+    assert_eq!(provider.inbox_syncs.load(Ordering::SeqCst), 2);
 
     manager.stop("a").await;
 }

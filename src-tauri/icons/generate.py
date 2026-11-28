@@ -80,9 +80,8 @@ def main() -> None:
     base = sprite()
     size = lambda n: base.resize((n, n), Image.NEAREST)
 
-    size(32).save(OUT / "32x32.png")
-    size(128).save(OUT / "128x128.png")
-    size(256).save(OUT / "128x128@2x.png")
+    for n in (32, 64, 128, 256):
+        size(n).save(OUT / f"{n}x{n}.png")
     size(512).save(OUT / "icon.png")
 
     # 16px can't be a whole-number scale of a 32px sprite; box-filter it.
