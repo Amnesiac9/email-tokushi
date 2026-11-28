@@ -36,7 +36,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Color theme</span>
-        <span class="setting-desc">{themeOption(settingsStore.general.colorTheme).label}: tints the app's surfaces and accent color, in light and dark.</span>
+        <span class="setting-desc">Tints the app's surfaces and accent color, in light and dark.</span>
       </div>
       <div class="setting-control">
         <div class="swatches" role="radiogroup" aria-label="Color theme">
