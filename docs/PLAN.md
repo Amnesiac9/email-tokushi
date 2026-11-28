@@ -12,8 +12,9 @@ Living plan for decoupling the backend and adding providers. Update the
 - **Platforms:** Linux and Windows desktop (Tauri) now. Web or mobile may follow, so the core
   must not depend on Tauri, and the frontend must talk to an interface that an
   HTTP/WebSocket backend could implement later.
-- **Workflow:** commit to `dev` while stabilising (CI runs only on pushes to
-  `main` and on PRs); feature branches off `dev` when asked; PRs come later.
+- **Workflow:** commit to `dev` while stabilising; feature branches off `dev`
+  when asked. `main` only takes PRs with passing checks (CI runs only on PRs
+  into `main`).
 
 ## Target architecture
 
