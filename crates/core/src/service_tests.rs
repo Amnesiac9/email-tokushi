@@ -24,8 +24,10 @@ impl EventSink for NoEvents {
 /// (Graph may file phishing elsewhere); ids change with every move.
 #[derive(Default)]
 struct FakeProvider {
-    files_in: Option<String>,
-    reports:  Mutex<Vec<(String, ReportKind, String)>>,
+    files_in:   Option<String>,
+    send_fails: bool,
+    reports:    Mutex<Vec<(String, ReportKind, String)>>,
+    sent:       Mutex<Vec<OutgoingMessage>>,
 }
 
 #[async_trait]
@@ -53,7 +55,16 @@ impl MailProvider for FakeProvider {
     async fn save_draft(&self, _: &str, _: &str, _: Option<&str>, _: &OutgoingMessage) -> Result<Option<String>> {
         Ok(None)
     }
-    async fn send(&self, _: &OutgoingMessage, _: Option<&str>) -> Result<()> { Ok(()) }
+    async fn send(&self, msg: &OutgoingMessage, _: Option<&str>) -> Result<()> {
+        if self.send_fails {
+            anyhow::bail!(crate::MailError::Network("SMTP refused".into()));
+        }
+        self.sent.lock().unwrap().push(msg.clone());
+        Ok(())
+    }
+    async fn fetch_raw(&self, msg: &MessageRef) -> Result<Vec<u8>> {
+        Ok(format!("raw {}", msg.remote_id).into_bytes())
+    }
 }
 
 struct Factory(Arc<FakeProvider>);
@@ -172,4 +183,67 @@ async fn no_junk_folder_is_refused() {
     let err = service.report_message(id, ReportKind::Junk).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(provider.reports.lock().unwrap().is_empty());
+}
+
+async fn set_report_address(service: &MailService, to: &str) {
+    let settings = serde_json::json!({ "accounts": { "a": { "signature": "", "phishingReportTo": to } } });
+    service.store().set_pref("settings", &settings).await.unwrap();
+}
+
+#[tokio::test]
+async fn phishing_is_forwarded_with_the_original_attached() {
+    let (service, provider, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    set_report_address(&service, " security@x.y ").await;
+
+    service.report_message(id, ReportKind::Phishing).await.unwrap().expect("moved");
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].from_address.as_str(), sent[0].to_address.as_str()), ("a@x.y", "security@x.y"));
+    assert_eq!(sent[0].subject, "Phishing report: Win a prize");
+    assert!(sent[0].body_text.contains("From: x@spam.example"));
+    let file = &sent[0].attachments[0];
+    assert_eq!((file.name.as_str(), file.content_type.as_str()), ("Win a prize.eml", "message/rfc822"));
+    assert_eq!(file.data, b"raw 1", "fetched before the move");
+    assert_eq!(provider.reports.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn junk_reports_are_not_forwarded() {
+    let (service, provider, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    set_report_address(&service, "security@x.y").await;
+
+    service.report_message(id, ReportKind::Junk).await.unwrap();
+    assert!(provider.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_forward_leaves_the_message_unreported() {
+    let provider = FakeProvider { send_fails: true, ..Default::default() };
+    let (service, provider, id) = setup(provider, &standard_folders(), "INBOX").await;
+    set_report_address(&service, "security@x.y").await;
+
+    let err = service.report_message(id, ReportKind::Phishing).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Network);
+    assert!(err.message.contains("security@x.y"), "{}", err.message);
+    assert!(provider.reports.lock().unwrap().is_empty());
+    assert_eq!(service.store().message(id).await.unwrap().unwrap().summary.folder_id, "INBOX");
+}
+
+#[tokio::test]
+async fn a_bad_report_address_is_refused_before_reporting() {
+    let (service, provider, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    set_report_address(&service, "security team").await;
+
+    let err = service.report_message(id, ReportKind::Phishing).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(provider.reports.lock().unwrap().is_empty() && provider.sent.lock().unwrap().is_empty());
+}
+
+#[test]
+fn attached_message_names_are_safe_file_names() {
+    use super::eml_name;
+    assert_eq!(eml_name("Invoice 4471"), "Invoice 4471.eml");
+    assert_eq!(eml_name("Re: <urgent> a/b?"), "Re_ _urgent_ a_b_.eml");
+    assert_eq!(eml_name("..."), "message.eml");
+    assert_eq!(eml_name(&"x".repeat(200)).len(), 84);
 }

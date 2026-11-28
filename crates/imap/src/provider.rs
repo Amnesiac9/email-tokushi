@@ -96,6 +96,10 @@ impl MailProvider for ImapProvider {
         Ok(file_list(&parse_attachments(&self.download(msg).await?)?))
     }
 
+    async fn fetch_raw(&self, msg: &MessageRef) -> Result<Vec<u8>> {
+        self.download(msg).await
+    }
+
     /// Downloads the whole message: the id is the file's position in it.
     async fn fetch_attachment(&self, msg: &MessageRef, attachment_id: &str) -> Result<Vec<u8>> {
         let files = parse_attachments(&self.download(msg).await?)?;

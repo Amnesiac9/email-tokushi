@@ -578,6 +578,11 @@ impl MailProvider for GraphProvider {
         Ok(Reported { folder_id: folder_id.unwrap_or_else(|| to_folder_id.to_string()), remote_id: Some(remote_id) })
     }
 
+    /// The MIME source (`$value`).
+    async fn fetch_raw(&self, msg: &MessageRef) -> Result<Vec<u8>> {
+        self.client.get_bytes(&format!("/me/messages/{}/$value", segment(&msg.remote_id))).await
+    }
+
     async fn find_message(&self, folder_id: &str, internet_message_id: &str) -> Result<Option<String>> {
         let id = internet_message_id.trim();
         let id = if id.starts_with('<') { id.to_string() } else { format!("<{id}>") };

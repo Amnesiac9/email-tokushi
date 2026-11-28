@@ -82,6 +82,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Brass, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
 | Report | Report junk / Report phishing / Not junk (message and multi-select menus, reading-pane Report button; undo). Outlook: Graph `reportMessage` (tells Microsoft; plain move where unavailable). IMAP: `$Junk` / `$Phishing` / `$NotJunk` keywords, then the move to Junk that Gmail / Zoho filters learn from. Every web link in an email now asks first, showing where it really goes (Safe Links / Google redirects unwrapped) with warnings for text naming another site, look-alike characters and `user@` addresses | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
+| Phishing forward | Settings → account → Phishing reports: Report phishing also forwards the original, attached as `message/rfc822` (`.eml`; 7bit / 8bit per RFC 2046, else a plain file), to an address such as the IT / security team. Forwarded before the report, so a failed forward leaves the message where it was. `MailProvider::fetch_raw` (IMAP `BODY.PEEK[]`, Graph `$value`) | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
 | OSS | Open-source release prep (see **Open-source release**): license, notices, README, workflows and secrets scan done; screenshot (take it in `npm run demo`) and first CI run left | In progress |
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
@@ -302,7 +303,10 @@ Behaviour worth knowing:
   report somewhere other than the folder asked for (e.g. phishing in Deleted
   Items): the provider returns where it went, and the service tracks it
   there. Frontend: `messageStore.report` (shares `removeMany`),
-  `reportItems` in `src/lib/messageActions.ts`.
+  `reportItems` in `src/lib/messageActions.ts`. Phishing reports are also
+  forwarded when the account's `phishingReportTo` (settings blob,
+  `accounts.<id>`) is set; the backend reads it there, like Block
+  attachments.
 - **Links.** `openEmailLink` always confirms web links (`LinkWarning.svelte`);
   `src/lib/linkCheck.ts` works out the real destination and the warnings.
   The wrapper's address (Safe Links) is what opens, so its checks still run.

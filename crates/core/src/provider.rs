@@ -247,6 +247,12 @@ pub trait MailProvider: Send + Sync {
         Err(anyhow::anyhow!(crate::MailError::NotFound("This account can't download attachments".into())))
     }
 
+    /// The whole message as received (RFC 5322), for forwarding it as an
+    /// attachment (phishing reports).
+    async fn fetch_raw(&self, _msg: &MessageRef) -> Result<Vec<u8>> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't download the original message".into())))
+    }
+
     /// Up to `limit` messages of a folder older than `before` (RFC 3339; the
     /// oldest cached message's date), newest first, skipping `known` remote
     /// ids.  Used to show mail from beyond the sync window on request.

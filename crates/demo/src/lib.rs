@@ -208,6 +208,17 @@ impl MailProvider for DemoProvider {
         })
     }
 
+    /// A minimal source: the headers shown and the HTML body.
+    async fn fetch_raw(&self, msg: &MessageRef) -> Result<Vec<u8>> {
+        let mut mb = self.lock();
+        let m = mb.find(msg)?;
+        let source = format!(
+            "From: {} <{}>\r\nSubject: {}\r\nDate: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{}\r\n",
+            m.meta.from_name, m.meta.from_address, m.meta.subject, m.meta.date, m.html,
+        );
+        Ok(source.into_bytes())
+    }
+
     async fn list_attachments(&self, msg: &MessageRef) -> Result<Vec<MessageAttachment>> {
         Ok(file_list(&self.lock().find(msg)?.files))
     }
