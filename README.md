@@ -6,6 +6,8 @@ A desktop email client for Linux. It supports Outlook / Microsoft 365 (through M
 
 Built with Tauri 2, Svelte 5 and Rust.
 
+![Tokushi with two accounts: favorites and folders on the left, the Inbox grouped into pinned mail and today's conversations, and an open reply on the right](docs/screenshot.png)
+
 ## Features
 
 - Several accounts in one window, with a unified inbox and favorite folders across accounts.
