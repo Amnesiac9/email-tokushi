@@ -3,7 +3,12 @@
   import type { IconName } from '$lib/components/ui/icons';
   import { api, errorMessage, type MessageAttachment } from '$lib/api';
 
-  let { messageId, files }: { messageId: number; files: MessageAttachment[] } = $props();
+  let { messageId, files, blocked = false }: {
+    messageId: number;
+    files:     MessageAttachment[];
+    /** Settings → Reading → Block attachments: names only, nothing opens. */
+    blocked?:  boolean;
+  } = $props();
 
   /** Attachment ids being downloaded. */
   let busy = $state<Record<string, boolean>>({});
@@ -68,6 +73,24 @@
 </script>
 
 <div class="attachments" aria-label="Attachments">
+  {#if blocked}
+    <div class="att-list">
+      <span class="att-blocked-label" title="Turn off Block attachments in Settings → Reading to open them">
+        <Icon name="lock" size={13} />
+        {files.length === 1 ? 'Attachment blocked' : `${files.length} attachments blocked`}
+      </span>
+      {#each files as f (f.id)}
+        <span class="att-chip att-blocked">
+          <span class="att-open">
+            <Icon name={iconFor(f)} size={14} />
+            <span class="att-name">{f.name}</span>
+            {#if formatSize(f.size)}<span class="att-size">{formatSize(f.size)}</span>{/if}
+          </span>
+        </span>
+      {/each}
+    </div>
+    <div class="att-notice">To open them, turn off Block attachments in Settings → Reading.</div>
+  {:else}
   <div class="att-list">
     {#each files as f (f.id)}
       <div class="att-chip" class:busy={busy[f.id]}>
@@ -93,9 +116,10 @@
       </button>
     {/if}
   </div>
-  {#if error}
+  {/if}
+  {#if !blocked && error}
     <div class="att-notice att-error">{error}</div>
-  {:else if saved}
+  {:else if !blocked && saved}
     {@const s = saved}
     <div class="att-notice">
       <span>{s.label}</span>
@@ -132,6 +156,20 @@
   }
 
   .att-chip:hover { border-color: var(--border-muted); }
+  .att-chip.att-blocked { opacity: 0.7; }
+  .att-chip.att-blocked:hover { border-color: var(--border-subtle); }
+  .att-blocked .att-open { cursor: default; }
+  .att-blocked .att-open:hover { background: none; color: var(--text-secondary); }
+
+  .att-blocked-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding-right: 2px;
+    color: var(--color-warning);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+  }
   .att-chip.busy { opacity: 0.75; }
 
   .att-open,

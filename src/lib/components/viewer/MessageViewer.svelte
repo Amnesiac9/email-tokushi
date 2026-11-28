@@ -199,7 +199,11 @@
 
     {#if messageStore.selectedAttachments.length > 0}
       {#key messageStore.selectedMessage.id}
-        <AttachmentBar messageId={messageStore.selectedMessage.id} files={messageStore.selectedAttachments} />
+        <AttachmentBar
+          messageId={messageStore.selectedMessage.id}
+          files={messageStore.selectedAttachments}
+          blocked={settingsStore.general.blockAttachments}
+        />
       {/key}
     {/if}
 

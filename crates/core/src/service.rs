@@ -377,6 +377,7 @@ impl MailService {
 
     /// One attached file with its data (downloaded from the server).
     pub async fn attachment_file(&self, message_id: i64, attachment_id: &str) -> ApiResult<FileAttachment> {
+        self.check_attachments_allowed().await?;
         let meta = self
             .message_attachments(message_id)
             .await?
@@ -625,6 +626,7 @@ impl MailService {
 
     /// Attach a message's files to a draft that forwards it.
     pub async fn forward_attachments(&self, message_id: i64, draft_id: &str) -> ApiResult<Vec<DraftAttachment>> {
+        self.check_attachments_allowed().await?;
         let msg = self.cached(message_id).await?;
         let provider = self.provider(&msg.summary.account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
@@ -743,6 +745,25 @@ impl MailService {
 
     // ── Preferences and tags ─────────────────────────────────────────────────
 
+    /// Refuse to hand out received files while Settings → Reading → Block
+    /// attachments is on.  The setting lives in the frontend's `settings`
+    /// pref; an unreadable pref counts as blocked.
+    async fn check_attachments_allowed(&self) -> ApiResult<()> {
+        let blocked = match self.store.pref(PREF_SETTINGS).await {
+            Ok(settings) => settings.as_ref().is_some_and(blocks_attachments),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't read settings; treating attachments as blocked");
+                true
+            }
+        };
+        if blocked {
+            return Err(ApiError::invalid(
+                "Attachments are blocked. Turn off Block attachments in Settings → Reading to open them.",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn prefs(&self) -> ApiResult<HashMap<String, serde_json::Value>> {
         Ok(self.store.prefs().await?)
     }
@@ -786,5 +807,27 @@ impl MailService {
             tracing::info!(error = %format!("{e:#}"), tag = %tag.name, "couldn't add the tag on the server");
         }
         Ok(())
+    }
+}
+
+/// The frontend's settings blob (`src/lib/stores/settings.svelte.ts`).
+const PREF_SETTINGS: &str = "settings";
+
+/// `general.blockAttachments` in the settings blob.
+fn blocks_attachments(settings: &serde_json::Value) -> bool {
+    settings.pointer("/general/blockAttachments").and_then(serde_json::Value::as_bool).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod attachment_block_tests {
+    use super::blocks_attachments;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_setting_from_the_settings_blob() {
+        assert!(blocks_attachments(&json!({ "general": { "blockAttachments": true } })));
+        assert!(!blocks_attachments(&json!({ "general": { "blockAttachments": false } })));
+        assert!(!blocks_attachments(&json!({ "general": {} })), "older settings: allowed");
+        assert!(!blocks_attachments(&json!({})));
     }
 }

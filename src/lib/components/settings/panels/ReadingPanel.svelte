@@ -63,7 +63,23 @@
   </section>
 
   <section class="setting-group">
-    <h3 class="group-title">Privacy</h3>
+    <h3 class="group-title">Privacy and security</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Block attachments</span>
+        <span class="setting-desc">Received files can't be opened, saved or forwarded; their names still show. To open one, turn this off and go back to the email.</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.blockAttachments}
+            onchange={(e) => settingsStore.setGeneral({ blockAttachments: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
+      </div>
+    </div>
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Images from the internet</span>

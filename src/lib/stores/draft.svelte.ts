@@ -304,6 +304,10 @@ class DraftStore {
       isHtmlCapable: settingsStore.general.replyFormat === 'html' ? true : isHtmlCapable,
     });
     if (!msg.has_attachments) return;
+    if (settingsStore.general.blockAttachments) {
+      this.notice = "The original's files weren't attached: attachments are blocked (Settings → Reading).";
+      return;
+    }
     draft.attaching = (draft.attaching ?? 0) + 1;
     api.forwardAttachments(msg.id, draft.id)
       .then(files => { draft.attachments.push(...files); })

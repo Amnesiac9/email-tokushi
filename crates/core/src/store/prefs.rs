@@ -19,6 +19,14 @@ impl Store {
         Ok(out)
     }
 
+    pub async fn pref(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM app_prefs WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
+    }
+
     pub async fn set_pref(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         sqlx::query(
             "INSERT INTO app_prefs (key, value, updated_at)

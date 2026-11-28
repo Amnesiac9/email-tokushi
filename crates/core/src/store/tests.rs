@@ -260,6 +260,8 @@ async fn prefs_and_tags_round_trip() {
     store.set_pref("settings", &serde_json::json!({"a": 1})).await.unwrap();
     store.set_pref("settings", &serde_json::json!({"a": 2})).await.unwrap();
     assert_eq!(store.prefs().await.unwrap()["settings"], serde_json::json!({"a": 2}));
+    assert_eq!(store.pref("settings").await.unwrap(), Some(serde_json::json!({"a": 2})));
+    assert_eq!(store.pref("missing").await.unwrap(), None);
 
     store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
     let id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 1).await.unwrap()[0].id;
