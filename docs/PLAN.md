@@ -89,6 +89,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | Windows | Windows build: keyring uses Credential Manager (`windows-native`; long secrets such as Microsoft tokens split across entries, as an entry holds 1280 UTF-16 units); attachment names safe on Windows (trailing dots/spaces, device names like `CON`), more risky types refused for Open (`.url`, `.iso`, `.reg`, ...), saved files get the Mark of the Web; native drag-drop off on Windows (`tauri.windows.conf.json`) so HTML5 drag and drop works (sidebar reorder, files into compose); `.gitattributes` forces LF; notices cover Windows crates; CI tests on Windows; releases build `.exe` (NSIS, per user, no admin) and `.msi` (per machine, for all users or IT deployment), both unsigned | ✅ Done 2026-11-28 (tested on Windows: Outlook and Zoho, restart, drag and drop, attachments, tray, installer) |
 | Contrast | Text easier to read, mainly the message list: `--text-secondary` (read subjects) and `--text-tertiary` (previews, dates, hints) mixed toward `--text-primary` in every theme, light and dark, until they reach WCAG AA on every surface they're drawn on (list, hover, selected row, panes, sidebar, overlay): tertiary from about 2.5:1 to at least 4.6:1, secondary to at least 5.5:1 | In progress (needs a look in the app; a stronger High contrast option could follow) |
+| Updates | In-app updates: `tauri-plugin-updater` reads `latest.json` from the latest GitHub release (checked 15 s after startup and once a day; Settings → Updates has the version, Check for updates, and an "automatically" toggle, on by default), a notice above the sidebar footer offers "Update and restart". Installs the type that's installed: AppImage replaced in place, `.deb` / `.rpm` through `pkexec`, NSIS `.exe` / `.msi` in passive mode. Releases are signed with the updater key (`TAURI_SIGNING_PRIVATE_KEY` secret); `src-tauri/tauri.updater.conf.json` turns on signing only in the release workflow, so local and source builds need no key. Dev builds don't check on their own | In progress (needs the secrets, and a published release after this one to try an update) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
@@ -125,6 +126,9 @@ Before making the repo public:
   (must match `tauri.conf.json`'s version) builds deb/rpm/AppImage on
   ubuntu-22.04 and the Windows `.exe` / `.msi` on windows-latest with
   `tauri-action` into one draft release. First run: v0.1.0 (2026-11-28).
+  Signed for the updater, with `latest.json` (see **Updates** above); the
+  updater only sees a release once it's published, and only while the
+  repo is public (GitHub serves private release files only with a token).
   `.github/workflows/ci.yml` runs on PRs into `main` only: `npm run check`,
   `cargo test` and a check that `bindings.ts` and the notices are up to date
   on Linux, and `cargo test` on Windows. `main` requires both to pass.
@@ -149,13 +153,6 @@ Before making the repo public:
   sender, subject, preview and date. Either raise contrast in the existing
   themes (`src/lib/themes.ts`, tints in `src/app.css`) or add high-contrast
   variants; aim for WCAG AA (4.5:1) on body text in light and dark.
-- **Auto-updates** (user asked 2026-11-28). `tauri-plugin-updater` checking
-  GitHub Releases (a `latest.json` that `tauri-action` can upload), so
-  installs update in place instead of a manual download per version. Needs
-  an updater signing key pair (public key in `tauri.conf.json`, private key
-  as a CI secret); separate from Windows code signing. Works with the NSIS
-  `.exe`, `.msi` and AppImage; `.deb` / `.rpm` installs would still update
-  through the package.
 - **Windows title bar follows the app theme** (user asked 2026-11-28). The
   native title bar follows the Windows light/dark setting, not Tokushi's
   Mode; call `Window::set_theme` when the mode changes (check it doesn't

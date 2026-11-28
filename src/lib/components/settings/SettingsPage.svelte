@@ -7,6 +7,7 @@
   import AppearancePanel from './panels/AppearancePanel.svelte';
   import WindowPanel from './panels/WindowPanel.svelte';
   import AccountsPanel from './panels/AccountsPanel.svelte';
+  import UpdatesPanel from './panels/UpdatesPanel.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
 
   const nav = $derived(uiStore.settingsNav);
@@ -55,6 +56,8 @@
           <WindowPanel />
         {:else if nav.category === 'accounts'}
           <AccountsPanel />
+        {:else if nav.category === 'updates'}
+          <UpdatesPanel />
         {/if}
       </div>
     </div>
