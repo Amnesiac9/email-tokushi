@@ -22,4 +22,4 @@ tokio        = { workspace = true }
 tracing      = { workspace = true }
 url          = { workspace = true }
 
-keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust"] }
+keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-rust", "windows-native"] }

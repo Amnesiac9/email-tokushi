@@ -59,6 +59,11 @@
         "depends": ["libsecret"],
         "desktopTemplate": "tokushi.desktop"
       }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   },
   "plugins": {

@@ -33,3 +33,18 @@ jobs:
         run: |
           python3 scripts/third_party_notices.py
           git diff --exit-code -- src/lib/api/bindings.ts THIRD-PARTY-NOTICES.md
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --workspace --locked

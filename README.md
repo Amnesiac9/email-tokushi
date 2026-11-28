@@ -2,7 +2,7 @@
 
 # Tokushi
 
-A desktop email client for Linux. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox.
+A desktop email client for Linux and Windows. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox.
 
 Built with Tauri 2, Svelte 5 and Rust.
 
@@ -40,30 +40,37 @@ Mail is cached locally in SQLite. Passwords and tokens are kept in the system ke
 
 ## Install
 
-Download the `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE) or AppImage from [Releases](https://github.com/Amnesiac9/email-tokushi/releases), or build from source.
+Download from [Releases](https://github.com/Amnesiac9/email-tokushi/releases), or build from source:
+
+- **Linux:** the `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE) or AppImage.
+- **Windows 10/11:** the `-setup.exe` installs for your user only, without admin rights. For a machine-wide install (all users, or IT deployment), use the `.msi`. Neither is code-signed yet, so SmartScreen warns on first run: choose **More info → Run anyway**.
 
 ## Build from source
 
-You need Rust (stable), Node.js 20+, and Tauri's system libraries. On Debian/Ubuntu:
+You need Rust (stable), Node.js 20+, and Tauri's system libraries.
+
+On Debian/Ubuntu:
 
 ```sh
 sudo apt install build-essential curl wget file libssl-dev libxdo-dev \
   libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
+On Windows: the [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) ("Desktop development with C++"), and Rust installed with [rustup](https://rustup.rs) (its default MSVC toolchain). WebView2 comes with Windows 10/11.
+
 For other distros, see [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 npm install
 npm run tauri dev       # run in development
-npm run tauri build     # .deb, .rpm and AppImage in target/release/bundle/
+npm run tauri build     # installers in target/release/bundle/ (.deb, .rpm, AppImage; .exe, .msi on Windows)
 npm run install-deb     # build the .deb and install it
 npm run demo            # fictional accounts, for screenshots (demo:reset starts fresh)
 ```
 
 Tests: `cargo test --workspace` and `npm run check`.
 
-At runtime it needs a Secret Service keyring, such as GNOME Keyring or KWallet.
+Passwords and tokens go in the system keyring: on Linux a Secret Service keyring such as GNOME Keyring or KWallet, on Windows Credential Manager.
 
 ## Accounts
 

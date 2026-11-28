@@ -9,7 +9,7 @@ Living plan for decoupling the backend and adding providers. Update the
   and any other mailbox use **IMAP + SMTP**.
 - **Distribution:** internal for now, possibly public open source later. Avoid
   anything that blocks that (no secrets in the repo beyond public OAuth client IDs).
-- **Platforms:** Linux desktop (Tauri) now. Web or mobile may follow, so the core
+- **Platforms:** Linux and Windows desktop (Tauri) now. Web or mobile may follow, so the core
   must not depend on Tauri, and the frontend must talk to an interface that an
   HTTP/WebSocket backend could implement later.
 - **Workflow:** commit to `dev` while stabilising (CI runs only on pushes to
@@ -86,6 +86,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Phishing forward | Settings → account → Phishing reports: Report phishing also forwards the original, attached as `message/rfc822` (`.eml`; 7bit / 8bit per RFC 2046, else a plain file), to an address such as the IT / security team. Forwarded before the report, so a failed forward leaves the message where it was. `MailProvider::fetch_raw` (IMAP `BODY.PEEK[]`, Graph `$value`) | ✅ Done 2026-11-27 (not yet tried in the app or against live mailboxes) |
 | OSS | Open-source release prep (see **Open-source release**): license, notices, README (screenshots in `docs/screenshots/`, from `npm run demo`), workflows and secrets scan done; first CI run left | In progress |
 | Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
+| Windows | Windows build: keyring uses Credential Manager (`windows-native`; long secrets such as Microsoft tokens split across entries, as an entry holds 1280 UTF-16 units); attachment names safe on Windows (trailing dots/spaces, device names like `CON`), more risky types refused for Open (`.url`, `.iso`, `.reg`, ...), saved files get the Mark of the Web; native drag-drop off on Windows (`tauri.windows.conf.json`) so HTML5 drag and drop works (sidebar reorder, files into compose); `.gitattributes` forces LF; notices cover Windows crates; CI tests on Windows; releases build `.exe` (NSIS, per user, no admin) and `.msi` (per machine, for all users or IT deployment), both unsigned | ✅ Done 2026-11-28 (tested on Windows: Outlook and Zoho, restart, drag and drop, attachments, tray, installer) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.

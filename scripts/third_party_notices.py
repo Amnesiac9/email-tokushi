@@ -2,8 +2,8 @@
 """Write THIRD-PARTY-NOTICES.md: the licenses of the Rust crates and npm
 packages that ship in Tokushi.
 
-Rust: normal (not dev or build) dependencies of the workspace on Linux,
-from `cargo metadata`.  npm: the non-dev packages in package-lock.json.
+Rust: normal (not dev or build) dependencies of the workspace on Linux
+and Windows, from `cargo metadata`.  npm: the non-dev packages in package-lock.json.
 Where a package offers a choice ("MIT OR Apache-2.0") one license is
 picked (see PREFERENCE).  Each license text is taken from the package's
 own files; identical texts are listed once with every package using them.
@@ -155,15 +155,15 @@ def fallback(lic: str, name: str, authors: list[str]) -> str | None:
         return f"{note}Copyright (c) {holders}\n\n{BSD_CONDITIONS}{third}{BSD_DISCLAIMER}"
     common = Path("/usr/share/common-licenses") / lic
     if common.is_file():
-        return common.read_text().strip()
+        return common.read_text(encoding="utf-8").strip()
     return None
 
 
 def rust_packages():
     meta = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked",
-         "--filter-platform", "x86_64-unknown-linux-gnu"],
-        cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+         "--filter-platform", "x86_64-unknown-linux-gnu", "--filter-platform", "x86_64-pc-windows-msvc"],
+        cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8").stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     members = set(meta["workspace_members"])
@@ -184,12 +184,12 @@ def rust_packages():
 
 
 def npm_packages():
-    lock = json.loads((ROOT / "package-lock.json").read_text())
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
     for path, p in sorted(lock["packages"].items()):
         if not path or p.get("dev") or p.get("devOptional"):
             continue
         directory = ROOT / path
-        manifest = json.loads((directory / "package.json").read_text()) if (directory / "package.json").is_file() else {}
+        manifest = json.loads((directory / "package.json").read_text(encoding="utf-8")) if (directory / "package.json").is_file() else {}
         lic = p.get("license") or manifest.get("license") or ""
         if isinstance(lic, dict):
             lic = lic.get("type", "")
@@ -264,7 +264,7 @@ def main() -> int:
     ]
     lines += render("Rust crates", rust_groups, rust_texts)
     lines += render("npm packages", npm_groups, npm_texts)
-    OUT.write_text("\n".join(lines))
+    OUT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"Wrote {OUT.relative_to(ROOT)} ({count(rust_groups)} crates, {count(npm_groups)} npm packages)")
     return 0
 

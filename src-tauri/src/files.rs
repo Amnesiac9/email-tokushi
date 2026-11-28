@@ -9,10 +9,13 @@ use tokushi_core::{ApiError, ErrorKind};
 /// Opened attachments live here (under the app's cache dir) until the next start.
 const OPEN_DIR: &str = "attachments";
 
-/// Kinds of file that run code when "opened", so they're only saved.
-const RISKY_EXTENSIONS: [&str; 20] = [
-    "appimage", "bat", "bin", "cmd", "com", "cpl", "desktop", "exe", "hta", "jar", "js", "jse", "lnk", "msi",
-    "ps1", "run", "scr", "sh", "vbs", "wsf",
+/// Kinds of file that run code when "opened", so they're only saved.  On
+/// Windows that includes shortcuts and disk images, which open without
+/// SmartScreen looking at what's inside.
+const RISKY_EXTENSIONS: &[&str] = &[
+    "appimage", "application", "appref-ms", "bat", "bin", "chm", "cmd", "com", "cpl", "desktop", "exe", "gadget",
+    "hta", "img", "inf", "iso", "jar", "js", "jse", "lnk", "msc", "msi", "msp", "pif", "ps1", "psm1", "reg", "run",
+    "scf", "scr", "settingcontent-ms", "sh", "url", "vbe", "vbs", "vhd", "vhdx", "wsf", "wsh", "xll",
 ];
 
 fn io_error(what: &str, e: impl std::fmt::Display) -> ApiError {
@@ -20,18 +23,35 @@ fn io_error(what: &str, e: impl std::fmt::Display) -> ApiError {
 }
 
 /// A file name that can't escape its folder or hide its type: no path
-/// separators, control characters or leading dots.
+/// separators, control characters or leading dots, no trailing dots or
+/// spaces (Windows drops them, so `x.exe.` would land as `x.exe`), and no
+/// Windows device name.
 pub fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
     let trimmed = cleaned.trim().trim_start_matches('.').trim();
-    let mut out: String = trimmed.chars().take(150).collect();
+    let short: String = trimmed.chars().take(150).collect();
+    let out = short.trim_end_matches(['.', ' ']);
     if out.is_empty() {
-        out = "attachment".into();
+        "attachment".into()
+    } else if is_device_name(out) {
+        format!("_{out}")
+    } else {
+        out.into()
     }
-    out
+}
+
+/// Names Windows keeps for devices (`CON`, `nul.txt`, `COM1.log`, ...),
+/// whatever the extension.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)))
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
 }
 
 /// Whether opening this file with the default app could run it.
@@ -66,6 +86,7 @@ pub async fn save_to_downloads(app: &AppHandle, name: &str, data: &[u8]) -> Resu
     tokio::fs::create_dir_all(&dir).await.map_err(|e| io_error("Couldn't create the Downloads folder", e))?;
     let path = unique_path(&dir, &safe_name(name));
     tokio::fs::write(&path, data).await.map_err(|e| io_error("Couldn't save the file", e))?;
+    mark_downloaded(&path).await;
     Ok(path)
 }
 
@@ -81,9 +102,26 @@ pub async fn open_with_default_app(app: &AppHandle, message_id: i64, name: &str,
     tokio::fs::create_dir_all(&dir).await.map_err(|e| io_error("Couldn't create a folder for the file", e))?;
     let path = dir.join(&name);
     tokio::fs::write(&path, data).await.map_err(|e| io_error("Couldn't write the file", e))?;
+    mark_downloaded(&path).await;
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|e| io_error("Couldn't open the file", e))
+}
+
+/// Tag a written file as from the internet (Windows' "Mark of the Web"), so
+/// SmartScreen checks it and Office opens it in Protected View.  Best effort:
+/// FAT drives can't hold the tag.
+async fn mark_downloaded(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Err(e) = tokio::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n").await {
+            tracing::debug!(error = %e, "couldn't mark {} as downloaded", path.display());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 fn open_dir(app: &AppHandle) -> Result<PathBuf, ApiError> {
@@ -121,10 +159,26 @@ mod tests {
     }
 
     #[test]
+    fn names_windows_would_change_are_fixed() {
+        assert_eq!(safe_name("invoice.exe."), "invoice.exe");
+        assert_eq!(safe_name("invoice.exe . ."), "invoice.exe");
+        assert!(is_risky(&safe_name("invoice.exe.")));
+        assert_eq!(safe_name("..."), "attachment");
+        assert_eq!(safe_name("CON"), "_CON");
+        assert_eq!(safe_name("nul.txt"), "_nul.txt");
+        assert_eq!(safe_name("com1.tar.gz"), "_com1.tar.gz");
+        assert_eq!(safe_name("LPT\u{b9}.log"), "_LPT\u{b9}.log");
+        assert_eq!(safe_name("console.txt"), "console.txt");
+        assert_eq!(safe_name("com10.txt"), "com10.txt");
+    }
+
+    #[test]
     fn risky_files_are_recognised() {
         assert!(is_risky("setup.EXE"));
         assert!(is_risky("run.sh"));
         assert!(is_risky("app.desktop"));
+        assert!(is_risky("Invoice.URL"));
+        assert!(is_risky("disk.iso"));
         assert!(!is_risky("report.pdf"));
         assert!(!is_risky("noextension"));
     }
