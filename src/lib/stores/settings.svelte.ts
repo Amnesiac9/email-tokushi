@@ -52,6 +52,8 @@ export interface GeneralSettings {
   closeToTray:           boolean;
   /** Minimizing the window hides it in the tray (where the desktop reports minimizing). */
   minimizeToTray:        boolean;
+  /** Look for new releases at startup and once a day (installing always asks first). */
+  autoUpdate:            boolean;
 }
 
 export interface AccountSettings {
@@ -98,6 +100,7 @@ const DEFAULTS: StorageShape = {
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,
+    autoUpdate:           true,
   },
   accounts: {},
 };

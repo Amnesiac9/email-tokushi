@@ -45,6 +45,8 @@ Download from [Releases](https://github.com/Amnesiac9/email-tokushi/releases), o
 - **Linux:** the `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE) or AppImage.
 - **Windows 10/11:** the `-setup.exe` installs for your user only, without admin rights. For a machine-wide install (all users, or IT deployment), use the `.msi`. Neither is code-signed yet, so SmartScreen warns on first run: choose **More info → Run anyway**.
 
+Tokushi checks for new releases at startup and once a day, and asks before installing one (Settings → Updates; the check can be turned off there). Updating a `.deb` or `.rpm` install asks for your password.
+
 ## Build from source
 
 You need Rust (stable), Node.js 20+, and Tauri's system libraries.
@@ -90,4 +92,4 @@ Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.
 
 ## Releasing
 
-Bump `version` in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). GitHub Actions builds the packages into a draft release.
+Bump `version` in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). GitHub Actions builds the packages into a draft release, signed for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) repository secrets. Installed copies are offered the update once the draft is published.

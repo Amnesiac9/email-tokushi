@@ -132,6 +132,9 @@ pub fn run() {
             tray::show_main(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
+        // In-app updates (Settings → Updates); `plugins.updater` in tauri.conf.json.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(tray::WindowBehavior::default())
         .on_window_event(tray::on_window_event)
         .invoke_handler(specta.invoke_handler())

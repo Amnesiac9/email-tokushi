@@ -67,6 +67,11 @@
     }
   },
   "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2QjcwNjdENjYzQUQzRDcKUldUWDB6cG1mUWEzbHYrR2EzSndkYzNDOG81WG5nTTloSmNSSTU5K0N5ZzEvZjI2YW1WbUVHdSsK",
+      "endpoints": ["https://github.com/Amnesiac9/email-tokushi/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    },
     "deep-link": {
       "mobile": [],
       "desktop": [{ "schemes": ["tokushi"] }]

@@ -9,7 +9,7 @@ interface ListPrefs {
 }
 
 export type SettingsNav =
-  | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts' }
+  | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts' | 'updates' }
   | { type: 'account'; accountId: string };
 
 class UIStore {

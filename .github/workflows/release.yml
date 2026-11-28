@@ -3,6 +3,12 @@ name: Release
 # Push a tag like v0.2.0 (matching "version" in src-tauri/tauri.conf.json)
 # to build the Linux packages (.deb, .rpm, AppImage) and the Windows
 # installers (.exe, .msi) into a draft GitHub release.
+#
+# Installers are signed for the in-app updater (tauri.updater.conf.json turns
+# that on, so local builds don't need the key), and latest.json is uploaded
+# for it.  Installed copies see the update once the draft is published.
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (the key file's contents) and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD (unset if the key has none).
 on:
   push:
     tags: ['v*']
@@ -53,7 +59,13 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          args: --config src-tauri/tauri.updater.conf.json
+          # The plain "windows-x86_64" entry (older updaters) points at the
+          # per-user .exe; current ones use the entry for their installer type.
+          updaterJsonPreferNsis: true
           tagName: ${{ github.ref_name }}
           releaseName: Tokushi ${{ github.ref_name }}
           releaseBody: "Linux: .deb for Debian/Ubuntu, .rpm for Fedora/openSUSE, AppImage for anything else. Windows: the -setup.exe installs for your user only (no admin); the .msi installs machine-wide."

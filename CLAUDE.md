@@ -26,7 +26,8 @@ next phase's task list. Update its status table when a phase lands.
 
 - App data: `~/.local/share/com.tokushi.mail/tokushi.db`; tokens and passwords
   in the system keyring under the service `tokushi-mail`.
-- Commit to the `dev` branch, not `main`. `main` only takes PRs with passing checks
-  (CI runs only on PRs into `main`). Branch off `dev` for a specific feature when asked.
+- Branch off `dev` for each feature and open a PR into `dev` (squash-merged).
+  `dev` reaches `main` through a PR merged with a merge commit; `main` only takes
+  PRs with passing checks (CI runs only on PRs into `main`).
 - No Claude attribution in commits or PRs: no `Co-Authored-By: Claude`
   trailer, no "Generated with Claude Code" line.

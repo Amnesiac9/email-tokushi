@@ -18,7 +18,7 @@
     uiStore.navigateSettings(item);
   }
 
-  type GeneralCategory = 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts';
+  type GeneralCategory = 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts' | 'updates';
 
   const generalItems: { label: string; category: GeneralCategory }[] = [
     { label: 'Reading',       category: 'reading' },
@@ -27,6 +27,7 @@
     { label: 'Appearance',    category: 'appearance' },
     { label: 'Window & tray', category: 'window' },
     { label: 'Accounts',      category: 'accounts' },
+    { label: 'Updates',       category: 'updates' },
   ];
 </script>
 

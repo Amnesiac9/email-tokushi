@@ -6,6 +6,7 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
+import { updateStore } from '$lib/stores/updates.svelte';
 
 // Load persisted preferences before the UI renders so stores start with the
 // user's saved state rather than defaults.
@@ -14,6 +15,7 @@ const app = loadPersistedState().then(() => {
   folderStore.hydrate();
   messageFlagsStore.hydrate();
   uiStore.hydrate();
+  updateStore.start();
   return mount(App, { target: document.getElementById('app')! });
 });
 

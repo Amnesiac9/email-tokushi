@@ -13,6 +13,7 @@
   import { syncStore } from '$lib/stores/sync.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
+  import UpdateNotice from './UpdateNotice.svelte';
   import type { Account } from '$lib/api';
 
   let showAddAccount = $state(false);
@@ -253,6 +254,7 @@
 
 <!-- ── Footer: settings + add account ─────────────────────────────────────── -->
 <div class="sidebar-footer">
+  <UpdateNotice />
   <div class="footer-actions">
     <button
       class="icon-btn settings-cog-btn"
