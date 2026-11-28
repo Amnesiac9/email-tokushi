@@ -110,11 +110,8 @@ Before making the repo public:
   to ship. npm: `npx license-checker --production --summary`. Watch for
   GPL/AGPL/LGPL, unlicensed or "UNKNOWN" crates, and `ring`'s mixed
   ISC/OpenSSL-style terms. Ship the notices with the bundles.
-- **README** (slim): what it is, a screenshot, features, install (deb /
-  rpm / AppImage from Releases), build from source (`npm install`, `npm run
-  tauri dev`; system packages: webkit2gtk-4.1, libsecret,
-  libayatana-appindicator), account notes (Gmail/Zoho app passwords),
-  license.
+- **README.** ✅ Slim `README.md` written 2026-11-27. Still to add: a
+  screenshot, Releases links once the workflow exists, and the license.
 - **Release workflow.** GitHub Actions on a `v*` tag: `tauri-apps/tauri-action`
   on `ubuntu-22.04` (older glibc so the AppImage/deb run on more distros)
   with the apt packages above, uploading the `.deb`, `.rpm` and AppImage to a
@@ -122,7 +119,7 @@ Before making the repo public:
   `npm run check`.
 - **Secrets / history check.** Only public OAuth client IDs belong in the
   repo; scan history (e.g. `gitleaks detect`) before flipping visibility.
-  Drop or genericise `commands.md` and personal details in docs if needed.
+  Check docs for personal details (`commands.md` is a quick reference and stays).
 - Versioning: bump `version` in the workspace and `tauri.conf.json` per
   release.
 

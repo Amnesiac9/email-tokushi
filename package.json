@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "install-deb": "tauri build --bundles deb && sudo apt install --reinstall \"./$(ls -t target/release/bundle/deb/*.deb | head -1)\""
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
