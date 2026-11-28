@@ -19,6 +19,8 @@ tokushi-core = { workspace = true }
 tokushi-imap = { workspace = true }
 tokushi-auth = { workspace = true }
 tokushi-graph = { workspace = true }
+# Fictional accounts for screenshots (`npm run demo`); never in a release.
+tokushi-demo  = { workspace = true, optional = true }
 
 tauri                        = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener          = "2"
@@ -40,4 +42,5 @@ uuid               = { workspace = true }
 
 [features]
 default = ["custom-protocol"]
+demo = ["dep:tokushi-demo"]
 custom-protocol = ["tauri/custom-protocol"]

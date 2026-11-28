@@ -37,6 +37,7 @@ npm install
 npm run tauri dev       # run in development
 npm run tauri build     # .deb, .rpm and AppImage in target/release/bundle/
 npm run install-deb     # build the .deb and install it
+npm run demo            # fictional accounts, for screenshots (demo:reset starts fresh)
 ```
 
 Tests: `cargo test --workspace` and `npm run check`.

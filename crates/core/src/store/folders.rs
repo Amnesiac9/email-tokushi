@@ -83,7 +83,7 @@ impl Store {
         }
         let existing = self.folders(account_id).await?;
         let mut changed = false;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
 
         // Counts aren't part of the folder list's identity.
         let same = |a: &Folder, b: &Folder| {

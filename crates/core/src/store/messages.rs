@@ -374,7 +374,7 @@ impl Store {
 
     /// Insert or update messages from the server.  Returns how many were new.
     pub async fn upsert_remote(&self, account_id: &str, folder_id: &str, msgs: &[RemoteMessage]) -> Result<u32> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         let (before,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
                 .bind(account_id)
@@ -461,7 +461,7 @@ impl Store {
     /// destination id is known), keeping its local id, tags and body.  Drops
     /// any copy sync may already have added there.
     pub async fn move_local(&self, id: i64, to_folder_id: &str, remote_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         sqlx::query(
             "DELETE FROM messages WHERE id != ?1 AND folder_id = ?2 AND remote_id = ?3
                AND account_id = (SELECT account_id FROM messages WHERE id = ?1)",
@@ -501,7 +501,7 @@ impl Store {
             let entry = current.entry(remote_id).or_insert((id, Vec::new()));
             entry.1.extend(tag);
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         let mut changed = false;
         for (remote_id, want) in tags {
             if let Some((id, have)) = current.get(remote_id) {
@@ -516,7 +516,7 @@ impl Store {
     }
 
     pub async fn update_remote_flags(&self, account_id: &str, folder_id: &str, changes: &[(String, Flags)]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for (remote_id, f) in changes {
             sqlx::query(
                 "UPDATE messages SET is_read = ?, is_flagged = ?, is_pinned = ?, is_completed = ?
@@ -538,7 +538,7 @@ impl Store {
 
     /// Remove messages (images and tags cascade).
     pub async fn remove_remote(&self, account_id: &str, folder_id: &str, remote_ids: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for remote_id in remote_ids {
             sqlx::query("DELETE FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
                 .bind(account_id)
@@ -553,7 +553,7 @@ impl Store {
 
     /// Forget everything cached for a folder, including its sync cursor.
     pub async fn reset_folder(&self, account_id: &str, folder_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for sql in [
             "DELETE FROM messages    WHERE account_id = ? AND folder_id = ?",
             "DELETE FROM folder_sync WHERE account_id = ? AND folder_id = ?",
@@ -572,7 +572,7 @@ impl Store {
         // Mail loaded from beyond the window on request stays until `keep_until`.
         const OUTSIDE: &str = "account_id = ? AND date_received < ? AND date_received GLOB '[0-9]*'
                                AND (keep_until IS NULL OR keep_until < ?)";
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         let folders: Vec<(String, i64)> =
             sqlx::query_as(&format!("SELECT folder_id, COUNT(*) FROM messages WHERE {OUTSIDE} GROUP BY folder_id"))
                 .bind(account_id)
@@ -644,7 +644,7 @@ impl Store {
         if !has_content {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         sqlx::query("UPDATE messages SET body_html = ?, body_text = ?, fetched_at = ? WHERE id = ?")
             .bind(&body.html)
             .bind(&body.text)
@@ -721,7 +721,7 @@ impl Store {
 
     /// Keep these messages through prunes until `until` (RFC 3339 UTC).
     pub async fn keep_until(&self, account_id: &str, folder_id: &str, remote_ids: &[String], until: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         for remote_id in remote_ids {
             sqlx::query("UPDATE messages SET keep_until = ? WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
                 .bind(until)
@@ -746,7 +746,7 @@ impl Store {
 
     /// Clear cached bodies, previews and inline images; metadata is kept.
     pub async fn clear_body_cache(&self, account_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         sqlx::query(
             "DELETE FROM message_images WHERE message_id IN (SELECT id FROM messages WHERE account_id = ?)",
         )
@@ -783,7 +783,7 @@ impl Store {
 
     /// Replace a message's tags (empty removes them).
     pub async fn set_tags(&self, message_id: i64, tags: &[String]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.write_tx().await?;
         sqlx::query("DELETE FROM message_tags WHERE message_id = ?")
             .bind(message_id)
             .execute(&mut *tx)

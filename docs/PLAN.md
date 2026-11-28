@@ -81,7 +81,8 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Packaging | `npm run tauri build` makes `.deb`, `.rpm` and AppImage (description, category, `%u` for `tokushi://` links, hicolor icons 32–512, deb/rpm depends on libsecret) | ✅ Done 2026-11-27 (.deb inspected; not yet installed and run) |
 | Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Brass, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
-| OSS | Open-source release prep (see **Open-source release**): license, notices, README, workflows done; secrets scan, screenshot and first CI run left | In progress |
+| OSS | Open-source release prep (see **Open-source release**): license, notices, README, workflows and secrets scan done; screenshot (take it in `npm run demo`) and first CI run left | In progress |
+| Demo | `npm run demo` (`demo:reset` for a fresh start): two fictional accounts on an in-memory mail server, in their own database, for screenshots; `demo` Cargo feature, refused in release builds. Store write transactions now `BEGIN IMMEDIATE` (two accounts syncing at once could fail with "database is locked") | ✅ Done 2026-11-27 (demo launched; both accounts sync) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
@@ -119,8 +120,8 @@ Before making the repo public:
   ubuntu-22.04 with `tauri-action` into a draft release.
   `.github/workflows/ci.yml` runs `npm run check`, `cargo test` and checks
   that `bindings.ts` and the notices are up to date. Neither has run yet.
-- **Secrets / history check.** Only public OAuth client IDs belong in the
-  repo; scan history (e.g. `gitleaks detect`) before flipping visibility.
+- **Secrets / history check.** ✅ gitleaks 8.30.1 over all 89 commits:
+  no leaks (2026-11-27). Only public OAuth client IDs belong in the repo.
   Check docs for personal details (`commands.md` is a quick reference and stays).
 - Versioning: bump `version` in the workspace and `tauri.conf.json` per
   release.
@@ -368,6 +369,21 @@ Behaviour worth knowing:
   `forward_attachments` refuse while it's on (an unreadable pref counts as
   on). IMAP still downloads the whole message to show its body
   (attachments included, in memory only); nothing is written to disk.
+- **Demo mode** (`crates/demo`, `src-tauri/src/demo.rs`). `npm run demo`
+  builds with the `demo` feature and `src-tauri/tauri.demo.conf.json`
+  (identifier `com.tokushi.mail.demo`, so its own data folder and
+  single-instance lock). It refuses to start under any other identifier,
+  seeds two accounts into an empty database, keeps secrets in memory and
+  gives every account a `DemoProvider`: an in-memory server where flags,
+  tags, moves, deletes, drafts and sending work until the app quits. Each
+  launch re-dates the mail relative to now. `demo:reset`
+  (`TOKUSHI_DEMO_RESET`) deletes the demo's data folder first. A
+  `compile_error!` stops a release build with the feature. All names use
+  `.example` domains (a test checks).
+- **Store transactions** start with `BEGIN IMMEDIATE` (`Store::write_tx`):
+  with a deferred `BEGIN`, a transaction that read before writing failed
+  at once when another connection had written meanwhile, despite
+  `busy_timeout`.
 - **Push (IMAP IDLE)** (`crates/core/src/sync/push.rs`,
   `crates/imap/src/idle.rs`). `SyncManager::start` spawns a push task
   next to each engine when the provider `supports_push` and the account
