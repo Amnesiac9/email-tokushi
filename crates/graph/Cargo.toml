@@ -2,6 +2,9 @@
 name    = "tokushi-graph"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Microsoft Graph mail provider for Tokushi (Outlook / Microsoft 365)"
 
 [dependencies]

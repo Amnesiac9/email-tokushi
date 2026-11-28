@@ -14,7 +14,7 @@ class AccountStore {
 
   /**
    * Short name to tell accounts apart where space is tight: the mail domain
-   * without its suffix ("marsbytesapps"), or the whole address when two
+   * without its suffix ("example"), or the whole address when two
    * accounts share a domain.
    */
   label(accountId: string): string {

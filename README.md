@@ -19,7 +19,7 @@ Mail is cached locally in SQLite. Passwords and tokens are kept in the system ke
 
 ## Install
 
-Pre-built `.deb`, `.rpm` and AppImage packages will be published on the Releases page. Until then, build from source.
+Download the `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE) or AppImage from [Releases](https://github.com/Amnesiac9/email-tokushi/releases), or build from source.
 
 ## Build from source
 
@@ -55,4 +55,10 @@ At runtime it needs a Secret Service keyring, such as GNOME Keyring or KWallet.
 
 ## License
 
-Not yet chosen.
+[GNU Affero General Public License v3.0 or later](LICENSE). You can use, study and change Tokushi freely, including for your own private use. If you distribute a modified version, or let others use one over a network, you must share its source under the same license.
+
+Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Regenerate it with `python3 scripts/third_party_notices.py` after changing dependencies (CI checks it).
+
+## Releasing
+
+Bump `version` in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). GitHub Actions builds the packages into a draft release.

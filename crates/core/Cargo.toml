@@ -2,6 +2,9 @@
 name    = "tokushi-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Tokushi mail core: storage, sync engine and provider traits (no UI/runtime shell)"
 
 [dependencies]

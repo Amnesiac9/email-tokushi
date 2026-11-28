@@ -2,6 +2,10 @@
 name    = "tokushi"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Tokushi desktop email client (Tauri shell)"
 
 [lib]
 name = "tokushi_lib"

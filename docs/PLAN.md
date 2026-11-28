@@ -81,7 +81,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Packaging | `npm run tauri build` makes `.deb`, `.rpm` and AppImage (description, category, `%u` for `tokushi://` links, hicolor icons 32–512, deb/rpm depends on libsecret) | ✅ Done 2026-11-27 (.deb inspected; not yet installed and run) |
 | Themes | Color themes separate from light / dark: Washi (original) plus the Foundry app's tints (Eucalyptus, Fern, Brass, Ember, Mars, Dusk, Cobalt); Mode switch and swatches in Settings → Appearance; dark emails use the tint's colors | ✅ Done 2026-11-27 (not yet looked at in the app) |
 | Block attachments | Settings → Reading → Block attachments: received files are listed by name only and can't be opened, saved or forwarded (backend refuses too) | ✅ Done 2026-11-27 (not yet tried in the app) |
-| OSS | Open-source release prep (see **Open-source release**) | Next |
+| OSS | Open-source release prep (see **Open-source release**): license, notices, README, workflows done; secrets scan, screenshot and first CI run left | In progress |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
@@ -102,23 +102,23 @@ The detailed record of what was delivered is in **Delivered** at the end.
 
 Before making the repo public:
 
-- **License.** Pick one (owner's call): MIT, Apache-2.0, MIT OR
-  Apache-2.0 (the Rust-ecosystem default), or GPL-3.0 if forks must stay
-  open. Add `LICENSE`, set `license` in the workspace `Cargo.toml`,
-  `package.json` and `bundle.license` in `tauri.conf.json`, and set
-  `authors` (the .deb's Maintainer is currently just `tokushi`).
-- **Dependency licenses.** Rust: `cargo deny check licenses` (allow-list in
-  `deny.toml`) or `cargo about` to also generate a third-party notices file
-  to ship. npm: `npx license-checker --production --summary`. Watch for
-  GPL/AGPL/LGPL, unlicensed or "UNKNOWN" crates, and `ring`'s mixed
-  ISC/OpenSSL-style terms. Ship the notices with the bundles.
-- **README.** ✅ Slim `README.md` written 2026-11-27. Still to add: a
-  screenshot, Releases links once the workflow exists, and the license.
-- **Release workflow.** GitHub Actions on a `v*` tag: `tauri-apps/tauri-action`
-  on `ubuntu-22.04` (older glibc so the AppImage/deb run on more distros)
-  with the apt packages above, uploading the `.deb`, `.rpm` and AppImage to a
-  draft release. Plus a CI workflow on push: `cargo test --workspace`,
-  `npm run check`.
+- **License.** ✅ AGPL-3.0-or-later (2026-11-27): `LICENSE`, `license` /
+  `authors` / `repository` in the workspace `Cargo.toml`, `package.json`,
+  and `bundle.license` / `licenseFile` / `publisher` / `copyright` in
+  `tauri.conf.json`.
+- **Dependency licenses.** ✅ `scripts/third_party_notices.py` writes
+  `THIRD-PARTY-NOTICES.md` (Rust normal dependencies on Linux + non-dev npm
+  packages; one license per dual-licensed package; identical texts merged;
+  fails on a license outside its GPLv3-compatible allow-list or a missing
+  text). 22 crates ship no license file and get the standard text with
+  their authors. The bundles carry `LICENSE` and the notices as resources.
+- **README.** ✅ Slim `README.md` (install, build, accounts, license,
+  releasing). Still to add: a screenshot.
+- **Release workflow.** ✅ `.github/workflows/release.yml`: a `v*` tag
+  (must match `tauri.conf.json`'s version) builds deb/rpm/AppImage on
+  ubuntu-22.04 with `tauri-action` into a draft release.
+  `.github/workflows/ci.yml` runs `npm run check`, `cargo test` and checks
+  that `bindings.ts` and the notices are up to date. Neither has run yet.
 - **Secrets / history check.** Only public OAuth client IDs belong in the
   repo; scan history (e.g. `gitleaks detect`) before flipping visibility.
   Check docs for personal details (`commands.md` is a quick reference and stays).
