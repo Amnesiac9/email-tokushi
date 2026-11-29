@@ -12,6 +12,10 @@
   import LinkWarning from '../ui/LinkWarning.svelte';
   import FolderDialog from '../sidebar/FolderDialog.svelte';
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
+  import AnswerDialog from '../calendar/AnswerDialog.svelte';
+  import ReminderStack from '../calendar/ReminderStack.svelte';
+  import { reminderStore } from '$lib/stores/reminders.svelte';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -31,6 +35,7 @@
     // Always subscribe, so accounts added later still get live sync updates.
     await syncStore.init(accountStore.accounts.map(a => a.id));
     calendarStore.init().catch(e => console.error('Failed to load calendars:', e));
+    reminderStore.init().catch(e => console.error('Failed to follow reminders:', e));
 
     // Sync wrote new mail / deletions / flag changes to the cache: re-read the
     // visible list from there (no network round-trip).
@@ -137,6 +142,10 @@
 <LinkWarning />
 <FolderDialog />
 <ColorPickerHost />
+{#if eventEditor.answer}
+  <AnswerDialog />
+{/if}
+<ReminderStack />
 
 <style>
   .sidebar-revive-btn {

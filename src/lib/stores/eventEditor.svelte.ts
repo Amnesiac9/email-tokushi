@@ -3,7 +3,8 @@
 
 import {
   api, errorMessage,
-  type Calendar, type CalendarEvent, type EditScope, type EventInput, type Recurrence, type Sensitivity, type ShowAs,
+  type Calendar, type CalendarEvent, type EditScope, type EventInput, type Invitee, type Recurrence, type RsvpInput,
+  type Sensitivity, type ShowAs,
 } from '$lib/api';
 import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
@@ -34,6 +35,12 @@ export interface EventDraft {
   bodyChanged: boolean;
   recurrence:  Recurrence | null;
   recurrenceChanged: boolean;
+  /** People invited (a meeting). */
+  attendees:   Invitee[];
+  attendeesChanged: boolean;
+  /** A Teams meeting. */
+  online:      boolean;
+  onlineChanged: boolean;
 }
 
 export interface EditorForm {
@@ -43,6 +50,8 @@ export interface EditorForm {
   scope:   EditScope;
   /** The description and pattern are still loading. */
   loading: boolean;
+  /** A meeting you were invited to: only your reminder, show as and categories change. */
+  invited: boolean;
   saving:  boolean;
   error:   string | null;
 }
@@ -60,6 +69,17 @@ export interface QuickCreate {
 export interface Ask {
   kind:  'edit' | 'delete';
   event: CalendarEvent;
+}
+
+/** Answering an invitation with more than one click (a note, a new time, the series). */
+export interface Answer {
+  event:   CalendarEvent;
+  rsvp:    RsvpInput;
+  /** The whole series (an occurrence of one). */
+  series:  boolean;
+  propose: boolean;
+  saving:  boolean;
+  error:   string | null;
 }
 
 export const DEFAULT_REMINDER = 15;
@@ -97,8 +117,8 @@ export function draftToInput(d: EventDraft, isNew: boolean): EventInput {
     reminder_minutes: d.reminder,
     body_html:        isNew || d.bodyChanged ? d.bodyHtml : null,
     recurrence:       isNew || d.recurrenceChanged ? d.recurrence : null,
-    attendees:        null,
-    online_meeting:   null,
+    attendees:        isNew || d.attendeesChanged ? d.attendees.map(a => ({ ...a })) : null,
+    online_meeting:   isNew ? (d.online || null) : d.onlineChanged ? d.online : null,
   };
 }
 
@@ -175,6 +195,10 @@ class EventEditorStore {
       bodyChanged: false,
       recurrence:  null,
       recurrenceChanged: false,
+      attendees:   [],
+      attendeesChanged: false,
+      online:      false,
+      onlineChanged: false,
     };
   }
 
@@ -198,7 +222,7 @@ class EventEditorStore {
     if (!draft) return;
     this.quick = null;
     calendarStore.closePeek();
-    this.form = { draft, event: null, scope: 'occurrence', loading: false, saving: false, error: null };
+    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null };
   }
 
   /** The quick card for a slot clicked in the grid (or a day in Month). */
@@ -212,13 +236,23 @@ class EventEditorStore {
   /** Quick card → full form, keeping what was typed. */
   expandQuick() {
     if (!this.quick) return;
-    this.form = { draft: this.quick.draft, event: null, scope: 'occurrence', loading: false, saving: false, error: null };
+    this.form = { draft: this.quick.draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null };
     this.quick = null;
   }
 
-  /** Whether Tokushi lets you change an event (meetings you were invited to: RSVP comes in C3). */
+  /** Whether the event is in a calendar you can change. */
   canEdit(e: CalendarEvent): boolean {
-    return !!calendarStore.calendarOf(e)?.can_edit && (e.is_organizer || e.attendees.length === 0);
+    return !!calendarStore.calendarOf(e)?.can_edit;
+  }
+
+  /** A meeting someone else organises (you answer it; you can't move it). */
+  isInvite(e: CalendarEvent): boolean {
+    return !e.is_organizer && e.attendees.length > 0;
+  }
+
+  /** Whether dragging may change its time (not an invitation). */
+  canMove(e: CalendarEvent): boolean {
+    return this.canEdit(e) && !this.isInvite(e);
   }
 
   /** Edit: asks first for an occurrence of a series. */
@@ -228,11 +262,62 @@ class EventEditorStore {
     else this.edit(e, 'occurrence');
   }
 
-  /** Delete: asks first for an occurrence, or a meeting with attendees. */
+  /** Delete: asks first for an occurrence, or a meeting with attendees (a cancellation, with a note). */
   requestDelete(e: CalendarEvent) {
     calendarStore.closePeek();
     if ((e.series_id && e.kind !== 'series_master') || e.attendees.length > 0) this.ask = { kind: 'delete', event: e };
     else this.remove(e, 'occurrence');
+  }
+
+  // ── Answering invitations ─────────────────────────────────────────────────
+
+  answer = $state<Answer | null>(null);
+
+  /** Answer at once (the organizer is told), this occurrence. */
+  async respond(e: CalendarEvent, response: RsvpInput['response']) {
+    await this.sendAnswer(e, { response, comment: '', send: true, proposed_start: null, proposed_end: null }, 'occurrence');
+  }
+
+  /** The answer dialog: a note, not telling the organizer, another time, the series. */
+  openAnswer(e: CalendarEvent, response: RsvpInput['response'], propose = false) {
+    calendarStore.closePeek();
+    this.answer = {
+      event: e,
+      rsvp: {
+        response, comment: '', send: true,
+        proposed_start: propose ? e.start : null,
+        proposed_end: propose ? e.end : null,
+      },
+      series: false,
+      propose,
+      saving: false,
+      error: null,
+    };
+  }
+
+  async submitAnswer() {
+    const a = this.answer;
+    if (!a || a.saving) return;
+    a.saving = true;
+    a.error = null;
+    const rsvp: RsvpInput = a.propose ? { ...a.rsvp } : { ...a.rsvp, proposed_start: null, proposed_end: null };
+    const ok = await this.sendAnswer(a.event, rsvp, a.series ? 'series' : 'occurrence', a);
+    if (ok) this.answer = null;
+    else if (this.answer) this.answer.saving = false;
+  }
+
+  private async sendAnswer(e: CalendarEvent, rsvp: RsvpInput, scope: EditScope, dialog?: Answer): Promise<boolean> {
+    calendarStore.closePeek();
+    try {
+      await api.respondToEvent(e.id, rsvp, scope);
+      await calendarStore.reload();
+      return true;
+    } catch (err) {
+      const message = `Couldn't answer "${eventTitle(e)}": ${errorMessage(err)}`;
+      if (dialog) dialog.error = message;
+      else this.error = message;
+      return false;
+    }
   }
 
   async edit(e: CalendarEvent, scope: EditScope) {
@@ -263,8 +348,12 @@ class EventEditorStore {
       bodyChanged: false,
       recurrence:  null,
       recurrenceChanged: false,
+      attendees:   e.attendees.map(a => ({ name: a.name, address: a.address, kind: a.kind })),
+      attendeesChanged: false,
+      online:      !!e.online_url,
+      onlineChanged: false,
     };
-    const form: EditorForm = { draft, event: e, scope, loading: true, saving: false, error: null };
+    const form: EditorForm = { draft, event: e, scope, loading: true, invited: this.isInvite(e), saving: false, error: null };
     this.form = form;
     try {
       const details = await api.getEventDetails(e.id);
@@ -340,8 +429,8 @@ class EventEditorStore {
     await calendarStore.reload();
   }
 
-  /** Delete; a single event (not a meeting) can be put back with Undo. */
-  async remove(e: CalendarEvent, scope: EditScope) {
+  /** Delete; a single event (not a meeting) can be put back with Undo.  `comment`: a cancelled meeting's note. */
+  async remove(e: CalendarEvent, scope: EditScope, comment: string | null = null) {
     this.ask = null;
     this.error = null;
     if (this.form?.event?.id === e.id) this.form = null;
@@ -352,7 +441,7 @@ class EventEditorStore {
         const details = await api.getEventDetails(e.id).catch(() => null);
         restore = inputFromEvent(e, details?.body_html ?? null);
       }
-      await api.deleteEvent(e.id, scope, null);
+      await api.deleteEvent(e.id, scope, comment);
       await calendarStore.reload();
     } catch (err) {
       this.error = `Couldn't delete "${eventTitle(e)}": ${errorMessage(err)}`;

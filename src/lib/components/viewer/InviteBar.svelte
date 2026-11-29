@@ -1,0 +1,227 @@
+<script lang="ts">
+  // On a meeting email: what it's about, your answer (Accept / Tentative /
+  // Decline), clashes with your calendar, and a way to see it there.
+  import Icon from '../ui/Icon.svelte';
+  import { api, type CalendarEvent, type MeetingInvite, type MessageSummary } from '$lib/api';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { calendarStore } from '$lib/stores/calendar.svelte';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import { describeWhen, eventEnd, eventStart } from '$lib/calendar/dates';
+  import { eventTitle } from '$lib/calendar/eventStyle';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
+
+  let { message }: { message: MessageSummary } = $props();
+
+  let invite = $state<MeetingInvite | null>(null);
+  let clashes = $state<CalendarEvent[]>([]);
+  let ticket = 0;
+
+  /** Meeting emails are recognised for accounts whose server says so (Outlook). */
+  const supported = $derived(accountStore.accounts.find(a => a.id === message.account_id)?.provider === 'outlook');
+
+  async function load(id: number) {
+    const mine = ++ticket;
+    try {
+      const found = await api.getMeetingInvite(id);
+      if (mine !== ticket) return;
+      invite = found;
+      clashes = [];
+      const e = found?.event;
+      if (found?.kind === 'request' && e) {
+        const from = eventStart(e);
+        const to = eventEnd(e);
+        const around = await api.listCalendarEvents(from.toISOString(), to.toISOString());
+        if (mine !== ticket) return;
+        clashes = around.filter(x =>
+          x.id !== e.id && !x.all_day && x.show_as !== 'free' && !x.is_cancelled && x.my_response !== 'declined'
+          && new Date(x.start) < to && new Date(x.end) > from);
+      }
+    } catch (err) {
+      if (mine === ticket) invite = null;
+      console.error('Meeting details failed:', err);
+    }
+  }
+
+  $effect(() => {
+    invite = null;
+    clashes = [];
+    if (supported) load(message.id);
+  });
+
+  // The meeting reaches the calendar with a sync: look again then.
+  $effect(() => {
+    const off = api.onEvent(ev => {
+      if (ev.type === 'calendar_changed' && ev.account_id === message.account_id && supported) load(message.id);
+    });
+    return () => { off.then(unlisten => unlisten()); };
+  });
+
+  function show(e: CalendarEvent) {
+    uiStore.setMode('calendar');
+    calendarStore.opened();
+    calendarStore.goTo(eventStart(e), calendarStore.view === 'month' ? 'week' : undefined);
+  }
+
+  async function answer(response: 'accept' | 'tentative') {
+    if (!invite?.event) return;
+    await eventEditor.respond(invite.event, response);
+    load(message.id);
+  }
+
+  const LABELS = { accepted: 'You accepted', tentative: 'You said tentative', declined: 'You declined', not_responded: '', none: '', organizer: '' } as const;
+</script>
+
+{#if invite}
+  {@const e = invite.event}
+  <div class="invite" class:cancelled={invite.kind === 'cancelled'}>
+    <Icon name="calendar" size={15} />
+    <div class="inv-text">
+      {#if invite.kind === 'cancelled'}
+        <strong>This meeting was cancelled.</strong>
+        {#if e}<span class="inv-sub">{eventTitle(e)} · {describeWhen(e)}</span>{/if}
+      {:else if e}
+        <strong>{eventTitle(e)}</strong>
+        <span class="inv-sub">
+          {describeWhen(e)}{invite.series ? ' · Repeats' : ''}{e.location ? ` · ${e.location}` : ''}
+        </span>
+        {#if invite.kind === 'request'}
+          <span class="inv-sub" class:warn={clashes.length > 0}>
+            {#if clashes.length === 0}No conflicts in your calendar
+            {:else}Conflicts with {clashes.slice(0, 2).map(c => eventTitle(c)).join(', ')}{clashes.length > 2 ? ` and ${clashes.length - 2} more` : ''}
+            {/if}
+          </span>
+        {/if}
+      {:else}
+        <strong>Meeting invitation</strong>
+        <span class="inv-sub">It shows here once it's in your calendar.</span>
+      {/if}
+    </div>
+    <div class="inv-actions">
+      {#if invite.kind === 'request' && e && !e.is_organizer}
+        {#if LABELS[e.my_response]}<span class="inv-state">{LABELS[e.my_response]}</span>{/if}
+        <button class="inv-btn" class:on={e.my_response === 'accepted'} onclick={() => answer('accept')}>Accept</button>
+        <button class="inv-btn" class:on={e.my_response === 'tentative'} onclick={() => answer('tentative')}>Tentative</button>
+        <button class="inv-btn" onclick={() => eventEditor.openAnswer(e, 'decline')}>Decline</button>
+        <button
+          class="inv-btn icon"
+          aria-label="More answers"
+          onclick={(ev) => contextMenu.open(ev, [
+            { label: 'Answer with a note…', icon: 'reply', action: () => eventEditor.openAnswer(e, 'accept') },
+            { label: 'Propose a new time…', icon: 'clock', action: () => eventEditor.openAnswer(e, 'tentative', true) },
+          ])}
+        ><Icon name="more" size={13} /></button>
+      {:else if invite.kind === 'cancelled' && e}
+        <button class="inv-btn" onclick={async () => { await eventEditor.remove(e, invite?.series ? 'series' : 'occurrence'); load(message.id); }}>
+          Remove from calendar
+        </button>
+      {/if}
+      {#if e}<button class="inv-btn" onclick={() => show(e)}>Show in calendar</button>{/if}
+    </div>
+  </div>
+  {#if eventEditor.error && uiStore.mode === 'mail'}
+    <div class="inv-error" role="alert">
+      <span>{eventEditor.error}</span>
+      <button aria-label="Dismiss" onclick={() => (eventEditor.error = null)}>×</button>
+    </div>
+  {/if}
+{/if}
+
+<style>
+  .inv-error {
+    display: flex;
+    gap: 8px;
+    margin: -4px 16px 8px;
+    font-size: 12px;
+    color: var(--color-error);
+  }
+
+  .inv-error span {
+    flex: 1;
+  }
+
+  .inv-error button {
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .invite {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 16px 8px;
+    padding: 8px 10px 8px 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: 8px;
+    background: var(--accent-dim);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .invite.cancelled {
+    border-color: color-mix(in srgb, var(--color-error) 45%, transparent);
+    background: color-mix(in srgb, var(--color-error) 10%, transparent);
+  }
+
+  .inv-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .inv-sub {
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .inv-sub.warn {
+    color: var(--color-warning);
+  }
+
+  .inv-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .inv-state {
+    color: var(--text-secondary);
+    margin-right: 2px;
+  }
+
+  .inv-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .inv-btn:hover {
+    background: var(--bg-overlay);
+  }
+
+  .inv-btn.on {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .inv-btn.icon {
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+  }
+</style>

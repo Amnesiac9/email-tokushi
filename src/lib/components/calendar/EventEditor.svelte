@@ -1,11 +1,14 @@
 <script lang="ts">
   // The full event form, over the calendar (like replies over a message).
+  import { onMount } from 'svelte';
   import Icon from '../ui/Icon.svelte';
   import RichTextEditor from '../compose/RichTextEditor.svelte';
   import EmailWebView from '../viewer/EmailWebView.svelte';
   import DateField from './fields/DateField.svelte';
   import TimeField from './fields/TimeField.svelte';
   import RecurrenceField from './fields/RecurrenceField.svelte';
+  import AttendeesField from './fields/AttendeesField.svelte';
+  import SchedulingAssistant from './SchedulingAssistant.svelte';
   import { eventEditor, draftRange, DEFAULT_REMINDER } from '$lib/stores/eventEditor.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -21,11 +24,48 @@
   const event = $derived(form.event);
   const series = $derived(form.scope === 'series');
 
-  const heading = $derived(!event ? 'New event' : series ? 'Edit series' : event.series_id ? 'Edit occurrence' : 'Edit event');
+  const invited = $derived(form.invited);
+
+  // A new event starts with its title (the `autofocus` attribute isn't
+  // honoured for elements added later).
+  let titleEl = $state<HTMLInputElement | null>(null);
+  onMount(() => {
+    if (!form.event) titleEl?.focus();
+  });
+  const heading = $derived(
+    invited ? 'Meeting invitation'
+      : !event ? 'New event'
+      : series ? 'Edit series'
+      : form.scope === 'following' ? 'Edit this and following'
+      : event.series_id ? 'Edit occurrence'
+      : 'Edit event',
+  );
+  const account = $derived(accountStore.accounts.find(a => a.id === draft.accountId));
+  const RESPONSES = { accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined', not_responded: 'Not answered yet', organizer: '', none: '' } as const;
 
   // ── Calendar ────────────────────────────────────────────────────────────
   /** New events: any writable calendar.  Edits: single events can move within the account. */
   const canMove = $derived(!event || (event.kind === 'single' && event.attendees.length === 0));
+
+  // ── Meeting ─────────────────────────────────────────────────────────────
+  /** Teams meetings: calendars that allow them, or an event that already is one. */
+  const teams = $derived(
+    !!calendarStore.calendars.find(c => c.account_id === draft.accountId && c.id === draft.calendarId)?.online_meetings
+      || draft.online,
+  );
+  let assistant = $state(false);
+  const range = $derived(draftRange(draft));
+
+  function setAttendees(list: typeof draft.attendees) {
+    draft.attendees = list;
+    draft.attendeesChanged = true;
+  }
+
+  /** The scheduling assistant picked a start: same length, in the event's zone. */
+  function pickStart(at: Date) {
+    const w = wallTime(at, draft.timeZone);
+    setStart(w.date, w.time);
+  }
   const calendarGroups = $derived(
     accountStore.accounts
       .map(a => ({
@@ -137,7 +177,12 @@
   <header class="ed-head">
     <h2>{heading}</h2>
     <div class="spacer"></div>
-    {#if event && !form.loading}
+    {#if invited && event}
+      {#if RESPONSES[event.my_response]}<span class="ed-response">{RESPONSES[event.my_response]}</span>{/if}
+      <button class="ed-btn" onclick={() => { eventEditor.close(); eventEditor.respond(event, 'accept'); }}>Accept</button>
+      <button class="ed-btn" onclick={() => { eventEditor.close(); eventEditor.respond(event, 'tentative'); }}>Tentative</button>
+      <button class="ed-btn danger" onclick={() => { eventEditor.close(); eventEditor.openAnswer(event, 'decline'); }}>Decline…</button>
+    {:else if event && !form.loading}
       <button class="ed-btn danger" onclick={() => eventEditor.requestDelete(event)}>
         <Icon name="trash" size={13} /> Delete
       </button>
@@ -150,14 +195,28 @@
 
   <div class="ed-body">
     <div class="ed-inner">
-      <!-- svelte-ignore a11y_autofocus -->
       <input
         class="ed-title"
         placeholder="Add a title"
         aria-label="Title"
         bind:value={draft.title}
-        autofocus={!event}
+        bind:this={titleEl}
+        readonly={invited}
       />
+      {#if invited}
+        <p class="ed-note">{event?.organizer?.name || event?.organizer?.address} organises this meeting. You can change your reminder, show as and categories.</p>
+      {/if}
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="users" size={15} /></span>
+        <AttendeesField
+          attendees={draft.attendees}
+          accountId={draft.accountId}
+          responses={event?.attendees ?? []}
+          disabled={invited}
+          onchange={setAttendees}
+        />
+      </div>
 
       {#if form.error}<p class="ed-error" role="alert">{form.error}</p>{/if}
 
@@ -167,7 +226,7 @@
           class="ed-select"
           aria-label="Calendar"
           value={`${draft.accountId}/${draft.calendarId}`}
-          disabled={!canMove}
+          disabled={!canMove || invited}
           onchange={(e) => setCalendar((e.target as HTMLSelectElement).value)}
         >
           {#each calendarGroups as g (g.account.id)}
@@ -185,17 +244,17 @@
         <span class="ed-icon"><Icon name="clock" size={15} /></span>
         <div class="ed-times">
           <div class="ed-line">
-            <DateField label="Start date" value={draft.startDate} onchange={(v) => setStart(v, draft.startTime)} />
+            <DateField label="Start date" value={draft.startDate} disabled={invited} onchange={(v) => setStart(v, draft.startTime)} />
             {#if !draft.allDay}
-              <TimeField label="Start time" value={draft.startTime} onchange={(v) => setStart(draft.startDate, v)} />
+              <TimeField label="Start time" value={draft.startTime} disabled={invited} onchange={(v) => setStart(draft.startDate, v)} />
             {/if}
             <span class="to">to</span>
             {#if !draft.allDay}
-              <TimeField label="End time" value={draft.endTime} onchange={(v) => (draft.endTime = v)} />
+              <TimeField label="End time" value={draft.endTime} disabled={invited} onchange={(v) => (draft.endTime = v)} />
             {/if}
-            <DateField label="End date" value={draft.endDate} onchange={(v) => (draft.endDate = v)} />
+            <DateField label="End date" value={draft.endDate} disabled={invited} onchange={(v) => (draft.endDate = v)} />
             <label class="check">
-              <input type="checkbox" checked={draft.allDay} onchange={(e) => setAllDay((e.target as HTMLInputElement).checked)} />
+              <input type="checkbox" checked={draft.allDay} disabled={invited} onchange={(e) => setAllDay((e.target as HTMLInputElement).checked)} />
               All day
             </label>
           </div>
@@ -213,13 +272,48 @@
                 {/each}
               </select>
             {:else}
-              <button class="link" onclick={() => (pickZone = true)}>Time zone: {zoneLabel(draft.timeZone)}</button>
+              <button class="link" disabled={invited} onclick={() => (pickZone = true)}>Time zone: {zoneLabel(draft.timeZone)}</button>
             {/if}
+          {/if}
+          {#if !invited && !draft.allDay}
+            <button class="link" onclick={() => (assistant = !assistant)}>
+              {assistant ? 'Hide the scheduling assistant' : 'Scheduling assistant'}
+            </button>
           {/if}
         </div>
       </div>
 
-      {#if !event || series || event.kind === 'single'}
+      {#if assistant && !invited && !draft.allDay && account}
+        <SchedulingAssistant
+          accountId={draft.accountId}
+          me={account.email}
+          attendees={draft.attendees}
+          start={range.start}
+          end={range.end}
+          onpick={pickStart}
+        />
+      {/if}
+
+      {#if teams || draft.attendees.length > 0}
+        <div class="ed-row">
+          <span class="ed-icon"><Icon name="video" size={15} /></span>
+          {#if teams}
+            <label class="check first">
+              <input
+                type="checkbox"
+                checked={draft.online}
+                disabled={invited}
+                onchange={(e) => { draft.online = (e.target as HTMLInputElement).checked; draft.onlineChanged = true; }}
+              />
+              Teams meeting
+            </label>
+          {:else}
+            <span class="muted">This calendar can't host Teams meetings.</span>
+          {/if}
+        </div>
+      {/if}
+
+      {#if !invited && (!event || series || form.scope === 'following' || event.kind === 'single')}
         <div class="ed-row">
           <span class="ed-icon"><Icon name="repeat" size={15} /></span>
           {#if form.loading}
@@ -237,7 +331,7 @@
 
       <div class="ed-row">
         <span class="ed-icon"><Icon name="mapPin" size={15} /></span>
-        <input class="ed-input" placeholder="Add a location" aria-label="Location" bind:value={draft.location} />
+        <input class="ed-input" placeholder="Add a location" aria-label="Location" bind:value={draft.location} readonly={invited} />
       </div>
 
       <div class="ed-row">
@@ -307,7 +401,9 @@
           <div class="desc-frame">
             <EmailWebView html={preview.html} darkMode={settingsStore.emailDark} darkBg={settingsStore.emailPalette.bg} accountId={draft.accountId} />
           </div>
-          <button class="link" onclick={() => (editingBody = true)}>Edit the description</button>
+          {#if !invited}<button class="link" onclick={() => (editingBody = true)}>Edit the description</button>{/if}
+        {:else if invited}
+          <p class="muted">No description.</p>
         {:else}
           <RichTextEditor
             placeholder="Add a description"
@@ -491,6 +587,29 @@
   .ed-input {
     flex: 1;
     min-width: 0;
+  }
+
+  .ed-response {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-right: 4px;
+  }
+
+  .ed-note {
+    margin: -4px 0 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  .check.first {
+    margin-left: 0;
+    padding-top: 6px;
+  }
+
+  .link:disabled {
+    color: var(--text-tertiary);
+    cursor: default;
+    text-decoration: none;
   }
 
   .cal-swatch {

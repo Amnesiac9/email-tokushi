@@ -108,7 +108,7 @@
   };
 
   function pressEvent(e: PointerEvent, event: CalendarEvent) {
-    if (e.button !== 0 || !body || !eventEditor.canEdit(event)) return;
+    if (e.button !== 0 || !body || !eventEditor.canMove(event)) return;
     e.stopPropagation();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const where = at(e);
@@ -139,7 +139,7 @@
   }
 
   function pressBar(e: PointerEvent, event: CalendarEvent) {
-    if (e.button !== 0 || !strip || !eventEditor.canEdit(event)) return;
+    if (e.button !== 0 || !strip || !eventEditor.canMove(event)) return;
     e.stopPropagation();
     barDrag = { event, x0: e.clientX, day0: stripDay(e.clientX), days: 0, active: false };
   }
@@ -327,7 +327,7 @@
               class="ev block {eventClasses(b.event)}"
               class:peeked={isPeeked(b.event)}
               class:lifted={drag?.active && drag.event?.id === b.event.id}
-              class:movable={eventEditor.canEdit(b.event)}
+              class:movable={eventEditor.canMove(b.event)}
               class:short={minutes < 45}
               class:cont-before={b.continuesBefore}
               class:cont-after={b.continuesAfter}

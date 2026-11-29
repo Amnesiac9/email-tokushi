@@ -6,6 +6,10 @@
 //                               ?autherror  calendar permission missing (Sign in again)
 //                               ?empty      no accounts at all
 //
+// window.__emit(payload) sends a core event to the page, e.g. a reminder:
+//   __emit({ type: 'reminders', reminders: [{ event_id: 1, account_id: 'work', title: 'Standup',
+//     start: new Date(Date.now() + 5 * 60e3).toISOString(), end: ..., all_day: false, location: '', online_url: null }] })
+//
 // Commands without a handler return [] (list_* / load_*) or null.  When a
 // screen needs a real shape, add a handler below; names are the snake_case
 // command names in src/lib/api/bindings.ts.
@@ -60,6 +64,7 @@
   const messages = [
     msg('work', DANA, 'Logo shortlist for Wednesday', 25, 'Hi Alex, attached are the three directions we liked most. Could you bring printed proofs?', { is_read: false, has_attachments: true, tags: ['Client'] }),
     msg('work', MINA, 'Offsite plan: Hakone', 95, 'Train leaves at 8:10 from Shinjuku. Rooms are booked; dinner is at the ryokan.', { is_read: false, is_pinned: true }),
+    msg('work', MINA, 'Invitation: Q1 budget', 40, 'Let\u2019s go through the Q1 budget together before it goes to the partners.', { is_read: false }),
     msg('work', JUN, 'Re: Sprint retro agenda', 60 * 5, 'Added two items about the release checklist. Feel free to reorder.'),
     msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
@@ -101,7 +106,11 @@
     ev('cal', 'Focus time', at(wd(1), 9, 45), at(wd(1), 12), { reminder_minutes: null }),
     ev('cal', 'Print vendor sync', at(wd(3), 15), at(wd(3), 15, 30), { is_cancelled: true }),
     ev('cal', 'Sprint retro', at(wd(4), 16), at(wd(4), 17), { my_response: 'tentative', show_as: 'tentative', is_organizer: false, organizer: JUN }),
-    ev('cal', 'Q1 budget', at(wd(3), 10), at(wd(3), 11), { my_response: 'not_responded', is_organizer: false, organizer: MINA, categories: ['Finance'] }),
+    ev('cal', 'Q1 budget', at(wd(3), 10), at(wd(3), 11), {
+      my_response: 'not_responded', is_organizer: false, organizer: MINA, categories: ['Finance'], show_as: 'tentative',
+      attendees: [{ ...MINA, kind: 'required', response: 'organizer' }, { ...ME, kind: 'required', response: 'not_responded' },
+        { ...PRIYA, kind: 'optional', response: 'accepted' }],
+    }),
     ev('cal', 'Harbor & Pine check-in', at(wd(3), 11), at(wd(3), 11, 30), { online_url: 'https://teams.microsoft.com/l/meetup-join/harbor' }),
     ev('cal', 'Late call with Tokyo', at(wd(3), 22, 30), at(wd(4), 0, 30)),
     ev('cal', 'Quarterly planning', floating(wd(7)), floating(wd(8)), { all_day: true, reminder_minutes: null }),
@@ -112,9 +121,9 @@
     ev('personal', 'Dentist', at(wd(1), 8), at(wd(1), 8, 45), { sensitivity: 'private' }),
   );
   const calendars = [
-    { account_id: 'work', id: 'cal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ME },
-    { account_id: 'work', id: 'team', name: 'Kumo team', color: '#36a39d', can_edit: false, is_default: false, owner: MINA },
-    { account_id: 'work', id: 'personal', name: 'Personal', color: '#d6679c', can_edit: true, is_default: false, owner: ME },
+    { account_id: 'work', id: 'cal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ME, online_meetings: true },
+    { account_id: 'work', id: 'team', name: 'Kumo team', color: '#36a39d', can_edit: false, is_default: false, owner: MINA, online_meetings: false },
+    { account_id: 'work', id: 'personal', name: 'Personal', color: '#d6679c', can_edit: true, is_default: false, owner: ME, online_meetings: false },
   ];
   const authError = params.has('autherror');
 
@@ -160,6 +169,9 @@
       const e = ev(input.calendar_id, input.title, day(input.start), day(input.end), {
         account_id: accountId, all_day: input.all_day, location: input.location, show_as: input.show_as,
         sensitivity: input.sensitivity, categories: input.categories, reminder_minutes: input.reminder_minutes,
+        attendees: (input.attendees ?? []).map(a => ({ ...a, response: 'none' })),
+        my_response: input.attendees?.length ? 'organizer' : 'none',
+        online_url: input.online_meeting ? 'https://teams.microsoft.com/l/meetup-join/new' : null,
       });
       events.push(e);
       return e;
@@ -173,6 +185,27 @@
         categories: input.categories, reminder_minutes: input.reminder_minutes,
       });
       return null;
+    },
+    respond_to_event: ({ eventId, rsvp }) => {
+      const e = events.find(x => x.id === eventId);
+      if (!e) return null;
+      if (rsvp.response === 'decline') events.splice(events.indexOf(e), 1);
+      else Object.assign(e, { my_response: rsvp.response === 'accept' ? 'accepted' : 'tentative', show_as: rsvp.response === 'accept' ? 'busy' : 'tentative' });
+      return null;
+    },
+    get_free_busy: ({ addresses, start, end }) => addresses.map(address => ({
+      address,
+      error: address.endsWith('.example') || address.includes('@') ? null : 'No free/busy information',
+      busy: events.filter(e => !e.all_day && e.start < end && e.end > start && e.show_as !== 'free'
+        && (address === ME.address || e.organizer?.address === address || e.attendees.some(a => a.address === address)))
+        .map(e => ({ start: e.start, end: e.end, status: e.show_as === 'tentative' ? 'tentative' : 'busy' })),
+    })),
+    suggest_people: ({ query }) => [MINA, JUN, PRIYA, DANA, { name: 'Lena Fischer', address: 'lena@kumostudio.example' }]
+      .filter(p => (p.name + p.address).toLowerCase().includes(query.toLowerCase())),
+    get_meeting_invite: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      if (!m?.subject.startsWith('Invitation:')) return null;
+      return { kind: 'request', event: events.find(e => e.title === 'Q1 budget') ?? null, series: false };
     },
     delete_event: ({ eventId, scope }) => {
       const e = events.find(x => x.id === eventId);
@@ -196,7 +229,11 @@
       calendars.splice(calendars.findIndex(x => x.id === calendarId), 1);
       return null;
     },
-    'plugin:event|listen': () => nextId++,
+    'plugin:event|listen': ({ event, handler }) => { listeners.push({ event, handler }); return nextId++; },
+  };
+  const listeners = [];
+  window.__emit = (payload) => {
+    for (const l of listeners.filter(l => l.event === 'core://event')) callbacks.get(l.handler)?.({ event: l.event, id: 0, payload });
   };
 
   window.__calls = [];

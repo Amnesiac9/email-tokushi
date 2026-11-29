@@ -6,6 +6,7 @@
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { openEmailLink } from '$lib/links';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
+  import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { describeWhen } from '$lib/calendar/dates';
   import { eventTitle, RESPONSE_LABELS, SHOW_AS_LABELS } from '$lib/calendar/eventStyle';
   import type { Attendee, ResponseStatus } from '$lib/api';
@@ -191,10 +192,35 @@
     {/if}
   </div>
 
-  {#if eventEditor.canEdit(event)}
+  {#if eventEditor.canEdit(event) && eventEditor.isInvite(event) && !event.is_cancelled}
+    <div class="actions rsvp" role="group" aria-label="Answer">
+      <button class="act" class:chosen={event.my_response === 'accepted'} onclick={() => eventEditor.respond(event, 'accept')}>
+        <Icon name="check" size={13} /> Accept
+      </button>
+      <button class="act" class:chosen={event.my_response === 'tentative'} onclick={() => eventEditor.respond(event, 'tentative')}>
+        Tentative
+      </button>
+      <button class="act" class:chosen={event.my_response === 'declined'} onclick={() => eventEditor.openAnswer(event, 'decline')}>
+        Decline
+      </button>
+      <button
+        class="act more"
+        aria-label="More answers"
+        title="More answers"
+        onclick={(e) => contextMenu.open(e, [
+          { label: 'Answer with a note…', icon: 'reply', action: () => eventEditor.openAnswer(event, 'accept') },
+          { label: 'Propose a new time…', icon: 'clock', action: () => eventEditor.openAnswer(event, 'tentative', true) },
+          { kind: 'separator' },
+          { label: 'Edit my reminder and categories…', icon: 'pencil', action: () => eventEditor.requestEdit(event) },
+        ])}
+      ><Icon name="more" size={13} /></button>
+    </div>
+  {:else if eventEditor.canEdit(event)}
     <div class="actions">
       <button class="act" onclick={() => eventEditor.requestEdit(event)}><Icon name="pencil" size={13} /> Edit</button>
-      <button class="act danger" onclick={() => eventEditor.requestDelete(event)}><Icon name="trash" size={13} /> Delete</button>
+      <button class="act danger" onclick={() => eventEditor.requestDelete(event)}>
+        <Icon name="trash" size={13} /> {event.is_organizer && event.attendees.length > 0 ? 'Cancel meeting' : 'Delete'}
+      </button>
     </div>
   {/if}
 
@@ -454,6 +480,17 @@
 
   .act.danger {
     color: var(--color-error);
+  }
+
+  .act.chosen {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .act.more {
+    padding: 0 8px;
   }
 
   .foot {

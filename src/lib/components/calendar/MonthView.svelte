@@ -68,7 +68,7 @@
   }
 
   function press(e: PointerEvent, event: CalendarEvent) {
-    if (e.button !== 0 || !weeksEl || !eventEditor.canEdit(event)) return;
+    if (e.button !== 0 || !weeksEl || !eventEditor.canMove(event)) return;
     e.stopPropagation();
     drag = { event, x0: e.clientX, y0: e.clientY, index0: dayIndex(e), days: 0, active: false };
   }
