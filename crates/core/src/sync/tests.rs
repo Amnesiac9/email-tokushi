@@ -187,12 +187,12 @@ fn queued_triggers_are_coalesced() {
 }
 
 #[test]
-fn inbox_checks_only_for_frequent_modes() {
+fn inbox_checks_between_full_cycles() {
     use super::engine::inbox_check;
     let min = |m: u64| Duration::from_secs(m * 60);
     assert_eq!(inbox_check(Some(min(1)), min(30)), Some(min(1)));
     assert_eq!(inbox_check(Some(min(1)), min(10)), Some(min(1)));
-    assert_eq!(inbox_check(Some(min(1)), min(60)), None, "user chose hourly");
+    assert_eq!(inbox_check(Some(min(1)), min(24 * 60)), Some(min(1)), "daily still checks the Inbox");
     assert_eq!(inbox_check(Some(min(1)), Duration::from_secs(30)), None, "\"instant\" already polls faster");
     assert_eq!(inbox_check(None, min(30)), None);
 }

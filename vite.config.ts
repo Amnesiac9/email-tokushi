@@ -66,7 +66,9 @@ export default defineConfig({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
-    watch: { ignored: ['**/src-tauri/**'] },
+    // Rust sources and the Cargo build folder: cargo creates and deletes
+    // files there while it builds, and a vanished file crashes the watcher.
+    watch: { ignored: ['**/src-tauri/**', '**/crates/**', '**/target/**'] },
   },
   build: {
     target: ['es2021', 'chrome105', 'safari15'],

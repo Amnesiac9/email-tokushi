@@ -10,6 +10,12 @@
     api.setWindowBehavior(closeToTray, minimizeToTray).catch(e => console.error('Failed to set window behaviour:', e));
   });
 
+  // Windows title bar in Tokushi's mode (System: Windows' own setting).
+  $effect(() => {
+    const dark = settingsStore.general.appTheme === 'system' ? null : settingsStore.appDark;
+    api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
+  });
+
   /** Ctrl+Q quits, even when closing the window only hides it in the tray. */
   function onKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'q') {

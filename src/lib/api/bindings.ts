@@ -117,6 +117,13 @@ export const commands = {
 	setWindowBehavior: (closeToTray: boolean, minimizeToTray: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_behavior", { closeToTray, minimizeToTray }, options),
 	/**  What the desktop supports (tray icon; being told about minimizing). */
 	windowSupport: (options?: InvokeOptions) => __TAURI_INVOKE<WindowSupport>("window_support", undefined, options),
+	/**
+	 *  Match the native title bar to Tokushi's light / dark mode (`None`: follow
+	 *  the system).  Windows only: on Linux, tao would set GTK's dark preference
+	 *  for the whole app, which WebKitGTK then reports as the system's
+	 *  `prefers-color-scheme` (what the System mode follows).
+	 */
+	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
 	/**  Quit, even when closing the window would only hide it. */
 	quitApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit_app", undefined, options),
 };
