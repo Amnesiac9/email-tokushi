@@ -4,6 +4,7 @@ import { api, errorMessage, type Folder, type MessageSummary } from '$lib/api';
 import type { MenuItem } from '$lib/stores/contextMenu.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
+import { folderDialog } from '$lib/stores/folderDialog.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
@@ -11,13 +12,10 @@ import { syncStore } from '$lib/stores/sync.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
 import { reportItems, respond } from '$lib/messageActions';
+import { isGmailSystem, leafName } from '$lib/folderActions';
 
 /** Folder icon colours: the tag palette plus a couple of brighter ones. */
 export const FOLDER_COLORS = [...TAG_COLOR_PRESETS, '#e0b341', '#5b8def'];
-
-function folderName(f: Folder): string {
-  return f.name.split(f.delimiter ?? '/').pop() ?? f.name;
-}
 
 async function markRead(accountId: string, folderId: string) {
   try {
@@ -39,7 +37,7 @@ export function folderMenu(accountId: string, folder: Folder, { inFavorites = fa
   const favorite = folderStore.isFavorite(accountId, folder.id);
   const email = accountStore.accounts.find(a => a.id === accountId)?.email ?? '';
   return [
-    { kind: 'header', label: `${folderName(folder)} · ${email}` },
+    { kind: 'header', label: `${leafName(folder)} · ${email}` },
     { label: 'Open', icon: 'open', action: () => openFolder(accountId, folder.id) },
     { label: 'Sync folder', icon: 'refresh', action: () => api.syncNow(accountId, folder.id) },
     {
@@ -76,6 +74,23 @@ export function folderMenu(accountId: string, folder: Folder, { inFavorites = fa
       value: folderStore.getColor(accountId, folder.id),
       colors: FOLDER_COLORS,
       pick: (color) => folderStore.setColor(accountId, folder.id, color),
+    },
+    { kind: 'separator' },
+    {
+      label: 'New subfolder…',
+      icon: 'folderPlus',
+      disabled: isGmailSystem(folder),
+      action: () => folderDialog.open('create', accountId, folder),
+    },
+    // Built-in folders (Inbox, Sent, Trash, ...) stay as they are.
+    { label: 'Rename…', icon: 'pencil', disabled: !!folder.system, action: () => folderDialog.open('rename', accountId, folder) },
+    { label: 'Move to…', icon: 'folderMove', disabled: !!folder.system, action: () => folderDialog.open('move', accountId, folder) },
+    {
+      label: 'Delete folder…',
+      icon: 'trash',
+      danger: true,
+      disabled: !!folder.system,
+      action: () => folderDialog.open('delete', accountId, folder),
     },
   ];
 }
@@ -122,6 +137,7 @@ export function accountMenu(accountId: string): MenuItem[] {
       icon: 'folder',
       action: () => folderStore.toggleMoreExpanded(accountId),
     },
+    { label: 'New folder…', icon: 'folderPlus', action: () => folderDialog.open('create', accountId, null) },
     ...(accountStore.accounts.length > 1
       ? [{
           label: 'Show in All Inboxes',

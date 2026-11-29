@@ -6,7 +6,7 @@ use specta::Type;
 /// A mailbox folder.  `id` is the provider's identifier (IMAP: mailbox path;
 /// Graph: folder id) and is what the UI uses as a key; `name` is the display
 /// path, split on `delimiter` for the tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Folder {
     pub id:          String,
     pub name:        String,
@@ -20,6 +20,19 @@ pub struct Folder {
     /// sync window (from the store, once synced; providers leave it `None`).
     #[serde(default)]
     pub total_count: Option<u32>,
+    /// A built-in folder (Inbox, Sent, Trash, ..., Gmail's `[Gmail]`) that
+    /// can't be renamed, moved or deleted (from the store; providers leave
+    /// it `false`).
+    #[serde(default)]
+    pub system: bool,
+}
+
+/// A cached folder whose id changed when it (or a folder above it) was
+/// renamed or moved (IMAP ids are paths; Graph ids never change).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderIdChange {
+    pub from: String,
+    pub to:   String,
 }
 
 /// One folder of one account (a unified inbox spans several).

@@ -18,7 +18,7 @@ use tokushi_core::{ErrorKind, MailError};
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
 use crate::model::{
     file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
-    Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
+    unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
 };
 use crate::sync;
 
@@ -89,8 +89,7 @@ impl GraphProvider {
                     name:        name.clone(),
                     delimiter:   Some("/".into()),
                     special_use: special.get(&f.id).cloned(),
-                    unread_count: None,
-                    total_count: None,
+                    ..Default::default()
                 });
                 if f.child_folder_count > 0 {
                     let children = url_with(
@@ -381,6 +380,63 @@ impl MailProvider for GraphProvider {
         let top = url_with("/me/mailFolders", &[("$select", FOLDER_SELECT), ("$top", "100")]);
         self.folder_tree(top, String::new(), &special, &mut out).await?;
         Ok(out)
+    }
+
+    async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<String> {
+        let url = match parent_id {
+            Some(id) => format!("/me/mailFolders/{}/childFolders", segment(id)),
+            None => "/me/mailFolders".to_string(),
+        };
+        let created = self.client.post(&url, &json!({ "displayName": name })).await?;
+        created
+            .as_ref()
+            .and_then(|f| f["id"].as_str())
+            .map(String::from)
+            .ok_or_else(|| anyhow!("Microsoft Graph didn't return the new folder"))
+    }
+
+    async fn rename_folder(&self, folder_id: &str, name: &str) -> Result<String> {
+        self.client
+            .patch(&format!("/me/mailFolders/{}", segment(folder_id)), &json!({ "displayName": name }))
+            .await?;
+        Ok(folder_id.to_string())
+    }
+
+    async fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<String> {
+        let destination = parent_id.unwrap_or("msgfolderroot");
+        let moved = self
+            .client
+            .post(&format!("/me/mailFolders/{}/move", segment(folder_id)), &json!({ "destinationId": destination }))
+            .await?;
+        Ok(moved.as_ref().and_then(|f| f["id"].as_str()).unwrap_or(folder_id).to_string())
+    }
+
+    /// Into Deleted Items with its mail and subfolders, as Outlook does
+    /// (renamed if a folder there has its name); from there, for good.
+    async fn delete_folder(&self, folder_id: &str, trash_id: Option<&str>) -> Result<()> {
+        let Some(trash) = trash_id else {
+            return match self.client.delete(&format!("/me/mailFolders/{}", segment(folder_id))).await {
+                Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(()),
+                other => other,
+            };
+        };
+        let url = url_with(&format!("/me/mailFolders/{}", segment(folder_id)), &[("$select", FOLDER_SELECT)]);
+        let folder: MailFolder = get(&self.client, &url, &[]).await?;
+        let mut taken = Vec::new();
+        let mut next = Some(url_with(
+            &format!("/me/mailFolders/{}/childFolders", segment(trash)),
+            &[("$select", "displayName"), ("$top", "100")],
+        ));
+        while let Some(url) = next.take() {
+            let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+            taken.extend(page.value.iter().filter_map(|f| f["displayName"].as_str().map(String::from)));
+            next = page.next_link;
+        }
+        let name = unused_name(&folder.display_name, &taken);
+        if name != folder.display_name {
+            self.rename_folder(folder_id, &name).await?;
+        }
+        self.move_folder(folder_id, Some(trash)).await.map(drop)
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {

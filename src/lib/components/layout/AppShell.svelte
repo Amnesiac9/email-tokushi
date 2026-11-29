@@ -6,6 +6,7 @@
   import SettingsPage from '../settings/SettingsPage.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import LinkWarning from '../ui/LinkWarning.svelte';
+  import FolderDialog from '../sidebar/FolderDialog.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -90,6 +91,7 @@
 
 <ContextMenu />
 <LinkWarning />
+<FolderDialog />
 
 <style>
   .sidebar-revive-btn {

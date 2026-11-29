@@ -14,8 +14,8 @@ use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -458,6 +458,113 @@ impl MailService {
         let mref = MessageRef { folder_id: msg.summary.folder_id, remote_id: msg.remote_id };
         provider.set_flag(&mref, change).await?;
         Ok(())
+    }
+
+    // ── Folder management ────────────────────────────────────────────────────
+
+    // Each holds the account's folder lock from reading the cached list to
+    // caching the new one, so a sync can't cache a list from before.
+
+    /// Create a folder under `parent_id` (top level when `None`).  Returns its id.
+    pub async fn create_folder(&self, account_id: &str, parent_id: Option<&str>, name: &str) -> ApiResult<String> {
+        let name = folder_name(name)?;
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let parent = parent_id.map(|id| find_folder(&folders, id)).transpose()?;
+        check_unique(&folders, parent.map(|p| p.name.as_str()), &name, None)?;
+        let provider = self.provider(account_id).await?;
+        let id = provider.create_folder(parent_id, &name).await?;
+        self.refresh_folders(account_id, &provider, Vec::new()).await;
+        Ok(id)
+    }
+
+    /// Give a folder a new name.  Returns the cached folders whose ids
+    /// changed with it (IMAP: it and its subfolders), already moved in the cache.
+    pub async fn rename_folder(&self, account_id: &str, folder_id: &str, name: &str) -> ApiResult<Vec<FolderIdChange>> {
+        let name = folder_name(name)?;
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        if leaf_name(folder) == name {
+            return Ok(Vec::new());
+        }
+        check_unique(&folders, parent_path(folder), &name, Some(folder_id))?;
+        let provider = self.provider(account_id).await?;
+        let new_id = provider.rename_folder(folder_id, &name).await?;
+        Ok(self.renamed(account_id, &provider, &folders, folder, &new_id).await)
+    }
+
+    /// Move a folder (with its subfolders and mail) under `parent_id` (top
+    /// level when `None`).  Returns the cached folders whose ids changed.
+    pub async fn move_folder(&self, account_id: &str, folder_id: &str, parent_id: Option<&str>) -> ApiResult<Vec<FolderIdChange>> {
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        let parent = parent_id.map(|id| find_folder(&folders, id)).transpose()?;
+        if parent.is_some_and(|p| p.id == folder.id || is_within(p, folder)) {
+            return Err(ApiError::invalid("A folder can't go inside itself"));
+        }
+        let to = parent.map(|p| p.name.as_str());
+        if to == parent_path(folder) {
+            return Ok(Vec::new());
+        }
+        check_unique(&folders, to, leaf_name(folder), Some(folder_id))?;
+        let provider = self.provider(account_id).await?;
+        let new_id = provider.move_folder(folder_id, parent_id).await?;
+        Ok(self.renamed(account_id, &provider, &folders, folder, &new_id).await)
+    }
+
+    /// Delete a folder with its subfolders: into Trash where the account
+    /// can (see [`MailProvider::delete_folder`]), for good when it's in
+    /// Trash already (or there is none).
+    pub async fn delete_folder(&self, account_id: &str, folder_id: &str) -> ApiResult<()> {
+        let lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        let trash = folders.iter().find(|f| f.system && f.special_use.as_deref() == Some("Trash"));
+        let trash_id = trash.filter(|t| !is_within(folder, t)).map(|t| t.id.clone());
+        let provider = self.provider(account_id).await?;
+        provider.delete_folder(folder_id, trash_id.as_deref()).await?;
+        self.refresh_folders(account_id, &provider, Vec::new()).await;
+        drop(lock);
+        if let Some(trash_id) = trash_id {
+            self.sync.trigger(account_id, Trigger::Folder(trash_id)).await;
+        }
+        Ok(())
+    }
+
+    /// After the server renamed or moved `folder` (now `new_id`): move its
+    /// cache along and re-read the list.  The change is made, so failing
+    /// here only costs a fresh download.
+    async fn renamed(
+        &self,
+        account_id: &str,
+        provider: &Arc<dyn MailProvider>,
+        folders: &[Folder],
+        folder: &Folder,
+        new_id: &str,
+    ) -> Vec<FolderIdChange> {
+        let changes = id_changes(folders, folder, new_id);
+        if let Err(e) = self.store.remap_folder_ids(account_id, &changes).await {
+            tracing::warn!(error = %format!("{e:#}"), "couldn't move the renamed folder's cache");
+        }
+        self.refresh_folders(account_id, provider, changes.clone()).await;
+        changes
+    }
+
+    /// Re-read the folder list after changing it and tell the UI (with the
+    /// ids that changed).  The change is made, so a failure here only
+    /// leaves the list to the next sync.
+    async fn refresh_folders(&self, account_id: &str, provider: &Arc<dyn MailProvider>, renamed: Vec<FolderIdChange>) {
+        let refreshed = match provider.list_folders().await {
+            Ok(list) => self.store.replace_folders(account_id, &list).await.map(drop),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = refreshed {
+            tracing::warn!(error = %format!("{e:#}"), "couldn't re-read the folder list");
+            self.sync.trigger(account_id, Trigger::All).await;
+        }
+        self.events.emit(CoreEvent::FoldersChanged { account_id: account_id.to_string(), renamed });
     }
 
     /// Mark everything in a folder read: the cache (and its unread badge)
@@ -955,6 +1062,94 @@ fn eml_name(subject: &str) -> String {
         "" => "message.eml".into(),
         name => format!("{name}.eml"),
     }
+}
+
+// ── Folder paths (display names, split on the delimiter) ─────────────────────
+
+/// `(parent path, own name)`.
+fn split_path(f: &Folder) -> (Option<&str>, &str) {
+    match f.delimiter.as_deref().filter(|d| !d.is_empty()).and_then(|d| f.name.rsplit_once(d)) {
+        Some((parent, leaf)) => (Some(parent), leaf),
+        None => (None, f.name.as_str()),
+    }
+}
+
+fn leaf_name(f: &Folder) -> &str {
+    split_path(f).1
+}
+
+fn parent_path(f: &Folder) -> Option<&str> {
+    split_path(f).0
+}
+
+/// `inner` is somewhere below `outer`.
+fn is_within(inner: &Folder, outer: &Folder) -> bool {
+    outer.delimiter.as_deref().filter(|d| !d.is_empty()).is_some_and(|d| {
+        inner.name.strip_prefix(outer.name.as_str()).is_some_and(|rest| rest.starts_with(d))
+    })
+}
+
+fn find_folder<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
+    folders
+        .iter()
+        .find(|f| f.id == id)
+        .ok_or_else(|| ApiError::not_found("The folder wasn't found. It may have been deleted."))
+}
+
+/// A folder the user may rename, move or delete.
+fn editable<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
+    let folder = find_folder(folders, id)?;
+    if folder.system {
+        return Err(ApiError::invalid(format!(
+            "{} is a built-in folder, so it can't be renamed, moved or deleted",
+            leaf_name(folder)
+        )));
+    }
+    Ok(folder)
+}
+
+/// A folder name as typed: trimmed, not empty, one line.
+fn folder_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::invalid("Type a name for the folder"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::invalid("Folder names can't contain line breaks or tabs"));
+    }
+    if name.chars().count() > 200 {
+        return Err(ApiError::invalid("That name is too long"));
+    }
+    Ok(name.to_string())
+}
+
+/// Refuse a name another folder in the same place already has (in any case).
+fn check_unique(folders: &[Folder], parent: Option<&str>, name: &str, except: Option<&str>) -> ApiResult<()> {
+    let lower = name.to_lowercase();
+    let taken = folders
+        .iter()
+        .any(|f| Some(f.id.as_str()) != except && parent_path(f) == parent && leaf_name(f).to_lowercase() == lower);
+    if taken {
+        return Err(ApiError::invalid(format!("There's already a folder called \"{name}\" there")));
+    }
+    Ok(())
+}
+
+/// The cached folders whose ids change when `folder` gets `new_id`: it and,
+/// where ids are paths (IMAP), everything below it.
+fn id_changes(folders: &[Folder], folder: &Folder, new_id: &str) -> Vec<FolderIdChange> {
+    if new_id == folder.id {
+        return Vec::new();
+    }
+    let delimiter = folder.delimiter.as_deref().unwrap_or_default();
+    folders
+        .iter()
+        .filter_map(|f| {
+            let rest = f.id.strip_prefix(folder.id.as_str())?;
+            let below = !delimiter.is_empty() && rest.starts_with(delimiter);
+            (rest.is_empty() || below).then(|| FolderIdChange { from: f.id.clone(), to: format!("{new_id}{rest}") })
+        })
+        .collect()
 }
 
 /// `general.blockAttachments` in the settings blob.

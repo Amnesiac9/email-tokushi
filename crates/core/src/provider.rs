@@ -49,6 +49,10 @@ pub struct FileAttachment {
     pub data:         Vec<u8>,
 }
 
+fn folders_unsupported() -> anyhow::Error {
+    anyhow::anyhow!(crate::MailError::Invalid("This account can't change its folders".into()))
+}
+
 /// `Name <addr>, ...`; names with commas, semicolons or quotes are quoted.
 pub fn format_addresses<'a>(list: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     list.into_iter()
@@ -225,6 +229,32 @@ pub trait MailProvider: Send + Sync {
     async fn verify(&self) -> Result<()>;
 
     async fn list_folders(&self) -> Result<Vec<Folder>>;
+
+    /// Create a folder called `name` under `parent_id` (top level when
+    /// `None`).  Returns its id.
+    async fn create_folder(&self, _parent_id: Option<&str>, _name: &str) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Give a folder a new name (its own, not its path).  Returns its id
+    /// now; its subfolders' ids change the same way (IMAP ids are paths).
+    async fn rename_folder(&self, _folder_id: &str, _name: &str) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Move a folder, with its subfolders and mail, under `parent_id` (top
+    /// level when `None`).  Returns its id now.
+    async fn move_folder(&self, _folder_id: &str, _parent_id: Option<&str>) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Delete a folder with its subfolders.  With `trash_id`, what can be
+    /// kept goes there: the folder itself (Graph), or its mail (IMAP; Gmail
+    /// keeps it in All Mail, as deleting a label does).  Without, everything
+    /// is deleted for good.
+    async fn delete_folder(&self, _folder_id: &str, _trash_id: Option<&str>) -> Result<()> {
+        Err(folders_unsupported())
+    }
 
     /// Bring one folder up to date, pushing results into `sink`.  Returns the
     /// new cursor to pass next time.

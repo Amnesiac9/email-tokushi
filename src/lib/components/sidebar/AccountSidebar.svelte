@@ -14,6 +14,7 @@
   import { messageStore } from '$lib/stores/messages.svelte';
   import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
+  import { followRenames } from '$lib/folderActions';
   import type { Account } from '$lib/api';
 
   let showAddAccount = $state(false);
@@ -76,8 +77,10 @@
     messageStore.load(accountId, inbox.id);
   }
 
-  // A new account's folders arrive with its first sync.
-  syncStore.onFoldersChanged(({ account_id }) => {
+  // A new account's folders arrive with its first sync.  Renamed folders
+  // keep their settings (before the new list would drop the old ids).
+  syncStore.onFoldersChanged(({ account_id, renamed }) => {
+    followRenames(account_id, renamed ?? []);
     folderStore.load(account_id).then(() => openDefaultFolder(account_id));
   });
 

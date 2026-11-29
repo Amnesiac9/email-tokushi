@@ -2,6 +2,7 @@
 //! Serves Gmail, Zoho and generic IMAP servers (Outlook uses Graph).
 
 mod conn;
+mod folders;
 mod idle;
 mod keywords;
 mod parse;
@@ -9,6 +10,7 @@ mod pool;
 mod provider;
 mod smtp;
 mod sync;
+mod utf7;
 
 pub use conn::tls_config;
 pub use provider::ImapProvider;

@@ -90,6 +90,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Windows | Windows build: keyring uses Credential Manager (`windows-native`; long secrets such as Microsoft tokens split across entries, as an entry holds 1280 UTF-16 units); attachment names safe on Windows (trailing dots/spaces, device names like `CON`), more risky types refused for Open (`.url`, `.iso`, `.reg`, ...), saved files get the Mark of the Web; native drag-drop off on Windows (`tauri.windows.conf.json`) so HTML5 drag and drop works (sidebar reorder, files into compose); `.gitattributes` forces LF; notices cover Windows crates; CI tests on Windows; releases build `.exe` (NSIS, per user, no admin) and `.msi` (per machine, for all users or IT deployment), both unsigned | ✅ Done 2026-11-28 (tested on Windows: Outlook and Zoho, restart, drag and drop, attachments, tray, installer) |
 | Contrast | Text easier to read, mainly the message list: `--text-secondary` (read subjects) and `--text-tertiary` (previews, dates, hints) mixed toward `--text-primary` in every theme, light and dark, until they reach WCAG AA on every surface they're drawn on (list, hover, selected row, panes, sidebar, overlay): tertiary from about 2.5:1 to at least 4.6:1, secondary to at least 5.5:1 | In progress (needs a look in the app; a stronger High contrast option could follow) |
 | Updates | In-app updates: `tauri-plugin-updater` reads `latest.json` from the latest GitHub release (checked 15 s after startup and once a day; Settings → Updates has the version, Check for updates, and an "automatically" toggle, on by default), a notice above the sidebar footer offers "Update and restart". Installs the type that's installed: AppImage replaced in place, `.deb` / `.rpm` through `pkexec`, NSIS `.exe` / `.msi` in passive mode. Releases are signed with the updater key (`TAURI_SIGNING_PRIVATE_KEY` secret); `src-tauri/tauri.updater.conf.json` turns on signing only in the release workflow, so local and source builds need no key. Dev builds don't check on their own | In progress (needs the secrets, and a published release after this one to try an update) |
+| Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`) are locked. Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
 The detailed record of what was delivered is in **Delivered** at the end.
@@ -312,6 +313,18 @@ Behaviour worth knowing:
   shows `ContextMenu.svelte` (mounted once in AppShell); the menus are
   built in `src/lib/menus.ts`. Icons: `src/lib/components/ui/icons.ts`.
   Folder colours are `folder_prefs.<account>.colors`.
+- **Folder changes** (`MailService::create_folder` / `rename_folder` /
+  `move_folder` / `delete_folder`) hold the account's folder lock
+  (`Store::lock_folders`), which the sync engine also takes while it lists
+  and caches folders, so a list fetched before a rename can't be cached
+  over it. IMAP ids are paths: a rename or move returns the changed ids,
+  `Store::remap_folder_ids` moves the cached mail, cursors and drafts to
+  them, and `FoldersChanged.renamed` carries them to the UI, which moves
+  favorites, order, colours and the open folder along
+  (`folderStore.applyIdChanges`) before re-reading the list. Mail a running
+  sync writes under an old id is dropped by the next `replace_folders`.
+  IMAP operations list the mailboxes first, so a retry after a dropped
+  connection finds the work done (`crates/imap/src/folders.rs`).
 - **Reply quoting.** The quote is never part of the editor's text: the
   compose pane shows `get_reply_quote` (the HTML `quote_original` will
   append) in a frame under the editor, and the backend adds it once when

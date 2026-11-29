@@ -7,8 +7,8 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
@@ -184,6 +184,50 @@ pub async fn get_reply_quote(state: State<'_, AppState>, message_id: i64) -> Res
 #[specta::specta]
 pub async fn mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
     state.service.mark_folder_read(&account_id, &folder_id).await
+}
+
+/// Create a folder under `parent_id` (top level when null); returns its id.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    parent_id: Option<String>,
+    name: String,
+) -> Res<String> {
+    state.service.create_folder(&account_id, parent_id.as_deref(), &name).await
+}
+
+/// Rename a folder; returns the folders whose ids changed with it (IMAP).
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    name: String,
+) -> Res<Vec<FolderIdChange>> {
+    state.service.rename_folder(&account_id, &folder_id, &name).await
+}
+
+/// Move a folder under `parent_id` (top level when null); returns the
+/// folders whose ids changed with it (IMAP).
+#[tauri::command]
+#[specta::specta]
+pub async fn move_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    parent_id: Option<String>,
+) -> Res<Vec<FolderIdChange>> {
+    state.service.move_folder(&account_id, &folder_id, parent_id.as_deref()).await
+}
+
+/// Delete a folder with its subfolders (into Trash where the account can).
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_folder(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
+    state.service.delete_folder(&account_id, &folder_id).await
 }
 
 /// Every cached message of a conversation (Sent included), newest first.

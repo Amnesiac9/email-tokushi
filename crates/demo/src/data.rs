@@ -52,8 +52,7 @@ fn folder(id: &str, name: &str, special: Option<&str>) -> Folder {
         name:         name.into(),
         delimiter:    Some("/".into()),
         special_use:  special.map(Into::into),
-        unread_count: None,
-        total_count:  None,
+        ..Default::default()
     }
 }
 

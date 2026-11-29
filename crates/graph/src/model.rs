@@ -284,9 +284,26 @@ pub fn path_segment(name: &str) -> String {
     name.replace('/', "\u{2215}")
 }
 
+/// `name`, or `name (2)`, `name (3)`, ...: the first no folder in `taken`
+/// has (Exchange compares names without case).
+pub fn unused_name(name: &str, taken: &[String]) -> String {
+    let free = |n: &str| !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase());
+    (1..)
+        .map(|i| if i == 1 { name.to_string() } else { format!("{name} ({i})") })
+        .find(|n| free(n))
+        .expect("some suffix is free")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleted_folders_get_a_free_name() {
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(unused_name("Projects", &taken(&["Old"])), "Projects");
+        assert_eq!(unused_name("Projects", &taken(&["projects", "Projects (2)"])), "Projects (3)");
+    }
 
     #[test]
     fn maps_message_json() {

@@ -17,13 +17,15 @@ use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
 use crate::keywords::{tag_keywords, tag_to_keyword};
-use crate::parse::{detect_special_use, file_list, parse_attachments, parse_message};
+use crate::parse::{file_list, parse_attachments, parse_message};
 use crate::pool::{self, ConnSlot};
-use crate::{idle, smtp, sync};
+use crate::{folders, idle, smtp, sync};
 
 const LIST_TIMEOUT:  Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Deleting a folder moves all of its mail to Trash first.
+const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct ImapProvider {
     config:      ServerConfig,
@@ -66,7 +68,43 @@ impl MailProvider for ImapProvider {
     }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
-        self.run(LIST_TIMEOUT, |s| Box::pin(list_folders(s))).await
+        self.run(LIST_TIMEOUT, |s| Box::pin(folders::list(s))).await
+    }
+
+    async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<String> {
+        let (parent, name) = (parent_id.map(str::to_string), name.to_string());
+        self.run(LIST_TIMEOUT, |s| {
+            let (parent, name) = (parent.clone(), name.clone());
+            Box::pin(async move { folders::create(s, parent.as_deref(), &name).await })
+        })
+        .await
+    }
+
+    async fn rename_folder(&self, folder_id: &str, name: &str) -> Result<String> {
+        let (path, name) = (folder_id.to_string(), name.to_string());
+        self.run(LIST_TIMEOUT, |s| {
+            let (path, name) = (path.clone(), name.clone());
+            Box::pin(async move { folders::rename(s, &path, &name).await })
+        })
+        .await
+    }
+
+    async fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<String> {
+        let (path, parent) = (folder_id.to_string(), parent_id.map(str::to_string));
+        self.run(LIST_TIMEOUT, |s| {
+            let (path, parent) = (path.clone(), parent.clone());
+            Box::pin(async move { folders::move_to(s, &path, parent.as_deref()).await })
+        })
+        .await
+    }
+
+    async fn delete_folder(&self, folder_id: &str, trash_id: Option<&str>) -> Result<()> {
+        let (path, trash) = (folder_id.to_string(), trash_id.map(str::to_string));
+        self.run(DELETE_FOLDER_TIMEOUT, |s| {
+            let (path, trash) = (path.clone(), trash.clone());
+            Box::pin(async move { folders::delete(s, &path, trash.as_deref()).await })
+        })
+        .await
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
@@ -395,31 +433,6 @@ fn parse_uid(msg: &MessageRef) -> Result<u32> {
 }
 
 // ── IMAP operations ──────────────────────────────────────────────────────────
-
-async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
-    // Propagate per-item errors: callers prune folders missing from this list,
-    // so a silently truncated list would delete real folders from the cache.
-    let names = session
-        .list(Some(""), Some("*"))
-        .await
-        .context("LIST")?
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .context("LIST")?;
-    Ok(names
-        .into_iter()
-        .map(|name| Folder {
-            id:          name.name().to_string(),
-            name:        name.name().to_string(),
-            delimiter:   name.delimiter().map(|c| c.to_string()),
-            special_use: detect_special_use(name.name(), name.attributes()),
-            unread_count: None,
-            total_count: None,
-        })
-        .collect())
-}
 
 async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Result<Vec<u8>> {
     session.select(folder).await.context("SELECT")?;
