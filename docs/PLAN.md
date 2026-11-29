@@ -6,7 +6,9 @@ Living plan for decoupling the backend and adding providers. Update the
 ## Goals and constraints
 
 - **Providers:** Outlook / Microsoft 365 uses **Microsoft Graph**. Gmail, Zoho
-  and any other mailbox use **IMAP + SMTP**.
+  and any other mailbox use **IMAP + SMTP**. Calendars (see **Calendar**):
+  Graph for Outlook, CalDAV for Zoho and other IMAP accounts, the Google
+  Calendar API for Gmail.
 - **Distribution:** internal for now, possibly public open source later. Avoid
   anything that blocks that (no secrets in the repo beyond public OAuth client IDs).
 - **Platforms:** Linux and Windows desktop (Tauri) now. Web or mobile may follow, so the core
@@ -92,7 +94,8 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Updates | In-app updates: `tauri-plugin-updater` reads `latest.json` from the latest GitHub release (checked 15 s after startup and once a day; Settings → Updates has the version, Check for updates, and an "automatically" toggle, on by default), a notice above the sidebar footer offers "Update and restart". Installs the type that's installed: AppImage replaced in place, `.deb` / `.rpm` through `pkexec`, NSIS `.exe` / `.msi` in passive mode. Releases are signed with the updater key (`TAURI_SIGNING_PRIVATE_KEY` secret); `src-tauri/tauri.updater.conf.json` turns on signing only in the release workflow, so local and source builds need no key. Dev builds don't check on their own | In progress (needs the secrets, and a published release after this one to try an update) |
 | Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`: the Inbox, the least nested folder of each special use, Gmail's `[Gmail]`), and folders holding one, are locked; IMAP special folders are guessed from names only at the top level or right under the Inbox (a user's `Clients/Deleted` isn't Trash). Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | Notify | New-mail notifications: providers mark changes since the last sync (IMAP UIDs above the last seen, Graph delta rounds) with `SyncSink::upsert_arrivals`; the store reports which rows are new, and unread Inbox mail from the last day is announced as `CoreEvent::NewMail` (never for a first sync, back-fill, "Load older" or a retried batch). The shell shows it (`notify.rs`: one D-Bus connection to `org.freedesktop.Notifications` on Linux, WinRT toasts on Windows, under the bundle identifier the installers put on the Start menu shortcut, or for dev builds `<identifier>.dev` registered under `HKCU\Software\Classes\AppUserModelId` so toasts say Tokushi, not PowerShell; several messages in one notification; not while the window is focused); clicking opens the message (`app://open`). Settings → Notifications: on/off (on by default), what to show (sender + subject + preview / sender + subject / count), accounts that notify, and a red dot on the tray icon (tooltip count on Windows): for new mail (default: mail that arrived while the window wasn't in front, cleared when it comes to the front or everything is read; `tray.rs` tracks it) or for any unread Inbox mail | In progress (toasts tried on Windows) |
-| 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
+| 6 | Gmail OAuth: now part of C5 (Sign in with Google). Zoho OAuth | Later (Gmail: C5) |
+| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1 next |
 
 The detailed record of what was delivered is in **Delivered** at the end.
 
@@ -102,6 +105,163 @@ The detailed record of what was delivered is in **Delivered** at the end.
   category colours after signing in again, IDLE arrivals, themes, reports,
   `.deb` install) all done 2026-11-28.
 - Batch flag writes through `/$batch` if bulk actions arrive.
+
+## Calendar
+
+Goal (asked 2026-11-29): a calendar at parity with the new Outlook's,
+showing and editing the calendars of every account in one place. Microsoft
+365 first (all of it), then Zoho over CalDAV, then Google, with Gmail mail
+moving to Sign in with Google at the same time so a Gmail account has one
+sign-in.
+
+### Sources
+
+| Account | Calendars from | Auth |
+|---|---|---|
+| Outlook / Microsoft 365 | Graph `/me/calendars`, `calendarView`, `events` | Microsoft sign-in plus `Calendars.ReadWrite` (`Calendars.ReadWrite.Shared` in C6). Existing accounts sign in again once; until then the `OLDER_GRAPH_SCOPES` step-down keeps mail working and the calendar asks for sign-in |
+| Zoho | CalDAV, `https://calendar.zoho.<region>/caldav/` | the account's app password |
+| Other IMAP | CalDAV, found through `/.well-known/caldav` or DNS SRV `_caldavs._tcp` on the mail domain; URL editable in account settings; no calendar when none is found | the account's password |
+| Gmail | Google Calendar API v3 | Sign in with Google (C5). Google's CalDAV and Calendar API both need OAuth; app passwords don't work for calendars |
+| Internet calendar (no account) | `.ics` URL, read-only (C6) | none |
+
+### Design
+
+- **`CalendarProvider`** (`crates/core/src/calendar/`), separate from
+  `MailProvider`: Gmail's mail is IMAP but its calendar is the Google API,
+  and subscriptions have no mail. `ProviderFactory::calendar(&Account) ->
+  Option<Arc<dyn CalendarProvider>>`. Methods: `list_calendars`,
+  `sync_calendar(calendar, cursor, window, sink) -> cursor`, `event_body`,
+  `create_event`, `update_event(event, scope)`, `delete_event(event, scope)`
+  (scope: this occurrence / this and following / the series),
+  `respond(event, response, comment, send)`, `free_busy(addresses, range)`,
+  `create / rename / delete_calendar`. Defaults refuse with `Invalid`, like
+  the folder methods.
+- **Store** (migration 023): `calendars` (account, provider id, name,
+  server colour, `can_edit`, `is_default`, owner, order), `calendar_events`
+  (local `id`, calendar, `remote_id`, `series_id`, kind: single /
+  occurrence / exception / series master, `start_utc`, `end_utc`,
+  `time_zone` (IANA), `all_day`, title, location, `show_as`, `sensitivity`,
+  categories, organizer, attendees (JSON), `my_response`,
+  `reminder_minutes`, `recurrence` (JSON, series masters), `online_url`,
+  `is_cancelled`, `change_key` / etag), body cached on demand like mail
+  bodies, and a cursor per calendar. Which calendars show and local colours
+  are prefs (`calendar_prefs`), like folder prefs.
+- **Occurrences are stored**, so views just read the events in a date
+  range. Graph (`calendarView`) and Google (`singleEvents=true`) expand
+  recurrences on the server; CalDAV expands locally (`rrule`, `chrono-tz`).
+  Series masters are kept for editing the whole series.
+- **Window**: 3 months back to 18 months ahead, moving with time. The
+  window is in the cursor, so a moved window starts a new round (like the
+  mail sync window).
+- **Times** are stored in UTC with the event's IANA zone; all-day events as
+  dates. Graph is asked for UTC (`Prefer: outlook.timezone="UTC"`); its
+  Windows zone names (`originalStartTimeZone`) map to IANA through the CLDR
+  table. The UI shows local time (a chosen zone and a second one in C6).
+- **Sync**: a calendar task per account next to the mail engine, with its
+  own queue so a long mail back-fill doesn't hold calendars up. Runs at
+  start, every 5 minutes (manual accounts: when the calendar is opened),
+  right after an edit, and when the Calendar view opens. Emits
+  `CoreEvent::CalendarChanged { account_id, calendar_id }`; the view
+  re-reads the cache. Graph documents `calendarView/delta` for the primary
+  calendar only (v1.0), so each calendar's `calendarView` is listed with
+  `$select` and compared by `changeKey` (delta for the primary calendar if
+  listing turns out slow). CalDAV: `sync-collection` (RFC 6578) where
+  offered, else ctag + etags. Google: `syncToken`.
+- **Edits** go to the server first and the cache is updated from the reply
+  (no offline queue at first). Deleting has undo, like mail.
+- **Reminders**: the core finds the next due reminder in the cache and
+  wakes for it; the shell shows it through `notify.rs` (Open / Snooze /
+  Dismiss where the platform has actions). Graph `snoozeReminder` /
+  `dismissReminder` keep other devices in step; elsewhere dismissal is local.
+- **Categories** are the existing tags (Outlook categories already are).
+- **Frontend**: `src/lib/stores/calendar.svelte.ts`, components in
+  `src/lib/components/calendar/`, date maths in `src/lib/calendar/`
+  (`Intl` and small helpers, no calendar library); backend calls through
+  `src/lib/api` as usual.
+
+### UI (modelled on the new Outlook)
+
+- Mail / Calendar switch at the top of the sidebar (Ctrl+1 / Ctrl+2 as in
+  Outlook); the last view and date are remembered.
+- Sidebar: New event, mini month, calendars grouped by account with a
+  checkbox in each calendar's colour (right-click: Colour, Show only this,
+  Rename, Delete), Add calendar.
+- Header: Today, ‹ ›, the range title (click: month picker), Day / Work
+  week / Week / Month.
+- Time grid: 30-minute rows (time scale setting), working hours shaded, a
+  now line, overlapping events side by side, an all-day strip, scrolled to
+  the working day. Month: events per day with "+3 more".
+- Click an empty slot: quick create (title, time, calendar, More options).
+  Click an event: peek (time, location, Join, organizer, responses, RSVP,
+  Edit, Delete). Double-click: the full form.
+- Drag to create, drag to move (across days, and between the all-day strip
+  and the grid), drag an edge to resize; Ctrl-drag copies. Arrow keys move
+  the selection, Delete deletes, Enter opens.
+- Full form, over the main area like replies: title, attendees, start / end
+  / all day / time zone, Repeat (daily / weekly / monthly / yearly, custom),
+  location, Teams meeting, reminder, show as, categories, private, calendar,
+  description (`RichTextEditor`).
+- Mail side: an invite bar in the reading pane (Accept / Tentative /
+  Decline, with that day's conflicts) and My Day (C6).
+
+### Phases
+
+| # | Phase | Status |
+|---|---|---|
+| C1 | Foundation, Microsoft 365 read-only: types, `CalendarProvider`, migration 023, calendar sync task and cache, Graph calendars and `calendarView`, `Calendars.ReadWrite` (sign-in-again prompt for existing accounts), Mail / Calendar switch, sidebar (mini month, calendars by account, show / hide, colours), Day / Work week / Week / Month, peek, demo calendars | Next |
+| C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars | |
+| C3 | Meetings (Graph): attendees with autocomplete (addresses from mail and `/me/people`), send / update / cancel invites, RSVP with a message, propose a new time, invite bar for Graph `eventMessage`s, Teams meeting toggle and Join, scheduling assistant (`getSchedule` free / busy grid) | |
+| C4 | CalDAV, Zoho first, then other IMAP accounts: `crates/caldav` (discovery, `PROPFIND` / `REPORT`, sync-collection or ctag + etag, iCalendar read / write, local recurrence expansion), editing and RSVP, iTIP invites by SMTP (`METHOD:REQUEST` / `REPLY` / `CANCEL`), invite bar for `text/calendar` parts | |
+| C5 | Sign in with Google (replaces phase 6): Gmail mail over IMAP + SMTP XOAUTH2 (the existing IMAP provider with a Google credential source) and calendars through Google Calendar API v3 (`syncToken`, Meet links from `conferenceData`). App-password Gmail accounts keep working and can switch | Needs the Google Cloud client (below) |
+| C6 | More parity: internet calendar subscriptions and `.ics` import, My Day pane in mail, event search, split view (calendars side by side), a second time zone, holidays, calendars shared with you and sharing yours (Graph), settings (first day of week, working days and hours, time scale, default reminder and calendar), print | |
+
+Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
+
+### C1 tasks
+
+1. `crates/core`: `calendar` module (types and DTOs exported to TS:
+   `Calendar`, `CalendarEvent`, `Attendee`, `ShowAs`, `EventResponse`),
+   `CalendarProvider` and `CalendarSink`, migration 023, store methods
+   (replace calendars, upsert / remove events, events in a range), the sync
+   task with window and cursor, `CoreEvent::CalendarChanged`, `MailService`
+   methods (`calendars`, `events(range, calendar ids)`, `event`,
+   `event_body`, `sync_calendars`), tests with a fake provider.
+2. `crates/graph`: `calendar.rs`: `/me/calendars` (`hexColor` / `color`,
+   `canEdit`, `isDefaultCalendar`, owner), `calendarView` pages with
+   `$select` and UTC, `changeKey` comparison, body on demand; tests on
+   recorded JSON like `tests.rs`.
+3. `crates/auth`: `Calendars.ReadWrite` in `GRAPH_SCOPES`, today's set
+   first in `OLDER_GRAPH_SCOPES`. A calendar 403 for a missing scope is an
+   `auth` error for the calendar only (mail keeps working); the sidebar
+   offers Sign in again.
+4. `src-tauri`: commands, `ProviderFactory::calendar`, bindings.
+5. `crates/demo`: fictional calendars and events, re-dated each launch.
+6. Frontend: Mail / Calendar switch, calendar store, sidebar, the four
+   views, peek; settings for first day of week and working hours can wait
+   for C6 (defaults from the locale).
+
+### Sign in with Google (C5)
+
+- One Google Cloud project for Tokushi with an OAuth client of type
+  **Desktop app**, loopback redirect (`src-tauri/src/loopback.rs`) and PKCE.
+  Google treats a desktop client's secret as not confidential and requires
+  it in the token exchange, so it goes in the repo next to the client ID
+  (allow-listed for gitleaks).
+- Scopes: `https://mail.google.com/` (IMAP / SMTP; **restricted**),
+  `https://www.googleapis.com/auth/calendar` (**sensitive**), `openid email
+  profile`.
+- Verification is free: verified domain, a homepage and privacy policy on
+  it (with the Limited Use disclosure), a demo video and scope
+  justifications. Restricted scopes also need a paid yearly third-party
+  security assessment (CASA) when an app stores or transmits the data
+  through servers. Tokushi only talks to Google from the user's machine
+  (no Tokushi server), which should keep it out of the assessment; say so
+  plainly in the submission. Google decides during review.
+- Until verified, publishing status "In production" (unverified): a warning
+  screen and a 100-user cap, but refresh tokens don't expire (Testing mode
+  tokens expire after 7 days).
+- Before C5 starts: create the project and client, set up the consent
+  screen, verify the domain.
 
 ## Open-source release
 
@@ -143,7 +303,8 @@ Before making the repo public:
 
 ## Later
 
-- **FOLLOW-UP: Sign in with Google for Gmail** (user asked 2026-11-27).
+- **FOLLOW-UP: Sign in with Google for Gmail** (user asked 2026-11-27; now
+  planned as C5, see **Calendar**).
   Needs a Google Cloud OAuth client (Desktop app type) created in the
   user's own Google account, publishing status "In production" (Testing
   mode refresh tokens expire after 7 days; unverified apps show a warning
@@ -160,11 +321,9 @@ Before making the repo public:
   "Windows protected your PC" on first run. Azure Trusted Signing (about
   $10/month, identity verification) or an OV certificate; `tauri-action`
   signs with `bundle.windows.signCommand` or the certificate settings.
-- **Gmail OAuth (phase 6).** Needs a Google Cloud OAuth client. Gmail mail
-  scopes are "restricted": public use requires Google verification plus an
-  annual security assessment. Unverified apps in "Testing" mode get refresh
-  tokens that expire after 7 days for users outside a Workspace org. Until
-  then Gmail uses an app password (requires 2-Step Verification). Consider the
+- **Gmail OAuth (phase 6, now C5).** See **Sign in with Google (C5)** for
+  the client, scopes and verification. Until then Gmail uses an app
+  password (requires 2-Step Verification). Consider the
   Gmail IMAP extensions (`X-GM-MSGID`, `X-GM-LABELS`) to dedupe messages that
   appear in several label folders.
 - **Zoho OAuth.** Zoho Mail currently uses an app password. Org accounts use
