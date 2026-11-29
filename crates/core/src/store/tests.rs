@@ -84,7 +84,7 @@ async fn migration_016_carries_old_data_over() {
     .unwrap();
 
     apply(99).await;
-    let store = Store { pool, folder_locks: Default::default() };
+    let store = Store { pool, folder_locks: Default::default(), calendar_locks: Default::default() };
 
     let account = store.account("acc").await.unwrap().unwrap();
     assert_eq!(account.provider, ProviderKind::Outlook);

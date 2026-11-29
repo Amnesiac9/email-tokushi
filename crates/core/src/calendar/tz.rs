@@ -168,6 +168,44 @@ pub fn iana_name(name: &str) -> Option<String> {
     zone(name).map(|tz| tz.name().to_string())
 }
 
+/// Older IANA names (browsers still report some, from ICU) → the names in
+/// [`WINDOWS_ZONES`].
+const ALIASES: &[(&str, &str)] = &[
+    ("Asia/Calcutta", "Asia/Kolkata"),
+    ("Asia/Katmandu", "Asia/Kathmandu"),
+    ("Asia/Rangoon", "Asia/Yangon"),
+    ("Europe/Kiev", "Europe/Kyiv"),
+    ("America/Godthab", "America/Nuuk"),
+    ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
+    ("America/Indianapolis", "America/Indiana/Indianapolis"),
+    ("Asia/Saigon", "Asia/Bangkok"),
+    ("Asia/Ho_Chi_Minh", "Asia/Bangkok"),
+    ("Asia/Kuala_Lumpur", "Asia/Singapore"),
+    ("Asia/Hong_Kong", "Asia/Shanghai"),
+    ("Europe/Amsterdam", "Europe/Berlin"),
+    ("Europe/Rome", "Europe/Berlin"),
+    ("Europe/Madrid", "Europe/Paris"),
+    ("Europe/Brussels", "Europe/Paris"),
+    ("Europe/Dublin", "Europe/London"),
+    ("Europe/Lisbon", "Europe/London"),
+    ("America/Toronto", "America/New_York"),
+    ("America/Detroit", "America/New_York"),
+    ("America/Vancouver", "America/Los_Angeles"),
+    ("America/Edmonton", "America/Denver"),
+    ("America/Winnipeg", "America/Chicago"),
+    ("Australia/Melbourne", "Australia/Sydney"),
+];
+
+/// The Windows name for a zone (Exchange takes these), when there is one.
+pub fn windows_name(name: &str) -> Option<&'static str> {
+    let iana = zone(name)?.name();
+    if matches!(iana, "UTC" | "Etc/UTC" | "Etc/GMT" | "GMT" | "Etc/Universal" | "Universal" | "Etc/Zulu" | "Zulu") {
+        return Some("UTC");
+    }
+    let iana = ALIASES.iter().find(|(old, _)| *old == iana).map_or(iana, |(_, new)| new);
+    WINDOWS_ZONES.iter().find(|(_, i)| *i == iana).map(|(windows, _)| *windows)
+}
+
 /// A wall-clock time in `zone` as UTC (the earlier one when the clocks go
 /// back; skipped times move forward an hour).  Unknown zones count as UTC.
 pub fn to_utc(local: NaiveDateTime, zone_name: &str) -> DateTime<Utc> {
@@ -219,6 +257,20 @@ mod tests {
         assert_eq!(iana_name("romance standard time").as_deref(), Some("Europe/Paris"));
         assert_eq!(iana_name("Europe/Paris").as_deref(), Some("Europe/Paris"));
         assert_eq!(iana_name("tzone://Microsoft/Custom"), None);
+    }
+
+    #[test]
+    fn windows_names_come_back() {
+        assert_eq!(windows_name("America/New_York"), Some("Eastern Standard Time"));
+        assert_eq!(windows_name("Europe/Paris"), Some("Romance Standard Time"));
+        assert_eq!(windows_name("Tokyo Standard Time"), Some("Tokyo Standard Time"));
+        assert_eq!(windows_name("UTC"), Some("UTC"));
+        assert_eq!(windows_name("Asia/Calcutta"), Some("India Standard Time"));
+        assert_eq!(windows_name("Europe/Madrid"), Some("Romance Standard Time"));
+        assert_eq!(windows_name("nowhere"), None);
+        for (old, new) in ALIASES {
+            assert!(old.parse::<Tz>().is_ok() && WINDOWS_ZONES.iter().any(|(_, i)| i == new), "{old} → {new}");
+        }
     }
 
     #[test]

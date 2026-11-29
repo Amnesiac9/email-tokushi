@@ -8,8 +8,10 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
-use crate::calendar::sync::CalendarManager;
-use crate::calendar::{Calendar, CalendarEvent, CalendarProvider, CalendarStatus};
+use crate::calendar::sync::{sync_calendar_into_store, CalendarManager};
+use crate::calendar::{
+    Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind, SyncWindow,
+};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
 use crate::provider::{
@@ -45,6 +47,8 @@ pub struct MailService {
     providers: RwLock<HashMap<String, Arc<dyn MailProvider>>>,
     sync:      SyncManager,
     calendar_sync: CalendarManager,
+    /// Each account's calendar provider (accounts with calendars only).
+    calendar_providers: RwLock<HashMap<String, Arc<dyn CalendarProvider>>>,
     /// Serialises server draft uploads, so quick successive saves of one
     /// draft update a single server copy instead of creating several.
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
@@ -130,6 +134,7 @@ impl MailService {
             providers: RwLock::new(HashMap::new()),
             sync,
             calendar_sync,
+            calendar_providers: RwLock::new(HashMap::new()),
             draft_uploads: Arc::default(),
             read_jobs: Arc::default(),
         }
@@ -167,8 +172,14 @@ impl MailService {
         }
         self.sync.start(&account.id, provider).await;
         match calendar {
-            Some(calendar) => self.calendar_sync.start(&account.id, calendar).await,
-            None => self.calendar_sync.stop(&account.id).await,
+            Some(calendar) => {
+                self.calendar_providers.write().await.insert(account.id.clone(), calendar.clone());
+                self.calendar_sync.start(&account.id, calendar).await;
+            }
+            None => {
+                self.calendar_providers.write().await.remove(&account.id);
+                self.calendar_sync.stop(&account.id).await;
+            }
         }
         Ok(())
     }
@@ -286,6 +297,7 @@ impl MailService {
     pub async fn remove_account(&self, account_id: &str) -> ApiResult<()> {
         self.sync.stop(account_id).await;
         self.calendar_sync.stop(account_id).await;
+        self.calendar_providers.write().await.remove(account_id);
         if let Some(p) = self.providers.write().await.remove(account_id) {
             p.close().await;
         }
@@ -362,6 +374,266 @@ impl MailService {
             }
         }
         Ok(statuses)
+    }
+
+    async fn calendar_provider(&self, account_id: &str) -> ApiResult<Arc<dyn CalendarProvider>> {
+        self.calendar_providers
+            .read()
+            .await
+            .get(account_id)
+            .cloned()
+            .ok_or_else(|| ApiError::invalid("This account has no calendars in Tokushi"))
+    }
+
+    /// A calendar the user can change.
+    async fn writable_calendar(&self, account_id: &str, calendar_id: &str) -> ApiResult<Calendar> {
+        let calendar = self
+            .store
+            .calendar(account_id, calendar_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Calendar not found"))?;
+        if !calendar.can_edit {
+            return Err(ApiError::invalid(format!("You can't change events in {}", calendar.name)));
+        }
+        Ok(calendar)
+    }
+
+    async fn cached_event(&self, id: i64) -> ApiResult<(CalendarEvent, String)> {
+        let event = self.store.calendar_event(id).await?.ok_or_else(|| ApiError::not_found("Event not found"))?;
+        let (remote_id, _) = self.store.event_remote(id).await?.ok_or_else(|| ApiError::not_found("Event not found"))?;
+        Ok((event, remote_id))
+    }
+
+    /// List a calendar again now (its occurrences changed) and tell the UI.
+    async fn resync_calendar(&self, account_id: &str, calendar_id: &str) -> ApiResult<()> {
+        let provider = self.calendar_provider(account_id).await?;
+        let window = SyncWindow::around(chrono::Utc::now());
+        sync_calendar_into_store(&self.store, &*provider, account_id, calendar_id, window).await?;
+        self.calendar_changed(account_id);
+        Ok(())
+    }
+
+    fn calendar_changed(&self, account_id: &str) {
+        self.events.emit(CoreEvent::CalendarChanged { account_id: account_id.to_string() });
+    }
+
+    /// The description and, for a series, its pattern and first times (from the server).
+    pub async fn event_details(&self, id: i64) -> ApiResult<EventDetails> {
+        let (event, remote_id) = self.cached_event(id).await?;
+        let provider = self.calendar_provider(&event.account_id).await?;
+        let body_html = match self.store.event_remote(id).await?.and_then(|(_, body)| body) {
+            Some(body) => body,
+            None => {
+                let body = provider.event_body(&event.calendar_id, &remote_id).await?;
+                self.store.set_event_body(id, &body).await?;
+                body
+            }
+        };
+        let series_id = match event.kind {
+            EventKind::SeriesMaster => Some(remote_id.as_str()),
+            _ => event.series_id.as_deref(),
+        };
+        let series = match series_id {
+            Some(series_id) => match provider.series(&event.calendar_id, series_id).await {
+                Ok(series) => Some(series),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "couldn't read the event's series");
+                    None
+                }
+            },
+            None => None,
+        };
+        let text = |t: chrono::DateTime<chrono::Utc>| crate::store::utc_text(t);
+        Ok(EventDetails {
+            body_html,
+            recurrence: series.as_ref().and_then(|s| s.recurrence.clone()),
+            series_start: series.as_ref().map(|s| text(s.start)),
+            series_end: series.as_ref().map(|s| text(s.end)),
+        })
+    }
+
+    /// Create an event; returns it (a series: `None`, its occurrences are
+    /// listed into the cache before this returns).
+    pub async fn create_event(&self, account_id: &str, input: EventInput) -> ApiResult<Option<CalendarEvent>> {
+        self.writable_calendar(account_id, &input.calendar_id).await?;
+        let provider = self.calendar_provider(account_id).await?;
+        let created = {
+            let _lock = self.store.lock_calendars(account_id).await;
+            let created = provider.create_event(&input.calendar_id, &input).await?;
+            if input.recurrence.is_none() {
+                self.store.upsert_events(account_id, &input.calendar_id, std::slice::from_ref(&created)).await?;
+            }
+            created
+        };
+        if input.recurrence.is_some() {
+            self.resync_calendar(account_id, &input.calendar_id).await?;
+            return Ok(None);
+        }
+        self.calendar_changed(account_id);
+        let id = self.store.event_id(account_id, &input.calendar_id, &created.remote_id).await?;
+        Ok(match id {
+            Some(id) => self.store.calendar_event(id).await?,
+            None => None,
+        })
+    }
+
+    /// Change an event, one occurrence, or its whole series.  For a series,
+    /// the series moves by as much as this occurrence did.  A single event
+    /// can move to another calendar of the same account.
+    pub async fn update_event(&self, id: i64, mut input: EventInput, scope: EditScope) -> ApiResult<()> {
+        let (event, remote_id) = self.cached_event(id).await?;
+        let account_id = event.account_id.clone();
+        self.writable_calendar(&account_id, &event.calendar_id).await?;
+        let provider = self.calendar_provider(&account_id).await?;
+
+        if input.calendar_id != event.calendar_id {
+            return self.move_event(&event, &remote_id, input).await;
+        }
+        let series_id = match event.kind {
+            EventKind::SeriesMaster => Some(remote_id.clone()),
+            _ => event.series_id.clone(),
+        };
+        match (scope, series_id) {
+            (EditScope::Series, Some(series_id)) => {
+                let series = provider.series(&event.calendar_id, &series_id).await?;
+                shift_to_series(&event, &mut input, series.start)?;
+                {
+                    let _lock = self.store.lock_calendars(&account_id).await;
+                    provider.update_event(&event.calendar_id, &series_id, &input).await?;
+                }
+                self.resync_calendar(&account_id, &event.calendar_id).await
+            }
+            _ => {
+                // One occurrence can't change the pattern; a single event becomes a series.
+                let becomes_series = event.kind == EventKind::Single && input.recurrence.is_some();
+                if !becomes_series {
+                    input.recurrence = None;
+                }
+                {
+                    let _lock = self.store.lock_calendars(&account_id).await;
+                    let updated = provider.update_event(&event.calendar_id, &remote_id, &input).await?;
+                    if !becomes_series {
+                        self.store.upsert_events(&account_id, &event.calendar_id, std::slice::from_ref(&updated)).await?;
+                    }
+                }
+                if becomes_series {
+                    return self.resync_calendar(&account_id, &event.calendar_id).await;
+                }
+                self.calendar_changed(&account_id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Another calendar: Graph can't move events, so create it there and
+    /// delete the original (single events without attendees only).
+    async fn move_event(&self, event: &CalendarEvent, remote_id: &str, mut input: EventInput) -> ApiResult<()> {
+        if event.kind != EventKind::Single {
+            return Err(ApiError::invalid("A repeating event can't move to another calendar"));
+        }
+        if !event.attendees.is_empty() {
+            return Err(ApiError::invalid("A meeting can't move to another calendar"));
+        }
+        let account_id = &event.account_id;
+        self.writable_calendar(account_id, &input.calendar_id).await?;
+        let provider = self.calendar_provider(account_id).await?;
+        if input.body_html.is_none() {
+            input.body_html = Some(provider.event_body(&event.calendar_id, remote_id).await?);
+        }
+        input.recurrence = None;
+        {
+            let _lock = self.store.lock_calendars(account_id).await;
+            let created = provider.create_event(&input.calendar_id, &input).await?;
+            self.store.upsert_events(account_id, &input.calendar_id, std::slice::from_ref(&created)).await?;
+            provider.delete_event(&event.calendar_id, remote_id).await?;
+            self.store.remove_events(account_id, &event.calendar_id, &[remote_id.to_string()]).await?;
+        }
+        self.calendar_changed(account_id);
+        Ok(())
+    }
+
+    /// Delete an event, one occurrence, or its whole series.  A meeting you
+    /// organise is cancelled for its attendees.
+    pub async fn delete_event(&self, id: i64, scope: EditScope) -> ApiResult<()> {
+        let (event, remote_id) = self.cached_event(id).await?;
+        let account_id = event.account_id.clone();
+        self.writable_calendar(&account_id, &event.calendar_id).await?;
+        let provider = self.calendar_provider(&account_id).await?;
+        let series_id = match event.kind {
+            EventKind::SeriesMaster => Some(remote_id.clone()),
+            _ => event.series_id.clone(),
+        };
+        {
+            let _lock = self.store.lock_calendars(&account_id).await;
+            match (scope, series_id) {
+                (EditScope::Series, Some(series_id)) => {
+                    provider.delete_event(&event.calendar_id, &series_id).await?;
+                    self.store.remove_series(&account_id, &event.calendar_id, &series_id).await?;
+                }
+                _ => {
+                    provider.delete_event(&event.calendar_id, &remote_id).await?;
+                    self.store.remove_events(&account_id, &event.calendar_id, &[remote_id]).await?;
+                }
+            }
+        }
+        self.calendar_changed(&account_id);
+        Ok(())
+    }
+
+    pub async fn create_calendar(&self, account_id: &str, name: &str) -> ApiResult<Calendar> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid("A calendar needs a name"));
+        }
+        let provider = self.calendar_provider(account_id).await?;
+        let created = provider.create_calendar(name).await?;
+        let calendars = provider.list_calendars().await?;
+        {
+            let _lock = self.store.lock_calendars(account_id).await;
+            self.store.replace_calendars(account_id, &calendars).await?;
+        }
+        self.calendar_changed(account_id);
+        self.store
+            .calendar(account_id, &created.id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("The new calendar didn't show up"))
+    }
+
+    pub async fn rename_calendar(&self, account_id: &str, calendar_id: &str, name: &str) -> ApiResult<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::invalid("A calendar needs a name"));
+        }
+        let provider = self.calendar_provider(account_id).await?;
+        provider.rename_calendar(calendar_id, name).await?;
+        let calendars = provider.list_calendars().await?;
+        {
+            let _lock = self.store.lock_calendars(account_id).await;
+            self.store.replace_calendars(account_id, &calendars).await?;
+        }
+        self.calendar_changed(account_id);
+        Ok(())
+    }
+
+    /// Delete a calendar and its events (not the account's main one).
+    pub async fn delete_calendar(&self, account_id: &str, calendar_id: &str) -> ApiResult<()> {
+        let calendar = self
+            .store
+            .calendar(account_id, calendar_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Calendar not found"))?;
+        if calendar.is_default {
+            return Err(ApiError::invalid("The account's main calendar can't be deleted"));
+        }
+        let provider = self.calendar_provider(account_id).await?;
+        provider.delete_calendar(calendar_id).await?;
+        let calendars = provider.list_calendars().await?;
+        {
+            let _lock = self.store.lock_calendars(account_id).await;
+            self.store.replace_calendars(account_id, &calendars).await?;
+        }
+        self.calendar_changed(account_id);
+        Ok(())
     }
 
     // ── Folders and messages ─────────────────────────────────────────────────
@@ -1415,3 +1687,29 @@ mod attachment_block_tests {
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod tests;
+
+/// Editing a whole series from one occurrence: the series' first occurrence
+/// moves by as much as this one did, and takes the new length.
+fn shift_to_series(occurrence: &CalendarEvent, input: &mut EventInput, series_start: chrono::DateTime<chrono::Utc>) -> ApiResult<()> {
+    use chrono::{DateTime, Duration, NaiveDate, Utc};
+    let instant = |s: &str| {
+        DateTime::parse_from_rfc3339(s).map(|t| t.to_utc()).map_err(|_| ApiError::invalid(format!("Not a date and time: {s}")))
+    };
+    let date = |s: &str| {
+        NaiveDate::parse_from_str(s.get(..10).unwrap_or(s), "%Y-%m-%d").map_err(|_| ApiError::invalid(format!("Not a date: {s}")))
+    };
+    if input.all_day {
+        let (first, after) = (date(&input.start)?, date(&input.end)?);
+        let moved = first - date(&occurrence.start)?;
+        let series_first = series_start.date_naive() + moved;
+        input.start = series_first.format("%Y-%m-%d").to_string();
+        input.end = (series_first + (after - first).max(Duration::days(1))).format("%Y-%m-%d").to_string();
+    } else {
+        let (start, end) = (instant(&input.start)?, instant(&input.end)?);
+        let moved = start - instant(&occurrence.start)?;
+        let series_first: DateTime<Utc> = series_start + moved;
+        input.start = crate::store::utc_text(series_first);
+        input.end = crate::store::utc_text(series_first + (end - start));
+    }
+    Ok(())
+}

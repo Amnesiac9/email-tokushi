@@ -134,6 +134,17 @@ export const commands = {
 	syncCalendars: (accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("sync_calendars", { accountId }, options),
 	/**  Calendar sync state of each account that has calendars. */
 	getCalendarStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<CalendarStatus[]>("get_calendar_statuses", undefined, options),
+	/**  An event's description, and for a series its pattern (from the server). */
+	getEventDetails: (eventId: number, options?: InvokeOptions) => __TAURI_INVOKE<EventDetails>("get_event_details", { eventId }, options),
+	/**  Create an event; returns it (`null` for a series, which arrives through `calendar_changed`). */
+	createEvent: (accountId: string, input: EventInput, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent | null>("create_event", { accountId, input }, options),
+	/**  Change an event, one occurrence, or its whole series. */
+	updateEvent: (eventId: number, input: EventInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_event", { eventId, input, scope }, options),
+	/**  Delete an event, one occurrence, or its whole series. */
+	deleteEvent: (eventId: number, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_event", { eventId, scope }, options),
+	createCalendar: (accountId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Calendar>("create_calendar", { accountId, name }, options),
+	renameCalendar: (accountId: string, calendarId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_calendar", { accountId, calendarId, name }, options),
+	deleteCalendar: (accountId: string, calendarId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_calendar", { accountId, calendarId }, options),
 	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
@@ -289,6 +300,8 @@ export type CoreEvent =
 /**  An account's cached calendars or events changed. */
 { type: "calendar_changed"; account_id: string };
 
+export type DayOfWeek = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message
  *  moves back from `trash_folder_id` (Trash, or Junk / Inbox after a report).
@@ -354,6 +367,13 @@ export type DraftInput = {
 	is_html_capable: boolean,
 };
 
+/**  Which events an edit or delete of an occurrence applies to. */
+export type EditScope = 
+/**  Just this one (a single event, or one occurrence). */
+"occurrence" | 
+/**  The whole series. */
+"series";
+
 export type Endpoint = {
 	host: string,
 	port: number,
@@ -361,6 +381,40 @@ export type Endpoint = {
 };
 
 export type ErrorKind = "auth" | "network" | "not_found" | "invalid" | "other";
+
+/**  What the cache doesn't hold: fetched when an event is opened. */
+export type EventDetails = {
+	body_html: string,
+	/**  The series' pattern (for an occurrence or a series). */
+	recurrence: Recurrence | null,
+	/**  The series' first start and end (RFC 3339; all-day: midnight UTC of the dates). */
+	series_start: string | null,
+	series_end: string | null,
+};
+
+/**  A new or changed event, from the editor. */
+export type EventInput = {
+	calendar_id: string,
+	title: string,
+	location: string,
+	/**  Timed: RFC 3339 instants.  All-day: `YYYY-MM-DD` (end exclusive). */
+	start: string,
+	end: string,
+	all_day: boolean,
+	/**  IANA zone the event is in (its times show in it on other devices). */
+	time_zone: string | null,
+	show_as: ShowAs,
+	sensitivity: Sensitivity,
+	categories: string[],
+	reminder_minutes: number | null,
+	/**  HTML; `None` leaves the description as it is. */
+	body_html: string | null,
+	/**
+	 *  New events: makes a series.  Series edits: the new pattern
+	 *  (`None` keeps it).  Ignored for one occurrence.
+	 */
+	recurrence: Recurrence | null,
+};
 
 export type EventKind = "single" | 
 /**  One occurrence of a recurring series. */
@@ -415,6 +469,8 @@ export type FolderRef = {
 	account_id: string,
 	folder_id: string,
 };
+
+export type Frequency = "daily" | "weekly" | "monthly" | "yearly";
 
 /**
  *  A file attached to a received message.  Its data is downloaded when it's
@@ -556,6 +612,25 @@ export type ProviderKind =
 /**  Any other IMAP/SMTP server, configured manually. */
 "imap";
 
+/**  How a series repeats.  The first occurrence is the event's own start. */
+export type Recurrence = {
+	frequency: Frequency,
+	/**  Every `interval` days / weeks / months / years. */
+	interval: number,
+	/**  Weekly: the days.  Monthly / yearly by weekday: the one day. */
+	days_of_week: DayOfWeek[],
+	/**  Monthly / yearly on a date of the month. */
+	day_of_month: number | null,
+	/**  Monthly / yearly on a weekday ("the last Friday"). */
+	week_of_month: WeekOfMonth | null,
+	/**  Yearly: 1–12. */
+	month: number | null,
+	/**  Last date it can occur on (`YYYY-MM-DD`, the event's time zone). */
+	until: string | null,
+	/**  Or: how many times it occurs. */
+	count: number | null,
+};
+
 /**  How a message is reported to the mail server's filter. */
 export type ReportKind = 
 /**  Spam: moved to Junk. */
@@ -647,6 +722,9 @@ export type TrayDot =
 "unread";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  "The second Tuesday" (monthly / yearly by weekday). */
+export type WeekOfMonth = "first" | "second" | "third" | "fourth" | "last";
 
 /**  What this desktop supports, for the settings page. */
 export type WindowSupport = {

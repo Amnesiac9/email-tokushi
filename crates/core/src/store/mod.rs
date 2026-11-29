@@ -23,6 +23,8 @@ pub struct Store {
     pool: SqlitePool,
     /// One per account: see [`Store::lock_folders`].
     folder_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// One per account: see [`Store::lock_calendars`].
+    calendar_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl Store {
@@ -36,7 +38,7 @@ impl Store {
             .busy_timeout(std::time::Duration::from_secs(5));
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await?;
         Self::migrate(&pool).await?;
-        Ok(Self { pool, folder_locks: Arc::default() })
+        Ok(Self { pool, folder_locks: Arc::default(), calendar_locks: Arc::default() })
     }
 
     async fn migrate(pool: &SqlitePool) -> Result<()> {
@@ -49,7 +51,7 @@ impl Store {
         let options = SqliteConnectOptions::new().in_memory(true).foreign_keys(true);
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
         Self::migrate(&pool).await?;
-        Ok(Self { pool, folder_locks: Arc::default() })
+        Ok(Self { pool, folder_locks: Arc::default(), calendar_locks: Arc::default() })
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -61,6 +63,14 @@ impl Store {
     /// list fetched before a rename over the renamed folders.
     pub async fn lock_folders(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self.folder_locks.lock().unwrap().entry(account_id.to_string()).or_default().clone();
+        lock.lock_owned().await
+    }
+
+    /// Held while a calendar of the account is listed into the cache, and
+    /// while the user changes an event or calendar, so a listing fetched
+    /// before an edit can't overwrite it.
+    pub async fn lock_calendars(&self, account_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self.calendar_locks.lock().unwrap().entry(account_id.to_string()).or_default().clone();
         lock.lock_owned().await
     }
 

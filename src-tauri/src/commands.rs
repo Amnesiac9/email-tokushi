@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
-use tokushi_core::calendar::{Calendar, CalendarEvent, CalendarStatus};
+use tokushi_core::calendar::{Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
@@ -407,6 +407,52 @@ pub async fn sync_calendars(state: State<'_, AppState>, account_id: Option<Strin
 #[specta::specta]
 pub async fn get_calendar_statuses(state: State<'_, AppState>) -> Res<Vec<CalendarStatus>> {
     state.service.calendar_statuses().await
+}
+
+/// An event's description, and for a series its pattern (from the server).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_event_details(state: State<'_, AppState>, event_id: i64) -> Res<EventDetails> {
+    state.service.event_details(event_id).await
+}
+
+/// Create an event; returns it (`null` for a series, which arrives through `calendar_changed`).
+#[tauri::command]
+#[specta::specta]
+pub async fn create_event(state: State<'_, AppState>, account_id: String, input: EventInput) -> Res<Option<CalendarEvent>> {
+    state.service.create_event(&account_id, input).await
+}
+
+/// Change an event, one occurrence, or its whole series.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_event(state: State<'_, AppState>, event_id: i64, input: EventInput, scope: EditScope) -> Res<()> {
+    state.service.update_event(event_id, input, scope).await
+}
+
+/// Delete an event, one occurrence, or its whole series.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_event(state: State<'_, AppState>, event_id: i64, scope: EditScope) -> Res<()> {
+    state.service.delete_event(event_id, scope).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn create_calendar(state: State<'_, AppState>, account_id: String, name: String) -> Res<Calendar> {
+    state.service.create_calendar(&account_id, &name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_calendar(state: State<'_, AppState>, account_id: String, calendar_id: String, name: String) -> Res<()> {
+    state.service.rename_calendar(&account_id, &calendar_id, &name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_calendar(state: State<'_, AppState>, account_id: String, calendar_id: String) -> Res<()> {
+    state.service.delete_calendar(&account_id, &calendar_id).await
 }
 
 // ── Drafts and sending ───────────────────────────────────────────────────────

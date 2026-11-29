@@ -5,16 +5,19 @@
 //! sync lists the whole window; the sink skips events whose `changeKey` is
 //! unchanged and drops the ones the listing no longer has.
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use reqwest::Method;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokushi_core::calendar::{
-    tz, Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, EventKind, EventPerson, RemoteCalendar,
-    RemoteEvent, ResponseStatus, Sensitivity, ShowAs, SyncWindow,
+    tz, Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput, EventKind,
+    EventPerson, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus, Sensitivity, ShowAs,
+    SyncWindow, WeekOfMonth,
 };
 use tokushi_core::store::utc_text;
+use tokushi_core::MailError;
 
 use crate::client::{get, segment, url_with, GraphClient, GraphGet};
 use crate::model::{EmailAddress, Page, Recipient};
@@ -25,6 +28,7 @@ const EVENT_SELECT: &str = "id,subject,start,end,isAllDay,originalStartTimeZone,
     onlineMeeting,onlineMeetingUrl,isCancelled,bodyPreview,changeKey,type,seriesMasterId,hasAttachments";
 /// Times in UTC (all-day events too: see [`tz::all_day_date`]).
 const PREFER_UTC: &str = r#"outlook.timezone="UTC""#;
+const PREFER_HTML_BODY: &str = r#"outlook.body-content-type="html""#;
 const PAGE_SIZE: &str = "250";
 /// Events written to the store at a time.
 const BATCH: usize = 100;
@@ -48,6 +52,66 @@ impl CalendarProvider for GraphCalendar {
     async fn sync_calendar(&self, req: CalendarSyncRequest<'_>, sink: &mut dyn CalendarSink) -> Result<serde_json::Value> {
         sync_view(&self.client, req.calendar_id, req.window, sink).await
     }
+
+    async fn event_body(&self, calendar_id: &str, remote_id: &str) -> Result<String> {
+        let url = url_with(&event_path(calendar_id, remote_id), &[("$select", "body")]);
+        let v = self.client.get_value(&url, &[PREFER_HTML_BODY]).await?;
+        Ok(v["body"]["content"].as_str().unwrap_or_default().to_string())
+    }
+
+    async fn series(&self, calendar_id: &str, series_id: &str) -> Result<RemoteSeries> {
+        let url = url_with(
+            &event_path(calendar_id, series_id),
+            &[("$select", "id,start,end,isAllDay,originalStartTimeZone,recurrence")],
+        );
+        let v = self.client.get_value(&url, &[PREFER_UTC]).await?;
+        let recurrence = parse_recurrence(&v["recurrence"]);
+        let event: GraphEvent = serde_json::from_value(v).context("unexpected Graph event")?;
+        let e = remote_event(event).ok_or_else(|| anyhow!("the series has no start"))?;
+        Ok(RemoteSeries { start: e.start, end: e.end, recurrence })
+    }
+
+    async fn create_event(&self, calendar_id: &str, event: &EventInput) -> Result<RemoteEvent> {
+        let url = format!("/me/calendars/{}/events", segment(calendar_id));
+        let body = event_json(event, true)?;
+        let v = self.client.request(Method::POST, &url, Some(&body), &[PREFER_UTC]).await?;
+        returned_event(v)
+    }
+
+    async fn update_event(&self, calendar_id: &str, remote_id: &str, event: &EventInput) -> Result<RemoteEvent> {
+        let body = event_json(event, event.recurrence.is_some())?;
+        let v = self.client.request(Method::PATCH, &event_path(calendar_id, remote_id), Some(&body), &[PREFER_UTC]).await?;
+        returned_event(v)
+    }
+
+    async fn delete_event(&self, calendar_id: &str, remote_id: &str) -> Result<()> {
+        self.client.delete(&event_path(calendar_id, remote_id)).await
+    }
+
+    async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {
+        let v = self.client.post("/me/calendars", &json!({ "name": name })).await?;
+        let c: GraphCalendarInfo =
+            serde_json::from_value(v.ok_or_else(|| anyhow!("empty reply creating a calendar"))?).context("unexpected Graph calendar")?;
+        Ok(remote_calendar(c))
+    }
+
+    async fn rename_calendar(&self, calendar_id: &str, name: &str) -> Result<()> {
+        self.client.patch(&format!("/me/calendars/{}", segment(calendar_id)), &json!({ "name": name })).await
+    }
+
+    async fn delete_calendar(&self, calendar_id: &str) -> Result<()> {
+        self.client.delete(&format!("/me/calendars/{}", segment(calendar_id))).await
+    }
+}
+
+fn event_path(calendar_id: &str, remote_id: &str) -> String {
+    format!("/me/calendars/{}/events/{}", segment(calendar_id), segment(remote_id))
+}
+
+fn returned_event(v: Option<Value>) -> Result<RemoteEvent> {
+    let v = v.ok_or_else(|| anyhow!("empty reply from Microsoft Graph"))?;
+    let event: GraphEvent = serde_json::from_value(v).context("unexpected Graph event")?;
+    remote_event(event).ok_or_else(|| anyhow!("the event Graph returned has no start"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,20 +134,24 @@ pub(crate) async fn list_calendars(api: &dyn GraphGet) -> Result<Vec<RemoteCalen
     let mut calendars = Vec::new();
     loop {
         let page: Page<GraphCalendarInfo> = get(api, &url, &[]).await?;
-        calendars.extend(page.value.into_iter().map(|c| RemoteCalendar {
-            color: calendar_color(c.hex_color.as_deref(), c.color.as_deref()),
-            owner: c.owner.and_then(person),
-            id: c.id,
-            name: c.name,
-            can_edit: c.can_edit,
-            is_default: c.is_default_calendar,
-        }));
+        calendars.extend(page.value.into_iter().map(remote_calendar));
         match page.next_link {
             Some(next) => url = next,
             None => break,
         }
     }
     Ok(calendars)
+}
+
+fn remote_calendar(c: GraphCalendarInfo) -> RemoteCalendar {
+    RemoteCalendar {
+        color: calendar_color(c.hex_color.as_deref(), c.color.as_deref()),
+        owner: c.owner.and_then(person),
+        id: c.id,
+        name: c.name,
+        can_edit: c.can_edit,
+        is_default: c.is_default_calendar,
+    }
 }
 
 /// `#rrggbb` from `hexColor`, else the named colour Outlook shows; `None` for "auto".
@@ -287,6 +355,186 @@ fn remote_event(e: GraphEvent) -> Option<RemoteEvent> {
     })
 }
 
+// ── Writing events ───────────────────────────────────────────────────────────
+
+/// Exchange's zone for an event: its Windows name (DST-aware), else UTC.
+fn graph_zone(time_zone: Option<&str>) -> (&'static str, Option<chrono_tz::Tz>) {
+    match time_zone.and_then(|z| Some((tz::windows_name(z)?, tz::zone(z)?))) {
+        Some((windows, zone)) => (windows, Some(zone)),
+        None => ("UTC", None),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> anyhow::Error {
+    anyhow!(MailError::Invalid(message.into()))
+}
+
+fn parse_instant(s: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).map(|t| t.to_utc()).map_err(|_| invalid(format!("Not a date and time: {s}")))
+}
+
+/// `YYYY-MM-DD`, or the date part of an RFC 3339 string.
+fn parse_date(s: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(s.get(..10).unwrap_or(s), "%Y-%m-%d").map_err(|_| invalid(format!("Not a date: {s}")))
+}
+
+/// Graph's start / end and the first date (in the event's zone).
+fn graph_times(event: &EventInput, zone_name: &str, zone: Option<chrono_tz::Tz>) -> Result<(Value, Value, NaiveDate)> {
+    const FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+    let stamp = |local: NaiveDateTime| json!({ "dateTime": local.format(FORMAT).to_string(), "timeZone": zone_name });
+    if event.all_day {
+        let (first, after) = (parse_date(&event.start)?, parse_date(&event.end)?);
+        let after = after.max(first + Duration::days(1));
+        return Ok((stamp(first.and_time(NaiveTime::MIN)), stamp(after.and_time(NaiveTime::MIN)), first));
+    }
+    let (start, end) = (parse_instant(&event.start)?, parse_instant(&event.end)?);
+    if end < start {
+        return Err(invalid("The event ends before it starts"));
+    }
+    let local = |t: DateTime<Utc>| zone.map_or(t.naive_utc(), |z| t.with_timezone(&z).naive_local());
+    Ok((stamp(local(start)), stamp(local(end)), local(start).date()))
+}
+
+/// The JSON Graph takes to create or change an event.
+fn event_json(event: &EventInput, with_recurrence: bool) -> Result<Value> {
+    let (zone_name, zone) = graph_zone(event.time_zone.as_deref());
+    let (start, end, first_date) = graph_times(event, zone_name, zone)?;
+    let mut v = json!({
+        "subject": event.title.trim(),
+        "start": start,
+        "end": end,
+        "isAllDay": event.all_day,
+        "location": { "displayName": event.location.trim() },
+        "showAs": match event.show_as {
+            ShowAs::Free => "free",
+            ShowAs::Tentative => "tentative",
+            ShowAs::Away => "oof",
+            ShowAs::WorkingElsewhere => "workingElsewhere",
+            ShowAs::Busy | ShowAs::Unknown => "busy",
+        },
+        "sensitivity": match event.sensitivity {
+            Sensitivity::Normal => "normal",
+            Sensitivity::Personal => "personal",
+            Sensitivity::Private => "private",
+            Sensitivity::Confidential => "confidential",
+        },
+        "categories": event.categories,
+        "isReminderOn": event.reminder_minutes.is_some(),
+    });
+    if let Some(minutes) = event.reminder_minutes {
+        v["reminderMinutesBeforeStart"] = json!(minutes);
+    }
+    if let Some(html) = &event.body_html {
+        v["body"] = json!({ "contentType": "HTML", "content": html });
+    }
+    if with_recurrence {
+        if let Some(r) = &event.recurrence {
+            v["recurrence"] = recurrence_json(r, first_date, zone_name)?;
+        }
+    }
+    Ok(v)
+}
+
+const DAYS: [(DayOfWeek, &str); 7] = [
+    (DayOfWeek::Monday, "monday"),
+    (DayOfWeek::Tuesday, "tuesday"),
+    (DayOfWeek::Wednesday, "wednesday"),
+    (DayOfWeek::Thursday, "thursday"),
+    (DayOfWeek::Friday, "friday"),
+    (DayOfWeek::Saturday, "saturday"),
+    (DayOfWeek::Sunday, "sunday"),
+];
+
+const WEEKS: [(WeekOfMonth, &str); 5] = [
+    (WeekOfMonth::First, "first"),
+    (WeekOfMonth::Second, "second"),
+    (WeekOfMonth::Third, "third"),
+    (WeekOfMonth::Fourth, "fourth"),
+    (WeekOfMonth::Last, "last"),
+];
+
+fn recurrence_json(r: &Recurrence, first_date: NaiveDate, zone_name: &str) -> Result<Value> {
+    let days: Vec<&str> =
+        r.days_of_week.iter().filter_map(|d| DAYS.iter().find(|(x, _)| x == d).map(|(_, n)| *n)).collect();
+    let index = r.week_of_month.and_then(|w| WEEKS.iter().find(|(x, _)| *x == w).map(|(_, n)| *n));
+    let interval = r.interval.max(1);
+    let pattern = match (r.frequency, index) {
+        (Frequency::Daily, _) => json!({ "type": "daily", "interval": interval }),
+        (Frequency::Weekly, _) => {
+            if days.is_empty() {
+                return Err(invalid("Pick the days a weekly event repeats on"));
+            }
+            json!({ "type": "weekly", "interval": interval, "daysOfWeek": days, "firstDayOfWeek": "sunday" })
+        }
+        (Frequency::Monthly, Some(index)) => {
+            json!({ "type": "relativeMonthly", "interval": interval, "daysOfWeek": days, "index": index })
+        }
+        (Frequency::Monthly, None) => json!({
+            "type": "absoluteMonthly", "interval": interval,
+            "dayOfMonth": r.day_of_month.unwrap_or_else(|| chrono::Datelike::day(&first_date)),
+        }),
+        (Frequency::Yearly, Some(index)) => json!({
+            "type": "relativeYearly", "interval": interval, "daysOfWeek": days, "index": index,
+            "month": r.month.unwrap_or_else(|| chrono::Datelike::month(&first_date)),
+        }),
+        (Frequency::Yearly, None) => json!({
+            "type": "absoluteYearly", "interval": interval,
+            "dayOfMonth": r.day_of_month.unwrap_or_else(|| chrono::Datelike::day(&first_date)),
+            "month": r.month.unwrap_or_else(|| chrono::Datelike::month(&first_date)),
+        }),
+    };
+    let start = first_date.format("%Y-%m-%d").to_string();
+    let range = match (&r.until, r.count) {
+        (Some(until), _) => json!({
+            "type": "endDate", "startDate": start, "endDate": parse_date(until)?.format("%Y-%m-%d").to_string(),
+            "recurrenceTimeZone": zone_name,
+        }),
+        (None, Some(count)) => json!({
+            "type": "numbered", "startDate": start, "numberOfOccurrences": count.max(1), "recurrenceTimeZone": zone_name,
+        }),
+        (None, None) => json!({ "type": "noEnd", "startDate": start, "recurrenceTimeZone": zone_name }),
+    };
+    Ok(json!({ "pattern": pattern, "range": range }))
+}
+
+/// A series' pattern as Graph reports it (`None` for no or an unknown pattern).
+fn parse_recurrence(v: &Value) -> Option<Recurrence> {
+    let pattern = &v["pattern"];
+    let kind = pattern["type"].as_str()?;
+    let frequency = match kind {
+        "daily" => Frequency::Daily,
+        "weekly" => Frequency::Weekly,
+        "absoluteMonthly" | "relativeMonthly" => Frequency::Monthly,
+        "absoluteYearly" | "relativeYearly" => Frequency::Yearly,
+        _ => return None,
+    };
+    let relative = kind.starts_with("relative");
+    let days = pattern["daysOfWeek"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| DAYS.iter().find(|(_, n)| Some(*n) == d.as_str()).map(|(x, _)| *x))
+                .collect()
+        })
+        .unwrap_or_default();
+    let range = &v["range"];
+    let number = |v: &Value| v.as_u64().filter(|n| *n > 0).map(|n| n as u32);
+    Some(Recurrence {
+        frequency,
+        interval: number(&pattern["interval"]).unwrap_or(1),
+        days_of_week: days,
+        day_of_month: if relative { None } else { number(&pattern["dayOfMonth"]) },
+        week_of_month: if relative {
+            WEEKS.iter().find(|(_, n)| Some(*n) == pattern["index"].as_str()).map(|(x, _)| *x)
+        } else {
+            None
+        },
+        month: number(&pattern["month"]),
+        until: (range["type"] == "endDate").then(|| range["endDate"].as_str().map(str::to_string)).flatten(),
+        count: (range["type"] == "numbered").then(|| number(&range["numberOfOccurrences"])).flatten(),
+    })
+}
+
 /// List a calendar's events in the window into the sink.
 pub(crate) async fn sync_view(
     api: &dyn GraphGet,
@@ -456,4 +704,86 @@ mod tests {
         assert_eq!(untitled.title, "");
         assert_eq!(untitled.end, untitled.start);
     }
+
+    fn input() -> EventInput {
+        EventInput {
+            calendar_id:      "c1".into(),
+            title:            " Planning ".into(),
+            location:         "Studio 2".into(),
+            start:            "2026-12-01T14:00:00Z".into(),
+            end:              "2026-12-01T15:30:00Z".into(),
+            all_day:          false,
+            time_zone:        Some("America/New_York".into()),
+            show_as:          ShowAs::Tentative,
+            sensitivity:      Sensitivity::Private,
+            categories:       vec!["Client".into()],
+            reminder_minutes: Some(10),
+            body_html:        Some("<p>Agenda</p>".into()),
+            recurrence:       None,
+        }
+    }
+
+    #[test]
+    fn events_are_sent_in_their_zone() {
+        let v = event_json(&input(), true).unwrap();
+        assert_eq!(v["subject"], "Planning");
+        assert_eq!(v["start"], json!({ "dateTime": "2026-12-01T09:00:00", "timeZone": "Eastern Standard Time" }));
+        assert_eq!(v["end"]["dateTime"], "2026-12-01T10:30:00");
+        assert_eq!((v["showAs"].as_str(), v["sensitivity"].as_str()), (Some("tentative"), Some("private")));
+        assert_eq!((v["isReminderOn"].as_bool(), v["reminderMinutesBeforeStart"].as_u64()), (Some(true), Some(10)));
+        assert_eq!(v["body"]["content"], "<p>Agenda</p>");
+        assert!(v.get("recurrence").is_none());
+
+        // No description given: left alone.  Unknown zone: UTC.
+        let mut e = input();
+        e.body_html = None;
+        e.time_zone = Some("Mars/Olympus_Mons".into());
+        e.reminder_minutes = None;
+        let v = event_json(&e, true).unwrap();
+        assert!(v.get("body").is_none() && v.get("reminderMinutesBeforeStart").is_none());
+        assert_eq!(v["start"], json!({ "dateTime": "2026-12-01T14:00:00", "timeZone": "UTC" }));
+
+        e.end = "2026-12-01T13:00:00Z".into();
+        assert!(event_json(&e, true).is_err(), "ends before it starts");
+    }
+
+    #[test]
+    fn all_day_events_are_midnight_to_midnight() {
+        let mut e = input();
+        e.all_day = true;
+        e.start = "2026-12-24".into();
+        e.end = "2026-12-24".into(); // at least one day
+        let v = event_json(&e, true).unwrap();
+        assert_eq!(v["start"]["dateTime"], "2026-12-24T00:00:00");
+        assert_eq!(v["end"]["dateTime"], "2026-12-25T00:00:00");
+        assert_eq!(v["isAllDay"], true);
+    }
+
+    #[test]
+    fn recurrence_round_trips() {
+        let patterns = [
+            Recurrence { frequency: Frequency::Weekly, interval: 2, days_of_week: vec![DayOfWeek::Tuesday, DayOfWeek::Thursday],
+                day_of_month: None, week_of_month: None, month: None, until: Some("2027-03-31".into()), count: None },
+            Recurrence { frequency: Frequency::Monthly, interval: 1, days_of_week: vec![DayOfWeek::Friday],
+                day_of_month: None, week_of_month: Some(WeekOfMonth::Last), month: None, until: None, count: Some(6) },
+            Recurrence { frequency: Frequency::Yearly, interval: 1, days_of_week: vec![],
+                day_of_month: Some(1), week_of_month: None, month: Some(12), until: None, count: None },
+            Recurrence { frequency: Frequency::Daily, interval: 3, days_of_week: vec![],
+                day_of_month: None, week_of_month: None, month: None, until: None, count: None },
+        ];
+        for r in patterns {
+            let mut e = input();
+            e.recurrence = Some(r.clone());
+            let v = event_json(&e, true).unwrap();
+            assert_eq!(v["recurrence"]["range"]["startDate"], "2026-12-01");
+            assert_eq!(v["recurrence"]["range"]["recurrenceTimeZone"], "Eastern Standard Time");
+            assert_eq!(parse_recurrence(&v["recurrence"]), Some(r));
+        }
+        let mut e = input();
+        e.recurrence = Some(Recurrence { frequency: Frequency::Weekly, interval: 1, days_of_week: vec![],
+            day_of_month: None, week_of_month: None, month: None, until: None, count: None });
+        assert!(event_json(&e, true).is_err(), "weekly needs days");
+        assert!(event_json(&e, false).unwrap().get("recurrence").is_none(), "occurrences don't send one");
+    }
+
 }

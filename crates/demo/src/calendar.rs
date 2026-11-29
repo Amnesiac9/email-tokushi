@@ -1,14 +1,16 @@
 //! The demo's calendars: a work week of meetings, a shared team calendar and
 //! a few personal plans, dated around today.  Everything is fictional.
+//! Editing works until the app quits (a new series gets ten occurrences).
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime, TimeZone, Utc};
 use tokushi_core::calendar::{
-    Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, EventKind, EventPerson, RemoteCalendar,
-    RemoteEvent, ResponseStatus, Sensitivity, ShowAs,
+    Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput, EventKind,
+    EventPerson, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus, Sensitivity, ShowAs,
 };
 
 const ME: (&str, &str) = ("Alex Rivera", "alex@kumostudio.example");
@@ -21,12 +23,25 @@ const TEAMS: &str = "https://meet.kumostudio.example/j/";
 pub struct DemoCalendar {
     calendars: Vec<RemoteCalendar>,
     events:    HashMap<String, Vec<RemoteEvent>>,
+    /// The seeded series' patterns.
+    patterns:  HashMap<String, Recurrence>,
+    /// What editing changed: the state served once anything was edited.
+    edited:    Mutex<Option<Edited>>,
+}
+
+#[derive(Clone)]
+struct Edited {
+    calendars: Vec<RemoteCalendar>,
+    events:    HashMap<String, Vec<RemoteEvent>>,
+    /// Series id → (first start, first end, pattern).
+    series:    HashMap<String, (DateTime<Utc>, DateTime<Utc>, Option<Recurrence>)>,
+    next:      u32,
 }
 
 impl DemoCalendar {
     /// Calendars of a demo account (empty for accounts without any).
     pub fn new(account_id: &str) -> Self {
-        let mut demo = Self { calendars: Vec::new(), events: HashMap::new() };
+        let mut demo = Self { calendars: Vec::new(), events: HashMap::new(), patterns: HashMap::new(), edited: Mutex::new(None) };
         if account_id == "demo-work" {
             demo.work();
         }
@@ -53,6 +68,14 @@ impl DemoCalendar {
         self.calendar("team", "Kumo team", Some("#36a39d"), false, MINA);
         self.calendar("personal", "Personal", Some("#d6679c"), true, ME);
         let monday = this_monday();
+        let weekly = |days: Vec<DayOfWeek>| Recurrence {
+            frequency: Frequency::Weekly, interval: 1, days_of_week: days,
+            day_of_month: None, week_of_month: None, month: None, until: None, count: None,
+        };
+        use DayOfWeek::*;
+        self.patterns.insert("standup".into(), weekly(vec![Monday, Tuesday, Wednesday, Thursday, Friday]));
+        self.patterns.insert("review".into(), weekly(vec![Tuesday]));
+        self.patterns.insert("yoga".into(), weekly(vec![Wednesday]));
 
         // Weekday standups and the weekly design review, two weeks back to six ahead.
         for week in -2..6 {
@@ -147,24 +170,222 @@ impl DemoCalendar {
     }
 }
 
+impl DemoCalendar {
+    /// Change the demo's state (copied from the seed on the first edit).
+    fn edit<T>(&self, f: impl FnOnce(&mut Edited) -> Result<T>) -> Result<T> {
+        let mut edited = self.edited.lock().unwrap();
+        let state = edited.get_or_insert_with(|| {
+            let mut series = HashMap::new();
+            for e in self.events.values().flatten() {
+                if let Some(id) = &e.series_id {
+                    let first = series.entry(id.clone()).or_insert((e.start, e.end, self.patterns.get(id).cloned()));
+                    if e.start < first.0 {
+                        (first.0, first.1) = (e.start, e.end);
+                    }
+                }
+            }
+            Edited { calendars: self.calendars.clone(), events: self.events.clone(), series, next: 0 }
+        });
+        f(state)
+    }
+
+    fn snapshot(&self) -> (Vec<RemoteCalendar>, HashMap<String, Vec<RemoteEvent>>) {
+        match &*self.edited.lock().unwrap() {
+            Some(e) => (e.calendars.clone(), e.events.clone()),
+            None => (self.calendars.clone(), self.events.clone()),
+        }
+    }
+}
+
+fn from_input(id: &str, input: &EventInput) -> Result<RemoteEvent> {
+    let parse = |s: &str| -> Result<DateTime<Utc>> {
+        if input.all_day {
+            let date = NaiveDate::parse_from_str(s.get(..10).unwrap_or(s), "%Y-%m-%d")?;
+            Ok(date.and_time(NaiveTime::MIN).and_utc())
+        } else {
+            Ok(DateTime::parse_from_rfc3339(s)?.to_utc())
+        }
+    };
+    let start = parse(&input.start)?;
+    let end = parse(&input.end)?.max(if input.all_day { start + Duration::days(1) } else { start });
+    Ok(RemoteEvent {
+        title: input.title.trim().to_string(),
+        location: input.location.trim().to_string(),
+        start,
+        end,
+        all_day: input.all_day,
+        time_zone: input.time_zone.clone(),
+        show_as: input.show_as,
+        sensitivity: input.sensitivity,
+        categories: input.categories.clone(),
+        reminder_minutes: input.reminder_minutes,
+        change_key: Some(format!("{}", Utc::now().timestamp_nanos_opt().unwrap_or_default())),
+        ..single(id, "", start, 0)
+    })
+}
+
+/// A series' occurrences: ten rounds (weeks for weekly), or up to its
+/// count / end date.  Monthly and yearly repeat the first date.
+fn occurrences(master: &RemoteEvent, r: &Recurrence) -> Vec<RemoteEvent> {
+    let until = r.until.as_deref().and_then(|u| NaiveDate::parse_from_str(u, "%Y-%m-%d").ok());
+    let interval = r.interval.max(1);
+    let first_day = master.start.weekday().num_days_from_monday() as i64;
+    let mut shifts: Vec<Duration> = Vec::new();
+    for n in 0..10u32 {
+        let n = n * interval;
+        match r.frequency {
+            Frequency::Daily => shifts.push(Duration::days(n as i64)),
+            Frequency::Weekly if !r.days_of_week.is_empty() => {
+                for day in &r.days_of_week {
+                    let offset = *day as i64 - first_day + 7 * n as i64;
+                    if offset >= 0 {
+                        shifts.push(Duration::days(offset));
+                    }
+                }
+            }
+            Frequency::Weekly => shifts.push(Duration::weeks(n as i64)),
+            Frequency::Monthly => shifts.extend(master.start.checked_add_months(Months::new(n)).map(|t| t - master.start)),
+            Frequency::Yearly => shifts.extend(master.start.checked_add_months(Months::new(12 * n)).map(|t| t - master.start)),
+        }
+    }
+    shifts.sort();
+    shifts
+        .into_iter()
+        .take(r.count.unwrap_or(u32::MAX) as usize)
+        .enumerate()
+        .map(|(i, shift)| {
+            let mut e = master.clone();
+            e.remote_id = format!("{}-{i}", master.remote_id);
+            e.series_id = Some(master.remote_id.clone());
+            e.kind = EventKind::Occurrence;
+            e.start += shift;
+            e.end += shift;
+            e
+        })
+        .filter(|e| until.is_none_or(|u| e.start.date_naive() <= u))
+        .collect()
+}
+
 #[async_trait]
 impl CalendarProvider for DemoCalendar {
     async fn list_calendars(&self) -> Result<Vec<RemoteCalendar>> {
-        Ok(self.calendars.clone())
+        Ok(self.snapshot().0)
     }
 
     async fn sync_calendar(&self, req: CalendarSyncRequest<'_>, sink: &mut dyn CalendarSink) -> Result<serde_json::Value> {
         let events: Vec<RemoteEvent> = self
-            .events
-            .get(req.calendar_id)
+            .snapshot()
+            .1
+            .remove(req.calendar_id)
             .into_iter()
             .flatten()
             .filter(|e| e.start < req.window.end && e.end > req.window.start)
-            .cloned()
             .collect();
         sink.upsert(events).await?;
         sink.remove_unseen().await?;
         Ok(serde_json::json!({}))
+    }
+
+    async fn event_body(&self, _calendar_id: &str, remote_id: &str) -> Result<String> {
+        let (_, events) = self.snapshot();
+        let preview = events.values().flatten().find(|e| e.remote_id == remote_id).map(|e| e.preview.clone()).unwrap_or_default();
+        Ok(if preview.is_empty() { String::new() } else { format!("<p>{preview}</p>") })
+    }
+
+    async fn series(&self, _calendar_id: &str, series_id: &str) -> Result<RemoteSeries> {
+        self.edit(|state| {
+            let (start, end, recurrence) = state.series.get(series_id).cloned().ok_or_else(|| anyhow!("no series {series_id}"))?;
+            Ok(RemoteSeries { start, end, recurrence })
+        })
+    }
+
+    async fn create_event(&self, calendar_id: &str, input: &EventInput) -> Result<RemoteEvent> {
+        self.edit(|state| {
+            state.next += 1;
+            let id = format!("new-{}", state.next);
+            let event = from_input(&id, input)?;
+            let list = state.events.entry(calendar_id.into()).or_default();
+            match &input.recurrence {
+                Some(r) => {
+                    list.extend(occurrences(&event, r));
+                    state.series.insert(id, (event.start, event.end, Some(r.clone())));
+                }
+                None => list.push(event.clone()),
+            }
+            Ok(event)
+        })
+    }
+
+    async fn update_event(&self, calendar_id: &str, remote_id: &str, input: &EventInput) -> Result<RemoteEvent> {
+        self.edit(|state| {
+            let list = state.events.entry(calendar_id.into()).or_default();
+            if let Some((_, _, old_pattern)) = state.series.get(remote_id).cloned() {
+                // The whole series.
+                let master = from_input(remote_id, input)?;
+                let pattern = input.recurrence.clone().or(old_pattern);
+                list.retain(|e| e.series_id.as_deref() != Some(remote_id));
+                if let Some(r) = &pattern {
+                    list.extend(occurrences(&master, r));
+                }
+                state.series.insert(remote_id.into(), (master.start, master.end, pattern));
+                return Ok(master);
+            }
+            let old = list.iter().position(|e| e.remote_id == remote_id).ok_or_else(|| anyhow!("no event {remote_id}"))?;
+            let mut event = from_input(remote_id, input)?;
+            event.series_id = list[old].series_id.clone();
+            event.kind = if event.series_id.is_some() { EventKind::Exception } else { EventKind::Single };
+            event.preview = list[old].preview.clone();
+            match &input.recurrence {
+                Some(r) if event.series_id.is_none() => {
+                    list.remove(old);
+                    list.extend(occurrences(&event, r));
+                    state.series.insert(remote_id.into(), (event.start, event.end, Some(r.clone())));
+                }
+                _ => list[old] = event.clone(),
+            }
+            Ok(event)
+        })
+    }
+
+    async fn delete_event(&self, calendar_id: &str, remote_id: &str) -> Result<()> {
+        self.edit(|state| {
+            let list = state.events.entry(calendar_id.into()).or_default();
+            list.retain(|e| e.remote_id != remote_id && e.series_id.as_deref() != Some(remote_id));
+            state.series.remove(remote_id);
+            Ok(())
+        })
+    }
+
+    async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {
+        self.edit(|state| {
+            state.next += 1;
+            let calendar = RemoteCalendar {
+                id: format!("calendar-{}", state.next),
+                name: name.into(),
+                color: None,
+                can_edit: true,
+                is_default: false,
+                owner: Some(person(ME)),
+            };
+            state.calendars.push(calendar.clone());
+            Ok(calendar)
+        })
+    }
+
+    async fn rename_calendar(&self, calendar_id: &str, name: &str) -> Result<()> {
+        self.edit(|state| {
+            let c = state.calendars.iter_mut().find(|c| c.id == calendar_id).ok_or_else(|| anyhow!("no calendar"))?;
+            c.name = name.into();
+            Ok(())
+        })
+    }
+
+    async fn delete_calendar(&self, calendar_id: &str) -> Result<()> {
+        self.edit(|state| {
+            state.calendars.retain(|c| c.id != calendar_id);
+            state.events.remove(calendar_id);
+            Ok(())
+        })
     }
 }
 

@@ -277,6 +277,48 @@ impl Store {
         Ok(())
     }
 
+    /// Remove a series: its master and every occurrence cached.
+    pub async fn remove_series(&self, account_id: &str, calendar_id: &str, series_id: &str) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM calendar_events WHERE account_id = ?1 AND calendar_id = ?2 AND (series_id = ?3 OR remote_id = ?3)",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(series_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn calendar(&self, account_id: &str, calendar_id: &str) -> Result<Option<Calendar>> {
+        Ok(self.calendars(Some(account_id)).await?.into_iter().find(|c| c.id == calendar_id))
+    }
+
+    /// The local id of a cached event.
+    pub async fn event_id(&self, account_id: &str, calendar_id: &str, remote_id: &str) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM calendar_events WHERE account_id = ? AND calendar_id = ? AND remote_id = ?",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(remote_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The remote id, and the cached description if fetched.
+    pub async fn event_remote(&self, id: i64) -> Result<Option<(String, Option<String>)>> {
+        Ok(sqlx::query_as("SELECT remote_id, body_html FROM calendar_events WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    pub async fn set_event_body(&self, id: i64, html: &str) -> Result<()> {
+        sqlx::query("UPDATE calendar_events SET body_html = ? WHERE id = ?").bind(html).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Cached events overlapping `[from, to)` (RFC 3339 UTC), every calendar,
     /// by start time.  A zero-length event counts when it starts inside.
     pub async fn events_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<CalendarEvent>> {

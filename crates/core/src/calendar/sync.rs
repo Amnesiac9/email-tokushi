@@ -87,6 +87,26 @@ impl CalendarSink for StoreCalendarSink {
     }
 }
 
+/// List one calendar of an account into the cache (under the account's
+/// calendar lock); returns whether anything changed.
+pub async fn sync_calendar_into_store(
+    store: &Store,
+    provider: &dyn CalendarProvider,
+    account_id: &str,
+    calendar_id: &str,
+    window: SyncWindow,
+) -> Result<bool> {
+    let _lock = store.lock_calendars(account_id).await;
+    let cursor = store.calendar_cursor(account_id, calendar_id).await?;
+    let mut sink = StoreCalendarSink::new(store.clone(), account_id, calendar_id).await?;
+    let req = CalendarSyncRequest { calendar_id, cursor, window };
+    let cursor = tokio::time::timeout(CALENDAR_TIMEOUT, provider.sync_calendar(req, &mut sink))
+        .await
+        .map_err(|_| anyhow::anyhow!(crate::MailError::Network("Calendar sync timed out".into())))??;
+    store.set_calendar_cursor(account_id, calendar_id, &cursor).await?;
+    Ok(sink.changed)
+}
+
 struct Task {
     cancel_tx:  watch::Sender<bool>,
     trigger_tx: mpsc::Sender<()>,
@@ -247,7 +267,10 @@ impl Worker {
             // Every account has a calendar: almost certainly a server hiccup.
             return Ok(false);
         }
-        let mut changed = self.store.replace_calendars(&self.account_id, &calendars).await?;
+        let mut changed = {
+            let _lock = self.store.lock_calendars(&self.account_id).await;
+            self.store.replace_calendars(&self.account_id, &calendars).await?
+        };
         let window = SyncWindow::around(chrono::Utc::now());
         let mut first_error = None;
         let mut synced = 0;
@@ -273,14 +296,7 @@ impl Worker {
     }
 
     async fn sync_one(&self, calendar_id: &str, window: SyncWindow) -> Result<bool> {
-        let cursor = self.store.calendar_cursor(&self.account_id, calendar_id).await?;
-        let mut sink = StoreCalendarSink::new(self.store.clone(), &self.account_id, calendar_id).await?;
-        let req = CalendarSyncRequest { calendar_id, cursor, window };
-        let cursor = tokio::time::timeout(CALENDAR_TIMEOUT, self.provider.sync_calendar(req, &mut sink))
-            .await
-            .map_err(|_| anyhow::anyhow!(crate::MailError::Network("Calendar sync timed out".into())))??;
-        self.store.set_calendar_cursor(&self.account_id, calendar_id, &cursor).await?;
-        Ok(sink.changed)
+        sync_calendar_into_store(&self.store, &*self.provider, &self.account_id, calendar_id, window).await
     }
 }
 

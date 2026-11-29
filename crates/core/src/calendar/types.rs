@@ -194,3 +194,109 @@ impl CalendarStatus {
         Self { account_id: account_id.to_string(), syncing: false, error: None, last_synced_at: None }
     }
 }
+
+// ── Editing ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Frequency {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DayOfWeek {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+/// "The second Tuesday" (monthly / yearly by weekday).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum WeekOfMonth {
+    First,
+    Second,
+    Third,
+    Fourth,
+    Last,
+}
+
+/// How a series repeats.  The first occurrence is the event's own start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Recurrence {
+    pub frequency:     Frequency,
+    /// Every `interval` days / weeks / months / years.
+    pub interval:      u32,
+    /// Weekly: the days.  Monthly / yearly by weekday: the one day.
+    pub days_of_week:  Vec<DayOfWeek>,
+    /// Monthly / yearly on a date of the month.
+    pub day_of_month:  Option<u32>,
+    /// Monthly / yearly on a weekday ("the last Friday").
+    pub week_of_month: Option<WeekOfMonth>,
+    /// Yearly: 1–12.
+    pub month:         Option<u32>,
+    /// Last date it can occur on (`YYYY-MM-DD`, the event's time zone).
+    pub until:         Option<String>,
+    /// Or: how many times it occurs.
+    pub count:         Option<u32>,
+}
+
+/// A new or changed event, from the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EventInput {
+    pub calendar_id:      String,
+    pub title:            String,
+    pub location:         String,
+    /// Timed: RFC 3339 instants.  All-day: `YYYY-MM-DD` (end exclusive).
+    pub start:            String,
+    pub end:              String,
+    pub all_day:          bool,
+    /// IANA zone the event is in (its times show in it on other devices).
+    pub time_zone:        Option<String>,
+    pub show_as:          ShowAs,
+    pub sensitivity:      Sensitivity,
+    pub categories:       Vec<String>,
+    pub reminder_minutes: Option<u32>,
+    /// HTML; `None` leaves the description as it is.
+    pub body_html:        Option<String>,
+    /// New events: makes a series.  Series edits: the new pattern
+    /// (`None` keeps it).  Ignored for one occurrence.
+    pub recurrence:       Option<Recurrence>,
+}
+
+/// Which events an edit or delete of an occurrence applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EditScope {
+    /// Just this one (a single event, or one occurrence).
+    Occurrence,
+    /// The whole series.
+    Series,
+}
+
+/// What the cache doesn't hold: fetched when an event is opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EventDetails {
+    pub body_html:    String,
+    /// The series' pattern (for an occurrence or a series).
+    pub recurrence:   Option<Recurrence>,
+    /// The series' first start and end (RFC 3339; all-day: midnight UTC of the dates).
+    pub series_start: Option<String>,
+    pub series_end:   Option<String>,
+}
+
+/// The series an occurrence belongs to, as the server has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteSeries {
+    pub start:      DateTime<Utc>,
+    pub end:        DateTime<Utc>,
+    pub recurrence: Option<Recurrence>,
+}

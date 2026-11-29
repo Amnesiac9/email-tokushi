@@ -5,7 +5,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 
-use super::types::{RemoteCalendar, RemoteEvent};
+use super::types::{EventInput, RemoteCalendar, RemoteEvent, RemoteSeries};
 
 /// Days before today that are kept in the cache.
 pub const WINDOW_PAST_DAYS: i64 = 90;
@@ -48,6 +48,10 @@ pub trait CalendarSink: Send {
     async fn remove_unseen(&mut self) -> Result<()>;
 }
 
+fn read_only() -> anyhow::Error {
+    anyhow::anyhow!(crate::MailError::Invalid("This account's calendars can't be changed in Tokushi yet".into()))
+}
+
 #[async_trait]
 pub trait CalendarProvider: Send + Sync {
     async fn list_calendars(&self) -> Result<Vec<RemoteCalendar>>;
@@ -55,6 +59,46 @@ pub trait CalendarProvider: Send + Sync {
     /// Bring the cache of one calendar up to date for `req.window`; returns
     /// the cursor for the next sync.
     async fn sync_calendar(&self, req: CalendarSyncRequest<'_>, sink: &mut dyn CalendarSink) -> Result<serde_json::Value>;
+
+    /// An event's description (HTML).
+    async fn event_body(&self, _calendar_id: &str, _remote_id: &str) -> Result<String> {
+        Ok(String::new())
+    }
+
+    /// The series an occurrence (or series master) belongs to.
+    async fn series(&self, _calendar_id: &str, _series_id: &str) -> Result<RemoteSeries> {
+        Err(read_only())
+    }
+
+    /// Create an event (a series when it has a recurrence); returns it as
+    /// the server has it (a series: its master).
+    async fn create_event(&self, _calendar_id: &str, _event: &EventInput) -> Result<RemoteEvent> {
+        Err(read_only())
+    }
+
+    /// Change an event, one occurrence, or (by the series id) a series.
+    /// `recurrence` applies to series only.  Returns the event as changed.
+    async fn update_event(&self, _calendar_id: &str, _remote_id: &str, _event: &EventInput) -> Result<RemoteEvent> {
+        Err(read_only())
+    }
+
+    /// Delete an event, one occurrence, or (by the series id) a series.
+    /// A meeting you organise is cancelled for its attendees.
+    async fn delete_event(&self, _calendar_id: &str, _remote_id: &str) -> Result<()> {
+        Err(read_only())
+    }
+
+    async fn create_calendar(&self, _name: &str) -> Result<RemoteCalendar> {
+        Err(read_only())
+    }
+
+    async fn rename_calendar(&self, _calendar_id: &str, _name: &str) -> Result<()> {
+        Err(read_only())
+    }
+
+    async fn delete_calendar(&self, _calendar_id: &str) -> Result<()> {
+        Err(read_only())
+    }
 }
 
 #[cfg(test)]

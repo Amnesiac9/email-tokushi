@@ -1,6 +1,8 @@
 //! Calendars: types, the provider contract, time zones and background sync.
 
 mod provider;
+#[cfg(test)]
+mod service_tests;
 pub mod sync;
 mod types;
 pub mod tz;
