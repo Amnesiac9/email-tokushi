@@ -1,6 +1,7 @@
 <script lang="ts">
   import AppShell from '$lib/components/layout/AppShell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
   import { api } from '$lib/api';
   import { DEFAULT_THEME } from '$lib/themes';
 
@@ -8,6 +9,20 @@
   $effect(() => {
     const { closeToTray, minimizeToTray } = settingsStore.general;
     api.setWindowBehavior(closeToTray, minimizeToTray).catch(e => console.error('Failed to set window behaviour:', e));
+  });
+
+  // Windows title bar in Tokushi's mode (System: Windows' own setting).
+  $effect(() => {
+    const dark = settingsStore.general.appTheme === 'system' ? null : settingsStore.appDark;
+    api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
+  });
+
+  // Dot on the tray icon (the backend sees new mail arrive and the window come to the front).
+  $effect(() => {
+    const { trayUnread, trayDot } = settingsStore.general;
+    api
+      .setTrayUnread(folderStore.notifyUnread, trayUnread ? trayDot : 'off')
+      .catch(e => console.error('Failed to update the tray icon:', e));
   });
 
   /** Ctrl+Q quits, even when closing the window only hides it in the tray. */

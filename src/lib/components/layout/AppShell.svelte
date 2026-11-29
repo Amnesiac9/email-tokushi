@@ -15,6 +15,8 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { onMount } from 'svelte';
+  import { api, type OpenRequest } from '$lib/api';
+  import { openFolder } from '../sidebar/openFolder';
 
   onMount(async () => {
     await accountStore.load();
@@ -37,6 +39,21 @@
         messageStore.refresh(account_id, folder_id);
       }, 300);
     });
+  });
+
+  /** A clicked notification: its folder (All Inboxes stays if it's there), then the message. */
+  async function openFromNotification({ account_id, folder_id, message_id }: OpenRequest) {
+    uiStore.closeSettings();
+    if (messageStore.shows(account_id, folder_id)) await messageStore.refresh(account_id, folder_id);
+    else await openFolder(account_id, folder_id);
+    if (message_id !== null) await messageStore.select(message_id);
+  }
+
+  onMount(() => {
+    const off = api.onOpen(request => {
+      openFromNotification(request).catch(e => console.error('Failed to open the message:', e));
+    });
+    return () => { off.then(unlisten => unlisten()); };
   });
 
   // Load every account's saved drafts (All Inboxes shows several accounts).

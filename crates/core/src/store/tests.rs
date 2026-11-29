@@ -126,7 +126,7 @@ async fn upsert_counts_new_and_preserves_bodies() {
         .upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00"), remote("2", "2026-01-02T00:00:00+00:00")])
         .await
         .unwrap();
-    assert_eq!(n, 2);
+    assert_eq!(n.len(), 2);
 
     let list = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap();
     assert_eq!(list.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 2", "msg 1"]);
@@ -135,7 +135,7 @@ async fn upsert_counts_new_and_preserves_bodies() {
 
     let mut updated = remote("1", "2026-01-01T00:00:00+00:00");
     updated.flags.read = true;
-    assert_eq!(store.upsert_remote("a", "INBOX", &[updated]).await.unwrap(), 0);
+    assert!(store.upsert_remote("a", "INBOX", &[updated]).await.unwrap().is_empty(), "an update isn't new");
     assert!(store.message(id).await.unwrap().unwrap().summary.is_read);
     assert!(store.cached_body(id).await.unwrap().is_some(), "re-sync keeps the cached body");
 }

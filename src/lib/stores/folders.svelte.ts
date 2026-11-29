@@ -131,6 +131,13 @@ class FolderStore {
     this.unifiedSources.reduce((n, s) => n + (this.findSpecial(s.account_id, 'Inbox')?.unread_count ?? 0), 0)
   );
 
+  /** Unread Inbox mail in the accounts that notify (the tray dot). */
+  notifyUnread = $derived(
+    accountStore.accounts
+      .filter(a => settingsStore.getAccountSettings(a.id).notify)
+      .reduce((n, a) => n + (this.findSpecial(a.id, 'Inbox')?.unread_count ?? 0), 0)
+  );
+
   /** True when the active folder is a Drafts mailbox. */
   isDraftsFolder = $derived(this.activeFolderInfo?.special_use === 'Drafts');
 

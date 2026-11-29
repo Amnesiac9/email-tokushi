@@ -32,6 +32,20 @@ pub enum CoreEvent {
         stopped:    bool,
         error:      Option<String>,
     },
+    /// Unread mail just arrived in an account's Inbox (not mail downloaded by
+    /// a first sync, a back-fill or "Load older"), for notifications.
+    NewMail { account_id: String, folder_id: String, messages: Vec<NewMessage> },
+}
+
+/// A message announced by [`CoreEvent::NewMail`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct NewMessage {
+    /// Local message id.
+    pub id:           i64,
+    pub from_name:    String,
+    pub from_address: String,
+    pub subject:      String,
+    pub preview:      String,
 }
 
 /// Where the core sends events (the Tauri shell forwards them to the webview).

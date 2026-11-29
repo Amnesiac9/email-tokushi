@@ -372,7 +372,7 @@ impl MailService {
             if !folders.contains(&folder_id) || self.store.has_remote(account_id, &folder_id, &msg.remote_id).await? {
                 continue;
             }
-            added += self.store.upsert_remote(account_id, &folder_id, &[msg]).await?;
+            added += self.store.upsert_remote(account_id, &folder_id, &[msg]).await?.len() as u32;
         }
         Ok(Some(added))
     }
@@ -471,7 +471,7 @@ impl MailService {
             return Ok(0);
         }
         let ids: Vec<String> = older.iter().map(|m| m.remote_id.clone()).collect();
-        let added = self.store.upsert_remote(account_id, folder_id, &older).await?;
+        let added = self.store.upsert_remote(account_id, folder_id, &older).await?.len() as u32;
         let until = (chrono::Utc::now() + KEEP_OLDER).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         self.store.keep_until(account_id, folder_id, &ids, &until).await?;
         self.folder_changed(account_id, folder_id);
@@ -774,6 +774,21 @@ impl MailService {
 
     /// Settings → account → Phishing reports: the address (or addresses)
     /// phishing reports are also forwarded to.
+    /// How new mail in `account_id` is announced (Settings → Notifications),
+    /// or `None` when it isn't: turned off everywhere or for this account.
+    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<NoticeContent>> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        Ok(notice_content(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+    }
+
+    /// Whether new mail in `account_id` counts toward the tray icon's dot
+    /// (Settings → Notifications → Accounts), whether or not notifications
+    /// are shown.
+    pub async fn account_notifies(&self, account_id: &str) -> ApiResult<bool> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        Ok(account_notifies(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+    }
+
     async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
         let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
@@ -1261,6 +1276,61 @@ fn id_changes(folders: &[Folder], folder: &Folder, new_id: &str) -> Vec<FolderId
             (rest.is_empty() || below).then(|| FolderIdChange { from: f.id.clone(), to: format!("{new_id}{rest}") })
         })
         .collect()
+}
+
+/// What a new-mail notification shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeContent {
+    /// Sender, subject and preview.
+    Full,
+    /// Sender and subject.
+    Subject,
+    /// Only that mail arrived, and how much.
+    Count,
+}
+
+/// `general.notifyNewMail`, `general.notificationPreview` and
+/// `accounts.<id>.notify` in the settings blob (on unless turned off).
+fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<NoticeContent> {
+    let on = settings.pointer("/general/notifyNewMail").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    if !on || !account_notifies(settings, account_id) {
+        return None;
+    }
+    Some(match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
+        Some("subject") => NoticeContent::Subject,
+        Some("count") => NoticeContent::Count,
+        _ => NoticeContent::Full,
+    })
+}
+
+/// `accounts.<id>.notify` in the settings blob (on unless turned off).
+fn account_notifies(settings: &serde_json::Value, account_id: &str) -> bool {
+    let account = settings.get("accounts").and_then(|a| a.get(account_id));
+    account.and_then(|a| a.get("notify")).and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::{account_notifies, notice_content, NoticeContent};
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_settings_blob() {
+        assert_eq!(notice_content(&json!({}), "a"), Some(NoticeContent::Full), "on by default");
+        assert_eq!(notice_content(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
+        let blob = json!({
+            "general": { "notificationPreview": "count" },
+            "accounts": { "a": { "notify": false }, "b": { "signature": "" } },
+        });
+        assert_eq!(notice_content(&blob, "a"), None, "turned off for this account");
+        assert_eq!(notice_content(&blob, "b"), Some(NoticeContent::Count));
+        assert_eq!(notice_content(&blob, "c"), Some(NoticeContent::Count), "accounts without settings");
+
+        // The tray dot follows the account's switch, not the notifications'.
+        let off = json!({ "general": { "notifyNewMail": false }, "accounts": { "a": { "notify": false } } });
+        assert!(!account_notifies(&off, "a"));
+        assert!(account_notifies(&off, "b"));
+    }
 }
 
 /// `general.blockAttachments` in the settings blob.

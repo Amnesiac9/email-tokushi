@@ -372,17 +372,20 @@ impl Store {
 
     // ── Sync writes ──────────────────────────────────────────────────────────
 
-    /// Insert or update messages from the server.  Returns how many were new.
-    pub async fn upsert_remote(&self, account_id: &str, folder_id: &str, msgs: &[RemoteMessage]) -> Result<u32> {
+    /// Insert or update messages from the server.  Returns the rows that
+    /// were new: `(index in msgs, local id)`.
+    pub async fn upsert_remote(&self, account_id: &str, folder_id: &str, msgs: &[RemoteMessage]) -> Result<Vec<(usize, i64)>> {
         let mut tx = self.write_tx().await?;
-        let (before,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
-                .bind(account_id)
-                .bind(folder_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        for m in msgs {
-            sqlx::query(
+        let mut inserted = Vec::new();
+        for (i, m) in msgs.iter().enumerate() {
+            let known: Option<(i64,)> =
+                sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                    .bind(account_id)
+                    .bind(folder_id)
+                    .bind(&m.remote_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let (id,): (i64,) = sqlx::query_as(
                 "INSERT INTO messages
                     (account_id, folder_id, remote_id, subject, from_name, from_address, date_received,
                      is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id,
@@ -404,7 +407,8 @@ impl Store {
                     internet_message_id = COALESCE(excluded.internet_message_id, internet_message_id),
                     conversation_id = COALESCE(excluded.conversation_id, conversation_id),
                     to_addresses = COALESCE(excluded.to_addresses, to_addresses),
-                    cc_addresses = COALESCE(excluded.cc_addresses, cc_addresses)",
+                    cc_addresses = COALESCE(excluded.cc_addresses, cc_addresses)
+                 RETURNING id",
             )
             .bind(account_id)
             .bind(folder_id)
@@ -423,19 +427,15 @@ impl Store {
             .bind(&m.conversation_id)
             .bind(&m.to)
             .bind(&m.cc)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
+            if known.is_none() {
+                inserted.push((i, id));
+            }
 
             // Server tags (Graph categories) win; keep the local order when
             // only the order differs.
             if let Some(categories) = &m.categories {
-                let (id,): (i64,) =
-                    sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
-                        .bind(account_id)
-                        .bind(folder_id)
-                        .bind(&m.remote_id)
-                        .fetch_one(&mut *tx)
-                        .await?;
                 let current: Vec<(String,)> =
                     sqlx::query_as("SELECT tag FROM message_tags WHERE message_id = ? ORDER BY position")
                         .bind(id)
@@ -447,14 +447,8 @@ impl Store {
                 }
             }
         }
-        let (after,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder_id = ?")
-                .bind(account_id)
-                .bind(folder_id)
-                .fetch_one(&mut *tx)
-                .await?;
         tx.commit().await?;
-        Ok((after - before).max(0) as u32)
+        Ok(inserted)
     }
 
     /// Move a cached message to another folder (after a server move whose

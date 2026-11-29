@@ -306,6 +306,7 @@ impl AccountEngine {
             self.status.clone(),
             &self.account_id,
             &folder.id,
+            is_inbox(folder),
         );
         let request = SyncRequest { folder, cursor, since, full_reconcile: full };
 
@@ -324,11 +325,11 @@ impl AccountEngine {
     }
 }
 
-/// Interval for quick Inbox checks: the provider's, when the user's polling
-/// mode is a frequent one (10 or 30 minutes) and the check is shorter.
+/// Interval for quick Inbox checks between full cycles: the provider's, when
+/// it's shorter than the full cycle.  Like IMAP IDLE, this runs in every mode
+/// but manual (which has no timer at all).
 pub(crate) fn inbox_check(provider: Option<Duration>, full_interval: Duration) -> Option<Duration> {
-    let frequent_mode = full_interval <= Duration::from_secs(30 * 60);
-    provider.filter(|c| frequent_mode && *c < full_interval)
+    provider.filter(|c| *c < full_interval)
 }
 
 /// `first` followed by `queued`, without repeats, in arrival order.
@@ -357,7 +358,11 @@ fn non_fatal(e: anyhow::Error) -> Result<()> {
 }
 
 pub(crate) fn inbox(folders: &[Folder]) -> Option<&Folder> {
-    folders.iter().find(|f| f.special_use.as_deref() == Some("Inbox") || f.id.eq_ignore_ascii_case("inbox"))
+    folders.iter().find(|f| is_inbox(f))
+}
+
+fn is_inbox(folder: &Folder) -> bool {
+    folder.special_use.as_deref() == Some("Inbox") || folder.id.eq_ignore_ascii_case("inbox")
 }
 
 /// Inbox, Sent, Drafts first (`true` = priority), then every other folder.

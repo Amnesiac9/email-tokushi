@@ -4,12 +4,12 @@ import { accountStore } from '$lib/stores/accounts.svelte';
 import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 
-/** Show one account's folder. */
-export function openFolder(accountId: string, folderId: string) {
+/** Show one account's folder; resolves once its messages are listed. */
+export function openFolder(accountId: string, folderId: string): Promise<void> {
   if (accountStore.activeAccountId !== accountId) accountStore.activeAccountId = accountId;
   folderStore.setActive(folderId);
   messageStore.clear();
-  messageStore.load(accountId, folderId);
+  return messageStore.load(accountId, folderId);
 }
 
 /** Show All Inboxes (the Inboxes of the accounts chosen in settings). */
