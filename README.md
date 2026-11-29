@@ -93,3 +93,5 @@ Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.
 ## Releasing
 
 Bump `version` in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). GitHub Actions builds the packages into a draft release, signed for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) repository secrets. Installed copies are offered the update once the draft is published.
+
+The release notes (what the app's "What's new" link opens) are the description of the pull request that merged the tagged commit into `main`, so write that description as a list of what's new for people using the app.

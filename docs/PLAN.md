@@ -126,6 +126,12 @@ Before making the repo public:
   Signed for the updater, with `latest.json` (see **Updates** above); the
   updater only sees a release once it's published, and only while the
   repo is public (GitHub serves private release files only with a token).
+  The release notes (Settings → Updates → What's new opens them) are the
+  description of the PR that merged the tagged commit into `main` (the
+  dev → main release PR), then which download to pick; write that PR as a
+  user-facing list of what's new. `tauri-action` 1.0 (since #8) points
+  `latest.json` at `api.github.com/.../releases/assets/<id>`: check that an
+  update still downloads before relying on it.
   `.github/workflows/ci.yml` runs on PRs into `main` only: `npm run check`,
   `cargo test` and a check that `bindings.ts` and the notices are up to date
   on Linux, and `cargo test` on Windows. `main` requires both to pass.
