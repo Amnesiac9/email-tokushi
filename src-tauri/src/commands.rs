@@ -446,6 +446,14 @@ pub fn set_window_theme(app: AppHandle, dark: Option<bool>) {
     let _ = (app, dark);
 }
 
+/// Unread Inbox mail in the accounts that notify, and when the tray icon
+/// has a dot for it.  The count shows in the tooltip (not with `Off`).
+#[tauri::command]
+#[specta::specta]
+pub fn set_tray_unread(app: AppHandle, count: u32, dot: tray::TrayDot) {
+    tray::set_unread(&app, count, dot);
+}
+
 /// Quit, even when closing the window would only hide it.
 #[tauri::command]
 #[specta::specta]

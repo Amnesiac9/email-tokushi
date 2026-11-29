@@ -301,6 +301,7 @@ impl AccountEngine {
             self.status.clone(),
             &self.account_id,
             &folder.id,
+            is_inbox(folder),
         );
         let request = SyncRequest { folder, cursor, since, full_reconcile: full };
 
@@ -352,7 +353,11 @@ fn non_fatal(e: anyhow::Error) -> Result<()> {
 }
 
 pub(crate) fn inbox(folders: &[Folder]) -> Option<&Folder> {
-    folders.iter().find(|f| f.special_use.as_deref() == Some("Inbox") || f.id.eq_ignore_ascii_case("inbox"))
+    folders.iter().find(|f| is_inbox(f))
+}
+
+fn is_inbox(folder: &Folder) -> bool {
+    folder.special_use.as_deref() == Some("Inbox") || folder.id.eq_ignore_ascii_case("inbox")
 }
 
 /// Inbox, Sent, Drafts first (`true` = priority), then every other folder.

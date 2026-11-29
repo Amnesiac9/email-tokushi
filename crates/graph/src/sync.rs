@@ -168,8 +168,14 @@ impl Cached {
     }
 }
 
-/// Apply one page of changes; returns the ids it upserted.
-async fn apply_page(page: Vec<GraphMessage>, cached: &mut Cached, sink: &mut dyn SyncSink) -> Result<Vec<String>> {
+/// Apply one page of changes; returns the ids it upserted.  `arrivals`: the
+/// page holds changes since the last round (so possibly new mail).
+async fn apply_page(
+    page: Vec<GraphMessage>,
+    cached: &mut Cached,
+    arrivals: bool,
+    sink: &mut dyn SyncSink,
+) -> Result<Vec<String>> {
     if page.is_empty() {
         return Ok(Vec::new());
     }
@@ -195,7 +201,11 @@ async fn apply_page(page: Vec<GraphMessage>, cached: &mut Cached, sink: &mut dyn
         }
     }
     let ids = upserts.iter().map(|r| r.remote_id.clone()).collect();
-    sink.upsert(upserts).await?;
+    if arrivals {
+        sink.upsert_arrivals(upserts).await?;
+    } else {
+        sink.upsert(upserts).await?;
+    }
     sink.update_flags(flag_changes).await?;
     sink.remove(removed).await?;
     Ok(ids)
@@ -203,10 +213,12 @@ async fn apply_page(page: Vec<GraphMessage>, cached: &mut Cached, sink: &mut dyn
 
 /// Follow `nextLink`s to the end; returns the new delta link.  If the first
 /// request is rejected (400) and `fallback` is given, start over with that.
+/// `arrivals`: following a saved delta link (see [`apply_page`]).
 async fn walk(
     api: &dyn GraphGet,
     first: String,
     mut fallback: Option<String>,
+    arrivals: bool,
     sink: &mut dyn SyncSink,
     mut on_page: impl FnMut(&[String], &mut dyn SyncSink),
 ) -> Result<String> {
@@ -223,7 +235,7 @@ async fn walk(
             Err(e) => return Err(e),
         };
         fallback = None;
-        let ids = apply_page(page.value, &mut cached, sink).await?;
+        let ids = apply_page(page.value, &mut cached, arrivals, sink).await?;
         on_page(&ids, sink);
         match (page.next_link, page.delta_link) {
             (Some(next), _) => url = next,
@@ -234,7 +246,7 @@ async fn walk(
 }
 
 async fn incremental(api: &dyn GraphGet, delta_link: &str, sink: &mut dyn SyncSink) -> Result<String> {
-    walk(api, delta_link.to_string(), None, sink, |_, _| {}).await
+    walk(api, delta_link.to_string(), None, true, sink, |_, _| {}).await
 }
 
 async fn fresh(api: &dyn GraphGet, folder_id: &str, since: Option<NaiveDate>, sink: &mut dyn SyncSink) -> Result<String> {
@@ -247,7 +259,7 @@ async fn fresh(api: &dyn GraphGet, folder_id: &str, since: Option<NaiveDate>, si
     let fallback = initial_delta_url(folder_id, since, false);
 
     let mut seen: HashSet<String> = HashSet::new();
-    let delta = walk(api, first, Some(fallback), sink, |ids, sink| {
+    let delta = walk(api, first, Some(fallback), false, sink, |ids, sink| {
         seen.extend(ids.iter().cloned());
         sink.progress(seen.len() as u32, total.map(|t| t.max(seen.len() as u32)));
     })

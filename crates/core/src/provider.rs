@@ -180,6 +180,12 @@ pub struct SyncRequest<'a> {
 pub trait SyncSink: Send {
     /// Insert or update messages (by `remote_id`).
     async fn upsert(&mut self, messages: Vec<RemoteMessage>) -> Result<()>;
+    /// [`upsert`](Self::upsert) for changes since the last sync (mail that
+    /// may just have arrived), as opposed to a first download, a back-fill or
+    /// a refresh of cached mail.  New unread Inbox mail is announced.
+    async fn upsert_arrivals(&mut self, messages: Vec<RemoteMessage>) -> Result<()> {
+        self.upsert(messages).await
+    }
     /// Update flags of cached messages.
     async fn update_flags(&mut self, changes: Vec<(String, Flags)>) -> Result<()>;
     /// Remove cached messages that no longer exist in the folder.

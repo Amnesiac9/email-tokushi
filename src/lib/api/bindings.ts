@@ -124,12 +124,19 @@ export const commands = {
 	 *  `prefers-color-scheme` (what the System mode follows).
 	 */
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
+	/**
+	 *  Unread Inbox mail in the accounts that notify, and when the tray icon
+	 *  has a dot for it.  The count shows in the tooltip (not with `Off`).
+	 */
+	setTrayUnread: (count: number, dot: TrayDot, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_tray_unread", { count, dot }, options),
 	/**  Quit, even when closing the window would only hide it. */
 	quitApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit_app", undefined, options),
 };
 
 /* Constants */
 export const CORE_EVENT = "core://event" as const;
+
+export const OPEN_EVENT = "app://open" as const;
 
 /* Types */
 export type Account = {
@@ -171,7 +178,12 @@ export type CoreEvent =
 /**  Cached messages in a folder were added, removed, or changed. */
 { type: "folder_changed"; account_id: string; folder_id: string; new_messages: number } | 
 /**  The folder list of an account changed. */
-{ type: "folders_changed"; account_id: string };
+{ type: "folders_changed"; account_id: string } | 
+/**
+ *  Unread mail just arrived in an account's Inbox (not mail downloaded by
+ *  a first sync, a back-fill or "Load older"), for notifications.
+ */
+{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] };
 
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message
@@ -346,6 +358,16 @@ export type MessageTags = {
 	tags: string[],
 };
 
+/**  A message announced by [`CoreEvent::NewMail`]. */
+export type NewMessage = {
+	/**  Local message id. */
+	id: number,
+	from_name: string,
+	from_address: string,
+	subject: string,
+	preview: string,
+};
+
 /**  Input for adding a password-authenticated (IMAP/SMTP) account. */
 export type NewPasswordAccount = {
 	provider: ProviderKind,
@@ -354,6 +376,16 @@ export type NewPasswordAccount = {
 	password: string,
 	config: ServerConfig,
 	sync_lookback: SyncLookback,
+};
+
+/**
+ *  What a clicked notification shows: an account's folder, and the message
+ *  when the notification was about one.
+ */
+export type OpenRequest = {
+	account_id: string,
+	folder_id: string,
+	message_id: number | null,
 };
 
 /**  A message to send. */
@@ -460,6 +492,15 @@ export type TagDefinition = {
 	/**  `#rrggbb`, or `None` when the server has no colour for it. */
 	color: string | null,
 };
+
+/**  When the tray icon has a dot (Settings → Notifications). */
+export type TrayDot = 
+/**  Never. */
+"off" | 
+/**  Mail arrived since the window was last in front, and some is unread. */
+"new" | 
+/**  Whenever there's unread mail. */
+"unread";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
