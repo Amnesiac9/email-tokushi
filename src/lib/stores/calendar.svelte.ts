@@ -1,0 +1,236 @@
+// The calendar: which calendars show (and in what colour), the view and
+// date, and the cached events for the days on screen.
+
+import { SvelteSet } from 'svelte/reactivity';
+import { api, type Calendar, type CalendarEvent, type CalendarStatus } from '$lib/api';
+import { addDays, startOfDay, stepAnchor, viewDays, type CalendarView } from '$lib/calendar/dates';
+import { readPref, writePref } from '$lib/stores/persist';
+
+export const PREF_CALENDAR = 'calendar_prefs';
+
+interface CalendarPrefs {
+  view?:   CalendarView;
+  /** Hidden calendars (`calendarKey`). */
+  hidden?: string[];
+  /** Colours chosen in Tokushi (`calendarKey` → `#rrggbb`). */
+  colors?: Record<string, string>;
+}
+
+/** Colours for calendars the server gives none (readable in light and dark). */
+export const CALENDAR_COLORS = ['#4f8fd8', '#36a39d', '#d6679c', '#e8844a', '#8b6fd1', '#55a35a', '#d4a72c', '#d4524e'];
+
+/** Least time between syncs started by opening the calendar. */
+const SYNC_ON_OPEN_AFTER_MS = 60_000;
+
+export function calendarKey(c: Calendar): string {
+  return `${c.account_id}/${c.id}`;
+}
+
+/** The key of the calendar an event is in. */
+export function eventCalendarKey(e: CalendarEvent): string {
+  return `${e.account_id}/${e.calendar_id}`;
+}
+
+const keyOf = (c: Calendar | CalendarEvent) => ('calendar_id' in c ? eventCalendarKey(c) : calendarKey(c));
+
+export interface Peek {
+  event: CalendarEvent;
+  /** Where the clicked event is on screen. */
+  rect:  DOMRect;
+}
+
+class CalendarStore {
+  view      = $state<CalendarView>('week');
+  /** The date the view is built around (local midnight). */
+  anchor    = $state(startOfDay(new Date()));
+  calendars = $state<Calendar[]>([]);
+  /** Events in the loaded range, every calendar (hidden ones too). */
+  events    = $state<CalendarEvent[]>([]);
+  statuses  = $state<Record<string, CalendarStatus>>({});
+  hidden    = new SvelteSet<string>();
+  colors    = $state<Record<string, string>>({});
+  peek      = $state<Peek | null>(null);
+  sidebarCollapsed = $state(false);
+
+  /** The days on screen. */
+  days = $derived(viewDays(this.view, this.anchor));
+
+  visibleEvents = $derived(this.events.filter(e => !this.hidden.has(eventCalendarKey(e))));
+
+  private hydrated = false;
+  private initialized = false;
+  /** Bumped per load, so a slow older load can't overwrite a newer one. */
+  private loadToken = 0;
+  private lastOpenSync = 0;
+
+  /** Restore prefs.  Call once after `loadPersistedState()`. */
+  hydrate() {
+    const prefs = readPref<CalendarPrefs>(PREF_CALENDAR) ?? {};
+    if (prefs.view) this.view = prefs.view;
+    for (const key of prefs.hidden ?? []) this.hidden.add(key);
+    this.colors = { ...(prefs.colors ?? {}) };
+    this.hydrated = true;
+  }
+
+  private save() {
+    if (!this.hydrated) return;
+    writePref(PREF_CALENDAR, { view: this.view, hidden: [...this.hidden], colors: this.colors } satisfies CalendarPrefs);
+  }
+
+  /** Load calendars and sync states, and follow changes.  Once, at startup. */
+  async init() {
+    if (this.initialized) return;
+    this.initialized = true;
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    await api.onEvent(event => {
+      if (event.type === 'calendar_status') {
+        this.statuses[event.status.account_id] = event.status;
+      } else if (event.type === 'calendar_changed') {
+        // Coalesce several accounts finishing together.
+        if (pending) return;
+        pending = setTimeout(() => {
+          pending = null;
+          this.reload();
+        }, 200);
+      }
+    });
+    await this.reload();
+    try {
+      for (const s of await api.getCalendarStatuses()) this.statuses[s.account_id] = s;
+    } catch (e) {
+      console.error('Failed to load calendar sync states:', e);
+    }
+  }
+
+  /** Re-read calendars and the visible events from the cache. */
+  async reload() {
+    try {
+      this.calendars = await api.listCalendars();
+    } catch (e) {
+      console.error('Failed to load calendars:', e);
+    }
+    await this.loadEvents();
+  }
+
+  async loadEvents() {
+    const token = ++this.loadToken;
+    const days = this.days;
+    // A day either side: all-day events are floating dates, and the UTC
+    // range of a local day differs from the floating one.
+    const from = addDays(days[0], -1);
+    const to = addDays(days[days.length - 1], 2);
+    try {
+      const events = await api.listCalendarEvents(from.toISOString(), to.toISOString());
+      if (token === this.loadToken) this.events = events;
+    } catch (e) {
+      console.error('Failed to load events:', e);
+    }
+  }
+
+  /** The Calendar view was opened: sync if it's been a minute. */
+  opened() {
+    this.loadEvents();
+    if (Date.now() - this.lastOpenSync < SYNC_ON_OPEN_AFTER_MS) return;
+    this.lastOpenSync = Date.now();
+    api.syncCalendars(null).catch(e => console.error('Failed to start calendar sync:', e));
+  }
+
+  syncNow() {
+    this.lastOpenSync = Date.now();
+    api.syncCalendars(null).catch(e => console.error('Failed to start calendar sync:', e));
+  }
+
+  isSyncing(accountId?: string): boolean {
+    return Object.values(this.statuses).some(s => s.syncing && (!accountId || s.account_id === accountId));
+  }
+
+  // ── Navigation ────────────────────────────────────────────────────────────
+
+  setView(view: CalendarView) {
+    if (this.view === view) return;
+    this.view = view;
+    this.peek = null;
+    this.save();
+    this.loadEvents();
+  }
+
+  goTo(date: Date, view?: CalendarView) {
+    this.anchor = startOfDay(date);
+    this.peek = null;
+    if (view && view !== this.view) {
+      this.view = view;
+      this.save();
+    }
+    this.loadEvents();
+  }
+
+  step(by: 1 | -1) {
+    this.goTo(stepAnchor(this.view, this.anchor, by));
+  }
+
+  today() {
+    this.goTo(new Date());
+  }
+
+  // ── Calendars ─────────────────────────────────────────────────────────────
+
+  calendarOf(e: CalendarEvent): Calendar | undefined {
+    return this.calendars.find(c => c.account_id === e.account_id && c.id === e.calendar_id);
+  }
+
+  /** A calendar's colour: chosen in Tokushi, else the server's, else one from the palette. */
+  colorOf(c: Calendar | CalendarEvent): string {
+    const key = keyOf(c);
+    if (this.colors[key]) return this.colors[key];
+    const calendar = this.calendars.find(x => calendarKey(x) === key);
+    if (calendar?.color) return calendar.color;
+    const uncoloured = this.calendars.filter(x => !x.color && !this.colors[calendarKey(x)]);
+    const i = Math.max(0, uncoloured.findIndex(x => calendarKey(x) === key));
+    return CALENDAR_COLORS[i % CALENDAR_COLORS.length];
+  }
+
+  setColor(c: Calendar, color: string | null) {
+    const key = calendarKey(c);
+    const next = { ...this.colors };
+    if (color) next[key] = color;
+    else delete next[key];
+    this.colors = next;
+    this.save();
+  }
+
+  isShown(c: Calendar): boolean {
+    return !this.hidden.has(calendarKey(c));
+  }
+
+  toggle(c: Calendar) {
+    const key = calendarKey(c);
+    if (this.hidden.has(key)) this.hidden.delete(key);
+    else this.hidden.add(key);
+    if (this.peek && eventCalendarKey(this.peek.event) === key) this.peek = null;
+    this.save();
+  }
+
+  showOnly(c: Calendar) {
+    this.hidden.clear();
+    for (const other of this.calendars) if (calendarKey(other) !== calendarKey(c)) this.hidden.add(calendarKey(other));
+    this.peek = null;
+    this.save();
+  }
+
+  showAll() {
+    this.hidden.clear();
+    this.save();
+  }
+
+  // ── Peek ──────────────────────────────────────────────────────────────────
+
+  openPeek(event: CalendarEvent, target: Element) {
+    this.peek = { event, rect: target.getBoundingClientRect() };
+  }
+
+  closePeek() {
+    this.peek = null;
+  }
+}
+
+export const calendarStore = new CalendarStore();

@@ -1,5 +1,8 @@
 <script lang="ts">
   import PaneResizer from './PaneResizer.svelte';
+  import AppRail from './AppRail.svelte';
+  import CalendarPage from '../calendar/CalendarPage.svelte';
+  import { calendarStore } from '$lib/stores/calendar.svelte';
   import AccountSidebar from '../sidebar/AccountSidebar.svelte';
   import MessageList from '../message-list/MessageList.svelte';
   import MessageViewer from '../viewer/MessageViewer.svelte';
@@ -25,6 +28,7 @@
     }
     // Always subscribe, so accounts added later still get live sync updates.
     await syncStore.init(accountStore.accounts.map(a => a.id));
+    calendarStore.init().catch(e => console.error('Failed to load calendars:', e));
 
     // Sync wrote new mail / deletions / flag changes to the cache: re-read the
     // visible list from there (no network round-trip).
@@ -44,6 +48,7 @@
   /** A clicked notification: its folder (All Inboxes stays if it's there), then the message. */
   async function openFromNotification({ account_id, folder_id, message_id }: OpenRequest) {
     uiStore.closeSettings();
+    uiStore.setMode('mail');
     if (messageStore.shows(account_id, folder_id)) await messageStore.refresh(account_id, folder_id);
     else await openFolder(account_id, folder_id);
     if (message_id !== null) await messageStore.select(message_id);
@@ -72,28 +77,35 @@
   style:--sidebar-w="{uiStore.sidebarCollapsed ? 0 : uiStore.sidebarWidth}px"
   style:--list-w="{uiStore.listCollapsed ? 0 : uiStore.listWidth}px"
 >
-  <aside class="pane pane-sidebar" class:collapsed={uiStore.sidebarCollapsed}>
+  <AppRail />
+
+  <aside class="pane pane-sidebar" class:collapsed={uiStore.sidebarCollapsed} inert={uiStore.mode !== 'mail'}>
     <AccountSidebar />
   </aside>
 
   <PaneResizer onDrag={(d) => uiStore.resizeSidebar(d)} />
 
-  <section class="pane pane-list" class:collapsed={uiStore.listCollapsed}>
+  <section class="pane pane-list" class:collapsed={uiStore.listCollapsed} inert={uiStore.mode !== 'mail'}>
     <MessageList />
   </section>
 
   <PaneResizer onDrag={(d) => uiStore.resizeList(d)} />
 
-  <main class="pane pane-viewer">
+  <main class="pane pane-viewer" inert={uiStore.mode !== 'mail'}>
     <MessageViewer />
   </main>
+
+  <!-- Over the mail panes, which stay as they were (scroll, drafts) underneath. -->
+  {#if uiStore.mode === 'calendar'}
+    <CalendarPage />
+  {/if}
 
   {#if uiStore.settingsOpen}
     <SettingsPage />
   {/if}
 
   <!-- Floating expand handle — only visible when the sidebar is collapsed -->
-  {#if uiStore.sidebarCollapsed}
+  {#if uiStore.sidebarCollapsed && uiStore.mode === 'mail'}
     <button
       class="sidebar-revive-btn"
       onclick={() => uiStore.toggleSidebar()}
@@ -113,7 +125,7 @@
 <style>
   .sidebar-revive-btn {
     position: absolute;
-    left: 0;
+    left: var(--rail-w);
     top: 10px;        /* vertically centred inside the 48px sidebar toolbar */
     width: 18px;
     height: 28px;

@@ -1,0 +1,441 @@
+<script lang="ts">
+  // Day, Work week and Week: an all-day strip over a 24-hour grid, one
+  // column per day.
+  import { onMount, untrack } from 'svelte';
+  import { calendarStore } from '$lib/stores/calendar.svelte';
+  import { clock } from '$lib/stores/clock.svelte';
+  import { dayKey, eventEnd, eventStart, formatHour, formatTime, isWorkday, sameDay } from '$lib/calendar/dates';
+  import { laneCount, layoutDay, layoutSpans } from '$lib/calendar/layout';
+  import { eventClasses, eventTitle } from '$lib/calendar/eventStyle';
+  import type { CalendarEvent } from '$lib/api';
+
+  /** Height of one hour, px. */
+  const HOUR = 48;
+  const LANE = 22;
+  /** All-day lanes shown before the strip scrolls. */
+  const MAX_LANES = 4;
+  const WORK_START = 8;
+  const WORK_END = 17;
+  /** Scrolled to on opening. */
+  const FIRST_HOUR = 7.5;
+
+  const days = $derived(calendarStore.days);
+  const events = $derived(calendarStore.visibleEvents);
+  const columns = $derived(days.map(day => ({ day, blocks: layoutDay(events, day) })));
+  const bars = $derived(layoutSpans(events, days));
+  const lanes = $derived(laneCount(bars));
+  const hours = Array.from({ length: 24 }, (_, h) => h);
+
+  let scroller = $state<HTMLDivElement | null>(null);
+  /** Width of the grid's scrollbar, so the header lines up. */
+  let scrollbar = $state(0);
+  let now = $state(new Date());
+
+  onMount(() => {
+    const timer = setInterval(() => (now = new Date()), 60_000);
+    return () => clearInterval(timer);
+  });
+
+  // Scroll to the working day when the view opens or changes its kind.
+  $effect(() => {
+    void calendarStore.view;
+    untrack(() => {
+      if (!scroller) return;
+      scroller.scrollTop = FIRST_HOUR * HOUR;
+    });
+  });
+
+  $effect(() => {
+    if (!scroller) return;
+    const el = scroller;
+    const measure = () => (scrollbar = el.offsetWidth - el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  const nowTop = $derived((now.getHours() * 60 + now.getMinutes()) / 60 * HOUR);
+
+  function open(e: MouseEvent, event: CalendarEvent) {
+    e.stopPropagation();
+    calendarStore.openPeek(event, e.currentTarget as Element);
+  }
+
+  const isPeeked = (event: CalendarEvent) => calendarStore.peek?.event.id === event.id;
+
+  function timeRange(event: CalendarEvent): string {
+    return `${formatTime(eventStart(event))} – ${formatTime(eventEnd(event))}`;
+  }
+</script>
+
+<div class="tg" style:--cols={days.length} style:--hour="{HOUR}px" style:--scrollbar="{scrollbar}px">
+  <!-- Day names -->
+  <div class="tg-row tg-head">
+    <div class="gutter"></div>
+    {#each days as d (dayKey(d))}
+      <button
+        class="day-head"
+        class:today={sameDay(d, clock.today)}
+        title="Show {d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}"
+        onclick={() => calendarStore.goTo(d, 'day')}
+      >
+        <span class="dow">{d.toLocaleDateString([], { weekday: 'short' })}</span>
+        <span class="dnum">{d.getDate()}</span>
+      </button>
+    {/each}
+  </div>
+
+  <!-- All-day and multi-day events -->
+  <div class="tg-row tg-allday" style:--lanes={Math.max(1, Math.min(lanes, MAX_LANES))}>
+    <div class="gutter allday-label">{lanes > 0 ? 'All day' : ''}</div>
+    <div class="allday-area" style:--lane="{LANE}px">
+      <div class="allday-lanes" style:height="{Math.max(1, lanes) * LANE + 4}px">
+        {#each bars as bar (bar.event.id)}
+          <button
+            class="ev bar {eventClasses(bar.event)}"
+            class:peeked={isPeeked(bar.event)}
+            class:cont-before={bar.continuesBefore}
+            class:cont-after={bar.continuesAfter}
+            style:--ev={calendarStore.colorOf(bar.event)}
+            style:left="calc({bar.from} / var(--cols) * 100% + 2px)"
+            style:width="calc({bar.to - bar.from + 1} / var(--cols) * 100% - 5px)"
+            style:top="{bar.lane * LANE + 2}px"
+            onclick={(e) => open(e, bar.event)}
+          >
+            <span class="ev-title">{eventTitle(bar.event)}</span>
+            {#if !bar.event.all_day}<span class="ev-meta">{formatTime(eventStart(bar.event))}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+
+  <!-- The hours -->
+  <div class="tg-scroll" bind:this={scroller}>
+    <div class="tg-body" style:height="{24 * HOUR}px">
+      <div class="gutter hours">
+        {#each hours as h (h)}
+          {#if h > 0}<span class="hour-label" style:top="{h * HOUR}px">{formatHour(h)}</span>{/if}
+        {/each}
+      </div>
+      {#each columns as { day, blocks } (dayKey(day))}
+        <div class="day-col" class:today={sameDay(day, clock.today)}>
+          {#if isWorkday(day)}
+            <div class="work-hours" style:top="{WORK_START * HOUR}px" style:height="{(WORK_END - WORK_START) * HOUR}px"></div>
+          {/if}
+          {#each blocks as b (b.event.id)}
+            {@const minutes = b.bottom - b.top}
+            <button
+              class="ev block {eventClasses(b.event)}"
+              class:peeked={isPeeked(b.event)}
+              class:short={minutes < 45}
+              class:cont-before={b.continuesBefore}
+              class:cont-after={b.continuesAfter}
+              style:--ev={calendarStore.colorOf(b.event)}
+              style:top="{(b.top / 60) * HOUR}px"
+              style:height="{(minutes / 60) * HOUR - 2}px"
+              style:left="calc({b.left * 100}% + 2px)"
+              style:width="calc({b.width * 100}% - 5px)"
+              title="{eventTitle(b.event)}&#10;{timeRange(b.event)}{b.event.location ? `\n${b.event.location}` : ''}"
+              onclick={(e) => open(e, b.event)}
+            >
+              <span class="ev-title">{eventTitle(b.event)}</span>
+              {#if minutes < 45}
+                {#if b.event.location}<span class="ev-meta">{b.event.location}</span>{/if}
+              {:else}
+                <span class="ev-meta">{timeRange(b.event)}</span>
+                {#if b.event.location && minutes >= 75}<span class="ev-meta">{b.event.location}</span>{/if}
+              {/if}
+            </button>
+          {/each}
+          {#if sameDay(day, now)}
+            <div class="now-line" style:top="{nowTop}px" aria-hidden="true"></div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .tg {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    --gutter: 56px;
+  }
+
+  .tg-row {
+    display: grid;
+    grid-template-columns: var(--gutter) repeat(var(--cols), minmax(0, 1fr));
+    padding-right: var(--scrollbar);
+    flex-shrink: 0;
+  }
+
+  .gutter {
+    position: relative;
+  }
+
+  .tg-head {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .day-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 8px 8px 6px;
+    border: none;
+    border-left: 1px solid var(--border-subtle);
+    background: transparent;
+    font: inherit;
+    color: var(--text-secondary);
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+  }
+
+  .day-head:hover .dnum {
+    color: var(--accent);
+  }
+
+  .dow {
+    font-size: 12px;
+  }
+
+  .dnum {
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .day-head.today .dow {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .day-head.today .dnum {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  /* All-day strip */
+  .tg-allday {
+    grid-template-columns: var(--gutter) minmax(0, 1fr);
+    border-bottom: 1px solid var(--border-muted);
+  }
+
+  .allday-label {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    text-align: right;
+    padding: 6px 8px 0 0;
+  }
+
+  .allday-area {
+    max-height: calc(var(--lanes) * var(--lane) + 4px);
+    overflow-y: auto;
+    background-image: repeating-linear-gradient(
+      to right,
+      var(--border-subtle) 0 1px,
+      transparent 1px calc(100% / var(--cols))
+    );
+  }
+
+  .allday-lanes {
+    position: relative;
+    min-height: calc(var(--lane) + 4px);
+  }
+
+  /* Hours */
+  .tg-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .tg-body {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--gutter) repeat(var(--cols), minmax(0, 1fr));
+  }
+
+  .hour-label {
+    position: absolute;
+    right: 8px;
+    transform: translateY(-50%);
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+  }
+
+  .day-col {
+    position: relative;
+    border-left: 1px solid var(--border-subtle);
+    /* Outside working hours: a shade darker than the working day. */
+    background-color: color-mix(in srgb, var(--bg-inset) 80%, var(--bg-base));
+    background-image:
+      repeating-linear-gradient(to bottom, var(--border-subtle) 0 1px, transparent 1px var(--hour)),
+      repeating-linear-gradient(to bottom, transparent 0 calc(var(--hour) / 2), color-mix(in srgb, var(--border-subtle) 50%, transparent) calc(var(--hour) / 2) calc(var(--hour) / 2 + 1px), transparent calc(var(--hour) / 2 + 1px) var(--hour));
+  }
+
+  .work-hours {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: color-mix(in srgb, var(--bg-surface) 60%, var(--bg-base));
+    z-index: 0;
+    /* The hour lines repeat every hour, so they line up from 8:00. */
+    background-image: inherit;
+  }
+
+  .now-line {
+    position: absolute;
+    left: -1px;
+    right: 0;
+    height: 2px;
+    background: var(--color-error);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .now-line::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    top: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-error);
+  }
+
+  /* Events */
+  .ev {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    overflow: hidden;
+    padding: 2px 6px 2px 7px;
+    border: none;
+    border-left: 3px solid var(--ev);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ev) 20%, var(--bg-base));
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    z-index: 1;
+  }
+
+  .ev:hover {
+    background: color-mix(in srgb, var(--ev) 30%, var(--bg-base));
+    z-index: 2;
+  }
+
+  .ev.peeked {
+    background: color-mix(in srgb, var(--ev) 42%, var(--bg-base));
+    box-shadow: 0 0 0 1px var(--ev), var(--shadow-sm);
+    z-index: 2;
+  }
+
+  .ev.block {
+    box-shadow: 0 0 0 1px var(--bg-base);
+  }
+
+  .ev.bar {
+    height: calc(var(--lane) - 3px);
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .ev.short {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    padding-top: 1px;
+  }
+
+  .ev.cont-before {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .ev.cont-after {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .ev-title {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    flex-shrink: 0;
+  }
+
+  .block:not(.short) .ev-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .ev-meta {
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  /* Free and tentative time, unanswered invitations, cancelled and declined events */
+  .ev.free {
+    background: var(--bg-base);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ev) 55%, transparent);
+  }
+
+  .ev.tentative,
+  .ev.unanswered {
+    background-image: repeating-linear-gradient(
+      135deg,
+      transparent 0 5px,
+      color-mix(in srgb, var(--ev) 22%, transparent) 5px 9px
+    );
+  }
+
+  .ev.unanswered {
+    background-color: var(--bg-base);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ev) 55%, transparent);
+  }
+
+  .ev.away {
+    border-left-color: color-mix(in srgb, var(--ev) 50%, #8b5fc9);
+  }
+
+  .ev.cancelled .ev-title,
+  .ev.declined .ev-title {
+    text-decoration: line-through;
+    color: var(--text-tertiary);
+  }
+
+  .ev.cancelled,
+  .ev.declined {
+    background: color-mix(in srgb, var(--ev) 8%, var(--bg-base));
+  }
+</style>

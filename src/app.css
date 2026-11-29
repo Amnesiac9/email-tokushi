@@ -400,7 +400,8 @@ html, body {
 /* ─── App shell / pane layout ────────────────────────────────────────── */
 .app-shell {
   display: grid;
-  grid-template-columns: var(--sidebar-w, 220px) 4px var(--list-w, 320px) 4px 1fr;
+  grid-template-columns: var(--rail-w) var(--sidebar-w, 220px) 4px var(--list-w, 320px) 4px 1fr;
+  --rail-w: 48px;
   height: 100dvh;
   overflow: hidden;
   background: var(--bg-base);

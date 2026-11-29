@@ -1,0 +1,268 @@
+<script lang="ts">
+  // Mini month and every account's calendars (show / hide, colour).
+  import MiniMonth from './MiniMonth.svelte';
+  import Icon from '../ui/Icon.svelte';
+  import { api, errorMessage, type Account, type Calendar } from '$lib/api';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { calendarStore, CALENDAR_COLORS } from '$lib/stores/calendar.svelte';
+  import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
+  import { sameDay } from '$lib/calendar/dates';
+
+  const byAccount = $derived(
+    accountStore.accounts.map(account => ({
+      account,
+      calendars: calendarStore.calendars.filter(c => c.account_id === account.id),
+      status: calendarStore.statuses[account.id],
+    })),
+  );
+
+  let signingIn = $state<string | null>(null);
+  let signInError = $state<string | null>(null);
+
+  async function signIn(account: Account) {
+    signingIn = account.id;
+    signInError = null;
+    try {
+      await api.reauthorizeMicrosoft(account.id);
+    } catch (e) {
+      signInError = errorMessage(e);
+    } finally {
+      signingIn = null;
+    }
+  }
+
+  /** Someone else's calendar: "Mina Okada" (shown under the name). */
+  function sharedBy(c: Calendar, account: Account): string | null {
+    const owner = c.owner;
+    if (!owner?.address || owner.address.toLowerCase() === account.email.toLowerCase()) return null;
+    return owner.name || owner.address;
+  }
+
+  function calendarMenu(e: MouseEvent, c: Calendar) {
+    const items: MenuItem[] = [
+      { label: calendarStore.isShown(c) ? 'Hide' : 'Show', action: () => calendarStore.toggle(c) },
+      { label: 'Show only this calendar', action: () => calendarStore.showOnly(c) },
+      { label: 'Show all calendars', disabled: calendarStore.hidden.size === 0, action: () => calendarStore.showAll() },
+      { kind: 'separator' },
+      {
+        kind: 'colors',
+        label: 'Colour',
+        value: calendarStore.colors[`${c.account_id}/${c.id}`] ?? null,
+        colors: CALENDAR_COLORS,
+        pick: color => calendarStore.setColor(c, color),
+      },
+    ];
+    contextMenu.open(e, items);
+  }
+</script>
+
+<div class="cal-side-top">
+  <MiniMonth
+    selected={calendarStore.days.some(d => sameDay(d, calendarStore.anchor)) ? calendarStore.anchor : calendarStore.days[0]}
+    shown={calendarStore.days}
+    onpick={(d) => calendarStore.goTo(d)}
+  />
+</div>
+
+<div class="cal-list">
+  {#each byAccount as { account, calendars, status } (account.id)}
+    <section class="acct">
+      <div class="acct-head" title={account.email}>
+        <span class="acct-email">{account.email}</span>
+        {#if status?.syncing}
+          <span class="acct-spin" aria-label="Syncing"><Icon name="refresh" size={11} /></span>
+        {/if}
+      </div>
+
+      {#if status?.error?.kind === 'auth' && account.provider === 'outlook'}
+        <div class="notice">
+          <p>Tokushi needs your permission to read this account's calendars.</p>
+          <button class="notice-btn" disabled={signingIn !== null} onclick={() => signIn(account)}>
+            {signingIn === account.id ? 'Waiting for sign-in…' : 'Sign in again'}
+          </button>
+          {#if signInError && signingIn === null}<p class="notice-error">{signInError}</p>{/if}
+        </div>
+      {:else if status?.error && calendars.length === 0}
+        <p class="muted" title={status.error.message}>Calendars couldn't be loaded.</p>
+      {/if}
+
+      {#each calendars as c (c.id)}
+        {@const shown = calendarStore.isShown(c)}
+        {@const owner = sharedBy(c, account)}
+        <button
+          class="cal-row"
+          class:hidden-cal={!shown}
+          role="checkbox"
+          aria-checked={shown}
+          title={owner ? `${c.name} (shared by ${owner})` : c.name}
+          onclick={() => calendarStore.toggle(c)}
+          oncontextmenu={(e) => calendarMenu(e, c)}
+        >
+          <span class="swatch" style:--cal={calendarStore.colorOf(c)} class:on={shown}>
+            {#if shown}<Icon name="check" size={10} strokeWidth={3} />{/if}
+          </span>
+          <span class="cal-name">{c.name}</span>
+          {#if owner}<span class="cal-owner">{owner}</span>{/if}
+        </button>
+      {:else}
+        {#if account.provider !== 'outlook'}
+          <p class="muted">Calendars for this kind of account aren't supported yet.</p>
+        {:else if !status?.error}
+          <p class="muted">{status?.syncing || !status ? 'Loading calendars…' : 'No calendars.'}</p>
+        {/if}
+      {/each}
+    </section>
+  {/each}
+
+  {#if accountStore.accounts.length === 0}
+    <p class="muted">Add an account to see its calendars.</p>
+  {/if}
+</div>
+
+<style>
+  .cal-side-top {
+    padding-top: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .cal-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 6px 16px;
+  }
+
+  .acct {
+    padding-top: 8px;
+  }
+
+  .acct-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .acct-email {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .acct-spin {
+    display: flex;
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .cal-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 28px;
+    padding: 3px 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .cal-row:hover {
+    background: var(--bg-overlay);
+  }
+
+  .hidden-cal .cal-name {
+    color: var(--text-tertiary);
+  }
+
+  .swatch {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    border: 1.5px solid var(--cal);
+    color: #fff;
+  }
+
+  .swatch.on {
+    background: var(--cal);
+  }
+
+  .cal-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cal-owner {
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .muted {
+    margin: 2px 8px 4px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+
+  .notice {
+    margin: 2px 6px 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+
+  .notice p {
+    margin: 0 0 6px;
+  }
+
+  .notice-btn {
+    height: 26px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 6px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .notice-btn:disabled {
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  .notice-error {
+    margin: 6px 0 0 !important;
+    color: var(--color-error);
+  }
+</style>

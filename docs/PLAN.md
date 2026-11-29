@@ -95,7 +95,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`: the Inbox, the least nested folder of each special use, Gmail's `[Gmail]`), and folders holding one, are locked; IMAP special folders are guessed from names only at the top level or right under the Inbox (a user's `Clients/Deleted` isn't Trash). Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | Notify | New-mail notifications: providers mark changes since the last sync (IMAP UIDs above the last seen, Graph delta rounds) with `SyncSink::upsert_arrivals`; the store reports which rows are new, and unread Inbox mail from the last day is announced as `CoreEvent::NewMail` (never for a first sync, back-fill, "Load older" or a retried batch). The shell shows it (`notify.rs`: one D-Bus connection to `org.freedesktop.Notifications` on Linux, WinRT toasts on Windows, under the bundle identifier the installers put on the Start menu shortcut, or for dev builds `<identifier>.dev` registered under `HKCU\Software\Classes\AppUserModelId` so toasts say Tokushi, not PowerShell; several messages in one notification; not while the window is focused); clicking opens the message (`app://open`). Settings → Notifications: on/off (on by default), what to show (sender + subject + preview / sender + subject / count), accounts that notify, and a red dot on the tray icon (tooltip count on Windows): for new mail (default: mail that arrived while the window wasn't in front, cleared when it comes to the front or everything is read; `tray.rs` tracks it) or for any unread Inbox mail | In progress (toasts tried on Windows) |
 | 6 | Gmail OAuth: now part of C5 (Sign in with Google). Zoho OAuth | Later (Gmail: C5) |
-| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1 next |
+| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1 done 2026-11-29 (not yet tried against a live mailbox); C2 next |
 
 The detailed record of what was delivered is in **Delivered** at the end.
 
@@ -182,7 +182,7 @@ sign-in.
 ### UI (modelled on the new Outlook)
 
 - Mail / Calendar switch at the top of the sidebar (Ctrl+1 / Ctrl+2 as in
-  Outlook); the last view and date are remembered.
+  Outlook); the last view is remembered.
 - Sidebar: New event, mini month, calendars grouped by account with a
   checkbox in each calendar's colour (right-click: Colour, Show only this,
   Rename, Delete), Add calendar.
@@ -208,8 +208,8 @@ sign-in.
 
 | # | Phase | Status |
 |---|---|---|
-| C1 | Foundation, Microsoft 365 read-only: types, `CalendarProvider`, migration 023, calendar sync task and cache, Graph calendars and `calendarView`, `Calendars.ReadWrite` (sign-in-again prompt for existing accounts), Mail / Calendar switch, sidebar (mini month, calendars by account, show / hide, colours), Day / Work week / Week / Month, peek, demo calendars | Next |
-| C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars | |
+| C1 | Foundation, Microsoft 365 read-only: types, `CalendarProvider`, migration 023, calendar sync task and cache, Graph calendars and `calendarView`, `Calendars.ReadWrite` (sign-in-again prompt for existing accounts), Mail / Calendar switch, sidebar (mini month, calendars by account, show / hide, colours), Day / Work week / Week / Month, peek, demo calendars | ✅ Done 2026-11-29 (UI checked headless with mocked data; needs a live Microsoft 365 sign-in) |
+| C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars, the full event (description body) | Next |
 | C3 | Meetings (Graph): attendees with autocomplete (addresses from mail and `/me/people`), send / update / cancel invites, RSVP with a message, propose a new time, invite bar for Graph `eventMessage`s, Teams meeting toggle and Join, scheduling assistant (`getSchedule` free / busy grid) | |
 | C4 | CalDAV, Zoho first, then other IMAP accounts: `crates/caldav` (discovery, `PROPFIND` / `REPORT`, sync-collection or ctag + etag, iCalendar read / write, local recurrence expansion), editing and RSVP, iTIP invites by SMTP (`METHOD:REQUEST` / `REPLY` / `CANCEL`), invite bar for `text/calendar` parts | |
 | C5 | Sign in with Google (replaces phase 6): Gmail mail over IMAP + SMTP XOAUTH2 (the existing IMAP provider with a Google credential source) and calendars through Google Calendar API v3 (`syncToken`, Meet links from `conferenceData`). App-password Gmail accounts keep working and can switch | Needs the Google Cloud client (below) |
@@ -217,28 +217,53 @@ sign-in.
 
 Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
 
-### C1 tasks
+### C1 delivered
 
-1. `crates/core`: `calendar` module (types and DTOs exported to TS:
-   `Calendar`, `CalendarEvent`, `Attendee`, `ShowAs`, `EventResponse`),
-   `CalendarProvider` and `CalendarSink`, migration 023, store methods
-   (replace calendars, upsert / remove events, events in a range), the sync
-   task with window and cursor, `CoreEvent::CalendarChanged`, `MailService`
-   methods (`calendars`, `events(range, calendar ids)`, `event`,
-   `event_body`, `sync_calendars`), tests with a fake provider.
-2. `crates/graph`: `calendar.rs`: `/me/calendars` (`hexColor` / `color`,
-   `canEdit`, `isDefaultCalendar`, owner), `calendarView` pages with
-   `$select` and UTC, `changeKey` comparison, body on demand; tests on
-   recorded JSON like `tests.rs`.
-3. `crates/auth`: `Calendars.ReadWrite` in `GRAPH_SCOPES`, today's set
-   first in `OLDER_GRAPH_SCOPES`. A calendar 403 for a missing scope is an
-   `auth` error for the calendar only (mail keeps working); the sidebar
-   offers Sign in again.
-4. `src-tauri`: commands, `ProviderFactory::calendar`, bindings.
-5. `crates/demo`: fictional calendars and events, re-dated each launch.
-6. Frontend: Mail / Calendar switch, calendar store, sidebar, the four
-   views, peek; settings for first day of week and working hours can wait
-   for C6 (defaults from the locale).
+- **Core** (`crates/core/src/calendar/`): types (`Calendar`, `CalendarEvent`,
+  `RemoteEvent`, `Attendee`, `ShowAs`, `ResponseStatus`, ...),
+  `CalendarProvider` / `CalendarSink`, `SyncWindow` (90 days back, 550
+  ahead, moving daily), `tz.rs` (Windows → IANA from CLDR, local → UTC,
+  all-day dates from server instants). `sync.rs`: `CalendarManager`, one
+  task per account started next to the mail engine
+  (`MailService::start_account`, `ProviderFactory::calendar`, by default
+  `MailProvider::calendar()`); syncs at start, every 5–30 minutes (the mail
+  interval, clamped; manual accounts on request), on `sync_calendars`.
+  `StoreCalendarSink` skips events whose change key is unchanged and, after
+  a full listing, removes the ones not seen. A calendar that fails (one
+  shared with you you can't read) is skipped; the cycle fails only when the
+  list fails or every calendar did. Events: `calendar_status`,
+  `calendar_changed`.
+- **Store** (migration 023, `store/calendars.rs`): `calendars` (with the
+  cursor) and `calendar_events` (FK cascade from the calendar, which
+  cascades from the account); `events_between` for a range.
+- **Graph** (`crates/graph/src/calendar.rs`): `/me/calendars` (`hexColor`,
+  else the named colour), each calendar's `calendarView` over the window
+  with `$select` and `Prefer: outlook.timezone="UTC"`, 250 a page; all-day
+  events turned into floating dates through `originalStartTimeZone`. The
+  `GraphClient` is shared (cloned) with mail, so the 4-request limit covers
+  both. `Calendars.ReadWrite` added to the sign-in scopes; existing
+  accounts step down to the old set until they sign in again, and the
+  calendar sidebar offers **Sign in again** on an `auth` error.
+- **Commands**: `list_calendars`, `list_calendar_events(from, to)`,
+  `sync_calendars(account?)`, `get_calendar_statuses`.
+- **Demo**: `crates/demo/src/calendar.rs` (Outlook account only: Calendar,
+  a shared read-only team calendar, Personal), dated around this week.
+- **Frontend**: Mail / Calendar rail (`AppRail.svelte`, Ctrl+1 / Ctrl+2);
+  the calendar page sits over the mail panes, which stay mounted (`inert`).
+  `src/lib/stores/calendar.svelte.ts` (view, date, hidden calendars and
+  local colours in the `calendar_prefs` pref; reloads on
+  `calendar_changed`; syncs on opening, at most once a minute).
+  `src/lib/calendar/dates.ts` (local-time maths, first day of the week from
+  the locale, view ranges, titles), `layout.ts` (side-by-side columns in a
+  day by real times; lanes for all-day / multi-day and month rows),
+  `eventStyle.ts`. Components in `src/lib/components/calendar/`:
+  `CalendarPage`, `CalendarHeader` (Today, ‹ ›, Day / Work week / Week /
+  Month; Ctrl+Alt+1–4, Alt+← / →), `CalendarSidebar` + `MiniMonth`,
+  `TimeGrid`, `MonthView` ("+N more" opens the day), `EventPeek` (time,
+  repeats, location, Join via the link check, organizer, attendees and
+  responses, reminder, show as, private, categories, preview, calendar).
+  Tentative and unanswered events are hatched, free ones outlined,
+  cancelled and declined ones struck through.
 
 ### Sign in with Google (C5)
 

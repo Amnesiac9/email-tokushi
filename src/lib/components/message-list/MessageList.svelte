@@ -211,6 +211,7 @@
   // undoes the last delete / read change, Escape drops back to the open
   // message.
   function onKeydown(e: KeyboardEvent) {
+    if (uiStore.mode !== 'mail') return;
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
     if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !uiStore.settingsOpen) {
       e.preventDefault();

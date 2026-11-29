@@ -8,6 +8,9 @@ interface ListPrefs {
   collapsedGroups: string[];
 }
 
+/** Mail or Calendar (the switch on the left, Ctrl+1 / Ctrl+2). */
+export type AppMode = 'mail' | 'calendar';
+
 export type SettingsNav =
   | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts' | 'updates' }
   | { type: 'account'; accountId: string };
@@ -41,6 +44,8 @@ class UIStore {
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);
 
+  mode = $state<AppMode>('mail');
+
   settingsOpen = $state(false);
   settingsNav  = $state<SettingsNav>({ type: 'general', category: 'reading' });
 
@@ -58,6 +63,10 @@ class UIStore {
 
   toggleList() {
     this.listCollapsed = !this.listCollapsed;
+  }
+
+  setMode(mode: AppMode) {
+    this.mode = mode;
   }
 
   openSettings(nav?: SettingsNav) {
