@@ -61,7 +61,9 @@ Steps: `shot:NAME` (or `shot:NAME@x,y,w,h` to clip), `mail` / `calendar`
 JSON; `window.__calls` lists the backend commands the page called),
 `drag:SEL@dx,dy` (press, move by dx,dy px, release; `@dx,dy@px,py` grips
 at px%,py% of the element, e.g. `@0,48@50,95` for an event's bottom edge),
-`hold:SEL@dx,dy` + `release` (to screenshot mid-drag).
+`hold:SEL@dx,dy` + `release` (to screenshot mid-drag).  In an `eval:`
+step, `window.__emit(payload)` sends a core event to the page, e.g. a due
+reminder (see the top of `mock.js`).
 Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 `.msg-item` (message rows), `.ev.block` / `.ev.bar` (timed / all-day
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar
