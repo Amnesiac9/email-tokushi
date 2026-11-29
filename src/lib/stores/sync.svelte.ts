@@ -2,6 +2,7 @@ import { api, type CoreEvent, type SyncSettings, type SyncStatus } from '$lib/ap
 
 type FolderChanged  = Extract<CoreEvent, { type: 'folder_changed' }>;
 type FoldersChanged = Extract<CoreEvent, { type: 'folders_changed' }>;
+export type MarkReadProgress = Extract<CoreEvent, { type: 'mark_read_progress' }>;
 
 class SyncStore {
   statuses = $state<Record<string, SyncStatus>>({});
@@ -11,6 +12,7 @@ class SyncStore {
 
   private folderChangedCbs:  ((e: FolderChanged) => void)[]  = [];
   private foldersChangedCbs: ((e: FoldersChanged) => void)[] = [];
+  private markReadCbs:       ((e: MarkReadProgress) => void)[] = [];
   private initialized = false;
 
   async init(accountIds: string[]) {
@@ -27,6 +29,9 @@ class SyncStore {
           break;
         case 'folders_changed':
           this.foldersChangedCbs.forEach(cb => cb(event));
+          break;
+        case 'mark_read_progress':
+          this.markReadCbs.forEach(cb => cb(event));
           break;
       }
     });
@@ -106,6 +111,11 @@ class SyncStore {
   onFoldersChanged(cb: (e: FoldersChanged) => void): () => void {
     this.foldersChangedCbs.push(cb);
     return () => { this.foldersChangedCbs = this.foldersChangedCbs.filter(f => f !== cb); };
+  }
+
+  onMarkReadProgress(cb: (e: MarkReadProgress) => void): () => void {
+    this.markReadCbs.push(cb);
+    return () => { this.markReadCbs = this.markReadCbs.filter(f => f !== cb); };
   }
 }
 

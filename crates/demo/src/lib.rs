@@ -17,8 +17,8 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use tokushi_core::account::{preset_config, Account, ProviderKind, SyncLookback, SyncMode, SyncSettings};
 use tokushi_core::provider::{
-    FetchedBody, FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
-    SyncSink,
+    FetchedBody, FileAttachment, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage, RemoteMessage,
+    SyncRequest, SyncSink,
 };
 use tokushi_core::secrets::SecretStore;
 use tokushi_core::service::ProviderFactory;
@@ -337,10 +337,24 @@ impl MailProvider for DemoProvider {
         Ok(())
     }
 
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
-        if let Some(list) = self.lock().messages.get_mut(folder_id) {
-            list.iter_mut().for_each(|m| m.meta.flags.read = true);
+    /// One message at a time, slowly, like Outlook, so the progress shows.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()> {
+        let unread: Vec<String> = self.lock().messages.get(folder_id).map_or_else(Vec::new, |list| {
+            list.iter().filter(|m| !m.meta.flags.read).map(|m| m.meta.remote_id.clone()).collect()
+        });
+        let total = unread.len() as u32;
+        for (done, remote_id) in unread.into_iter().enumerate() {
+            if job.stopped() {
+                return Ok(());
+            }
+            job.report(done as u32, total);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let msg = MessageRef { folder_id: folder_id.to_string(), remote_id };
+            if let Ok(m) = self.lock().find(&msg) {
+                m.meta.flags.read = true;
+            }
         }
+        job.report(total, total);
         Ok(())
     }
 

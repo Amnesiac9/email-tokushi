@@ -72,7 +72,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
 | Threads | Conversation view (expand strip, replies from Sent inside the thread, "You replied on …" bar); replies quote the original Outlook-style; `data:` images (signatures) sent as inline `cid:` parts; Gmail Sent folder detected | ✅ Done 2026-11-27 (quoted replies not yet checked against a live send) |
 | Sidebar | Cross-account Favorites at the top (account label on each folder); All Inboxes (unified inbox, accounts chosen in Settings → Accounts); account order (drag in the sidebar, or Settings → Accounts); Pinned collapse remembered per account | ✅ Done 2026-11-27 |
-| Menus | Right-click menus (messages, conversation rows, folders, All Inboxes, accounts); folder "Mark all as read" (IMAP `STORE 1:* +FLAGS \\Seen`, Graph `$batch` PATCHes); line icons with per-folder colours; favorites shown under their account too; flagged rows highlighted (pinned not) | ✅ Done 2026-11-27 (Mark all as read not yet run against a live mailbox) |
+| Menus | Right-click menus (messages, conversation rows, folders, All Inboxes, accounts); folder "Mark all as read" (IMAP `STORE 1:* +FLAGS \\Seen`, Graph `$batch` PATCHes; in the background with progress and Stop since the Folders work); line icons with per-folder colours; favorites shown under their account too; flagged rows highlighted (pinned not) | ✅ Done 2026-11-27 (Mark all as read not yet run against a live mailbox) |
 | Compose 2 | Replies open over the whole reading pane (Outlook-style; split view remembered) with the quoted original shown read-only under the editor, exactly as it's sent (`get_reply_quote`); outgoing text colours normalised for light and dark readers; saved signatures cleaned the same way; prefs writes refused until prefs have loaded | ✅ Done 2026-11-27 |
 | Compose 3 | Cc / Bcc; file attachments (stored with the draft in `draft_attachments`; SMTP `multipart/mixed`, Graph file attachments with upload sessions over 3 MB); insert image / signature; Reply all and Forward (with the original's files); change From on any draft (signature swapped, old server copy deleted); one header row with Send; customisable reading-pane action bar; message To/Cc synced (migration 021) | ✅ Done 2026-11-27 (attachments and forwarding not yet tried against live mailboxes) |
 | Security | Email HTML cleaned with DOMParser (scripts, handlers, frames, objects, redirects, `javascript:` URLs removed); per-frame CSP (Tokushi scripts by nonce only, no network, remote images/CSS/fonts only when allowed); remote images blocked by default (Show images / Always from sender / setting); link address shown on hover; warning when a link's text names a different site; frames sandboxed without popups | ✅ Done 2026-11-27 (tested in-app with a hostile email and a local request logger) |
@@ -241,7 +241,14 @@ Behaviour worth knowing:
   force one fresh round after adding a synced field. Drafts keep the Graph message id in
   `drafts.remote_id`; replies are created with `createReply` (so Outlook
   threads them) and a saved draft is sent with `/send`. `429/503/504` are
-  retried using `Retry-After`. Sign-in asks for `Mail.ReadWrite`,
+  retried using `Retry-After`. Each account has at most 4 requests in
+  flight (`MAX_CONCURRENT` in `crates/graph/src/client.rs`; Outlook's
+  per-mailbox limit, where every request in a `$batch` counts).
+  **Mark all as read** runs in the background (`MailService::mark_folder_read`
+  returns once the cache is updated; `mark_read_progress` events, a Stop
+  button in the message list): Graph lists the unread ids newest first,
+  then PATCHes them in `$batch`es of 4 at most every 0.3 s (under 10,000
+  requests per 10 minutes), waiting out throttling. Sign-in asks for `Mail.ReadWrite`,
   `Mail.Send` and `MailboxSettings.ReadWrite`; IMAP/SMTP scopes are no
   longer requested.
 - **Outlook pins.** Graph has no pin property; Outlook pins by setting MAPI

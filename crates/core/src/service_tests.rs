@@ -20,6 +20,42 @@ impl EventSink for NoEvents {
     fn emit(&self, _: CoreEvent) {}
 }
 
+#[derive(Default)]
+struct Recorder(Mutex<Vec<CoreEvent>>);
+
+impl EventSink for Recorder {
+    fn emit(&self, event: CoreEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl Recorder {
+    /// `(done, total, finished, stopped, error)` of each Mark all as read event.
+    fn mark_read(&self) -> Vec<(u32, u32, bool, bool, Option<String>)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                CoreEvent::MarkReadProgress { done, total, finished, stopped, error, .. } => {
+                    Some((*done, *total, *finished, *stopped, error.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn until_finished(&self) -> (u32, u32, bool, bool, Option<String>) {
+        for _ in 0..200 {
+            if let Some(last) = self.mark_read().into_iter().find(|e| e.2) {
+                return last;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("Mark all as read never finished");
+    }
+}
+
 /// Reports land in the folder asked for unless `files_in` says otherwise
 /// (Graph may file phishing elsewhere); ids change with every move.
 #[derive(Default)]
@@ -32,6 +68,8 @@ struct FakeProvider {
     folders:    Mutex<Vec<Folder>>,
     /// `delete_folder` calls: (folder, trash).
     deleted:    Mutex<Vec<(String, Option<String>)>>,
+    /// Mark all as read goes on (1 of 10 done) until it's stopped.
+    slow_mark_read: bool,
 }
 
 impl FakeProvider {
@@ -81,7 +119,16 @@ impl MailProvider for FakeProvider {
     }
     async fn fetch_body(&self, _: &MessageRef) -> Result<FetchedBody> { unimplemented!() }
     async fn set_flag(&self, _: &MessageRef, _: FlagChange) -> Result<()> { Ok(()) }
-    async fn mark_folder_read(&self, _: &str) -> Result<()> { Ok(()) }
+    async fn mark_folder_read(&self, _: &str, job: &dyn JobProgress) -> Result<()> {
+        while self.slow_mark_read && !job.stopped() {
+            job.report(1, 10);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if !self.slow_mark_read {
+            job.report(3, 3);
+        }
+        Ok(())
+    }
     async fn move_message(&self, msg: &MessageRef, to: &str) -> Result<Option<String>> {
         Ok(Some(format!("{}@{to}", msg.remote_id)))
     }
@@ -141,6 +188,15 @@ fn remote(id: &str) -> RemoteMessage {
 
 /// Account "a" with `folders`, one message in `in_folder`; returns its local id.
 async fn setup(provider: FakeProvider, folders: &[Folder], in_folder: &str) -> (MailService, Arc<FakeProvider>, i64) {
+    setup_with_events(provider, folders, in_folder, Arc::new(NoEvents)).await
+}
+
+async fn setup_with_events(
+    provider: FakeProvider,
+    folders: &[Folder],
+    in_folder: &str,
+    events: Arc<dyn EventSink>,
+) -> (MailService, Arc<FakeProvider>, i64) {
     let store = Store::in_memory().await.unwrap();
     store
         .insert_account(&Account {
@@ -156,7 +212,7 @@ async fn setup(provider: FakeProvider, folders: &[Folder], in_folder: &str) -> (
     store.upsert_remote("a", in_folder, &[remote("1")]).await.unwrap();
     let id = store.list_messages("a", in_folder, MessageQuery::default(), 0, 10).await.unwrap()[0].id;
     let provider = Arc::new(provider);
-    let service = MailService::new(store, Arc::new(NoEvents), Arc::new(MemorySecrets::default()), Arc::new(Factory(provider.clone())));
+    let service = MailService::new(store, events, Arc::new(MemorySecrets::default()), Arc::new(Factory(provider.clone())));
     (service, provider, id)
 }
 
@@ -279,6 +335,33 @@ async fn a_bad_report_address_is_refused_before_reporting() {
     let err = service.report_message(id, ReportKind::Phishing).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(provider.reports.lock().unwrap().is_empty() && provider.sent.lock().unwrap().is_empty());
+}
+
+// ── Mark all as read ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn mark_all_read_runs_in_the_background_and_reports_back() {
+    let events = Arc::new(Recorder::default());
+    let (service, _, id) = setup_with_events(FakeProvider::default(), &standard_folders(), "INBOX", events.clone()).await;
+
+    service.mark_folder_read("a", "INBOX").await.unwrap();
+    assert!(service.store().message(id).await.unwrap().unwrap().summary.is_read, "the cache at once");
+    assert_eq!(events.until_finished().await, (3, 3, true, false, None));
+    assert_eq!(events.mark_read()[0], (0, 0, false, false, None), "shown as started right away");
+}
+
+#[tokio::test]
+async fn mark_all_read_stops_when_asked_and_runs_once_per_folder() {
+    let events = Arc::new(Recorder::default());
+    let provider = FakeProvider { slow_mark_read: true, ..Default::default() };
+    let (service, _, _) = setup_with_events(provider, &standard_folders(), "INBOX", events.clone()).await;
+
+    service.mark_folder_read("a", "INBOX").await.unwrap();
+    service.mark_folder_read("a", "INBOX").await.unwrap(); // already running: no second job
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    service.stop_mark_folder_read("a", "INBOX");
+    assert_eq!(events.until_finished().await, (1, 10, true, true, None));
+    assert_eq!(events.mark_read().iter().filter(|e| e.2).count(), 1);
 }
 
 // ── Folder management ────────────────────────────────────────────────────────

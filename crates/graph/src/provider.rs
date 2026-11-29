@@ -1,7 +1,8 @@
 //! [`MailProvider`] over Microsoft Graph (Outlook.com / Microsoft 365).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
@@ -9,13 +10,13 @@ use serde_json::json;
 use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, MailProvider, MessageRef, OutgoingMessage,
-    RemoteMessage, Reported, SyncRequest, SyncSink,
+    CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, JobProgress, MailProvider, MessageRef,
+    OutgoingMessage, RemoteMessage, Reported, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
-use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet};
+use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet, MAX_CONCURRENT};
 use crate::model::{
     file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
     unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
@@ -41,6 +42,11 @@ const MAX_INLINE_UPLOAD: usize = 3_000_000;
 const MAX_SIMPLE_FILE: usize = 3 * 1024 * 1024;
 /// Upload session chunk: a multiple of 320 KiB, under 4 MB.
 const UPLOAD_CHUNK: usize = 10 * 320 * 1024;
+/// Least time between "mark read" batches: 4 requests per 0.3 s is about
+/// 13 a second, under Outlook's 10,000 per 10 minutes with room for sync.
+const MARK_READ_PACE: Duration = Duration::from_millis(300);
+/// Throttled batches in a row before Mark all as read gives up.
+const MAX_THROTTLED_ROUNDS: u32 = 10;
 
 pub struct GraphProvider {
     client:     GraphClient,
@@ -297,10 +303,18 @@ impl GraphProvider {
     }
 }
 
+/// What one `$batch` of "mark read" PATCHes did.
+struct BatchOutcome {
+    /// Throttled: try these again.
+    retry:       Vec<String>,
+    /// Refused for good (gone ones count as done).
+    failed:      u32,
+    /// The longest `Retry-After` (seconds) among the throttled ones.
+    retry_after: Option<u64>,
+}
+
 impl GraphProvider {
-    /// One `$batch` of "mark read" PATCHes; returns the ids to retry
-    /// (throttled).  Messages that are gone are skipped.
-    async fn batch_mark_read(&self, ids: &[String]) -> Result<Vec<String>> {
+    async fn batch_mark_read(&self, ids: &[String]) -> Result<BatchOutcome> {
         let requests: Vec<serde_json::Value> = ids
             .iter()
             .enumerate()
@@ -314,22 +328,46 @@ impl GraphProvider {
                 })
             })
             .collect();
-        let response = self.client.post("/$batch", &json!({ "requests": requests })).await?;
-        let mut retry = Vec::new();
-        let mut failed = 0;
-        for r in response.as_ref().and_then(|v| v["responses"].as_array()).into_iter().flatten() {
-            let Some(i) = r["id"].as_str().and_then(|i| i.parse::<usize>().ok()) else { continue };
-            match r["status"].as_u64().unwrap_or(0) {
-                200..=299 | 404 => {}
-                429 | 503 | 504 => retry.extend(ids.get(i).cloned()),
-                _ => failed += 1,
+        let responses = self.client.batch(&requests).await?;
+        Ok(batch_outcome(ids, &responses))
+    }
+}
+
+/// Sort a `$batch`'s responses: done (or gone), to retry, or refused.  A
+/// request missing from the responses is retried.
+fn batch_outcome(ids: &[String], responses: &[serde_json::Value]) -> BatchOutcome {
+    let mut answered = vec![false; ids.len()];
+    let mut out = BatchOutcome { retry: Vec::new(), failed: 0, retry_after: None };
+    for r in responses {
+        let Some(i) = r["id"].as_str().and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < ids.len()) else { continue };
+        answered[i] = true;
+        match r["status"].as_u64().unwrap_or(0) {
+            200..=299 | 404 => {}
+            429 | 503 | 504 => {
+                out.retry.push(ids[i].clone());
+                let after = r["headers"]["Retry-After"].as_str().and_then(|s| s.trim().parse::<u64>().ok());
+                out.retry_after = out.retry_after.max(after);
+            }
+            status => {
+                tracing::warn!(status, "a message couldn't be marked as read");
+                out.failed += 1;
             }
         }
-        if failed > 0 {
-            tracing::warn!(failed, "some messages couldn't be marked as read");
-        }
-        Ok(retry)
     }
+    out.retry.extend(ids.iter().zip(&answered).filter(|(_, a)| !**a).map(|(id, _)| id.clone()));
+    out
+}
+
+/// Wait `total`, but return `false` as soon as the job is stopped.
+async fn pause(job: &dyn JobProgress, total: Duration) -> bool {
+    let until = Instant::now() + total;
+    while Instant::now() < until {
+        if job.stopped() {
+            return false;
+        }
+        tokio::time::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))).await;
+    }
+    !job.stopped()
 }
 
 /// A listed attachment the user can open: a file or an attached item (not an
@@ -561,34 +599,73 @@ impl MailProvider for GraphProvider {
         self.client.patch(&format!("/me/messages/{}", segment(&msg.remote_id)), &patch).await
     }
 
-    /// Graph has no "mark all read": list the unread messages, then PATCH
-    /// them in `$batch` requests of 20 (retrying throttled ones).
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
+    /// Graph has no "mark all read": list the unread messages (newest first,
+    /// so the mail on screen goes first), then PATCH them a `$batch` of
+    /// [`MAX_CONCURRENT`] at a time, paced to stay under Outlook's 10,000
+    /// requests per 10 minutes, waiting out throttling as long as Graph asks.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()> {
         let mut ids: Vec<String> = Vec::new();
+        // `$orderby` needs its property in `$filter`, first.
         let mut next = Some(url_with(
             &format!("/me/mailFolders/{}/messages", segment(folder_id)),
-            &[("$filter", "isRead eq false"), ("$select", "id"), ("$top", "200")],
+            &[
+                ("$filter", "receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false"),
+                ("$orderby", "receivedDateTime desc"),
+                ("$select", "id"),
+                ("$top", "1000"),
+            ],
         ));
         while let Some(url) = next.take() {
-            let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
-            ids.extend(page.value.iter().filter_map(|m| m["id"].as_str().map(String::from)));
-            next = page.next_link;
-        }
-        let mut pending = ids;
-        for round in 0..4 {
-            if pending.is_empty() {
+            if job.stopped() {
                 return Ok(());
             }
-            if round > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(2 << round)).await;
-            }
-            let mut retry = Vec::new();
-            for chunk in pending.chunks(20) {
-                retry.extend(self.batch_mark_read(chunk).await?);
-            }
-            pending = retry;
+            let page: Page<serde_json::Value> = get(&self.client, &url, &[]).await?;
+            ids.extend(page.value.iter().filter_map(|m| m["id"].as_str().map(String::from)));
+            job.report(0, ids.len() as u32);
+            next = page.next_link;
         }
-        Err(anyhow!("{} messages couldn't be marked as read; try again later", pending.len()))
+
+        let total = ids.len() as u32;
+        let mut pending: VecDeque<String> = ids.into();
+        let (mut done, mut failed, mut throttled_rounds) = (0u32, 0u32, 0u32);
+        let mut last_batch: Option<Instant> = None;
+        while !pending.is_empty() {
+            if let Some(at) = last_batch {
+                tokio::time::sleep(MARK_READ_PACE.saturating_sub(at.elapsed())).await;
+            }
+            if job.stopped() {
+                return Ok(());
+            }
+            last_batch = Some(Instant::now());
+            let chunk: Vec<String> = pending.drain(..pending.len().min(MAX_CONCURRENT)).collect();
+            let outcome = self.batch_mark_read(&chunk).await?;
+            done += (chunk.len() - outcome.retry.len()) as u32;
+            failed += outcome.failed;
+            job.report(done, total);
+            if outcome.retry.is_empty() {
+                throttled_rounds = 0;
+                continue;
+            }
+            throttled_rounds += 1;
+            let left = pending.len() + outcome.retry.len();
+            if throttled_rounds > MAX_THROTTLED_ROUNDS {
+                return Err(anyhow!(MailError::Network(format!(
+                    "Outlook is limiting requests right now, so {left} messages are still unread. Try again later."
+                ))));
+            }
+            for id in outcome.retry.into_iter().rev() {
+                pending.push_front(id);
+            }
+            let wait = outcome.retry_after.unwrap_or(1 << throttled_rounds.min(5)).min(60);
+            tracing::debug!(wait, left, "mark all as read throttled; waiting");
+            if !pause(job, Duration::from_secs(wait)).await {
+                return Ok(());
+            }
+        }
+        if failed > 0 {
+            return Err(anyhow!("{failed} messages couldn't be marked as read"));
+        }
+        Ok(())
     }
 
     /// Immutable ids normally survive the move; the response says for sure.
@@ -762,6 +839,21 @@ impl MailProvider for GraphProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_responses_sort_into_done_retry_and_failed() {
+        let ids: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        let responses = [
+            json!({ "id": "0", "status": 200 }),
+            json!({ "id": "1", "status": 429, "headers": { "Retry-After": "7" } }),
+            json!({ "id": "2", "status": 400 }),
+            json!({ "id": "4", "status": 404 }),
+            // "3" never answered
+        ];
+        let out = batch_outcome(&ids, &responses);
+        assert_eq!(out.retry, ["b", "d"]);
+        assert_eq!((out.failed, out.retry_after), (1, Some(7)));
+    }
 
     #[test]
     fn lists_files_and_items_but_not_inline_images() {

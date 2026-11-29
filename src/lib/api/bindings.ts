@@ -29,8 +29,13 @@ export const commands = {
 	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
 	/**  Every cached message of a conversation (Sent included), newest first. */
 	listConversation: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation", { accountId, conversationId }, options),
-	/**  Mark every message in a folder read (cache and server). */
+	/**
+	 *  Mark every message in a folder read: the cache now, the server in the
+	 *  background (`mark_read_progress` events).
+	 */
 	markFolderRead: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_folder_read", { accountId, folderId }, options),
+	/**  Stop marking a folder read on the server (what's done stays done). */
+	stopMarkFolderRead: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_mark_folder_read", { accountId, folderId }, options),
 	/**  Create a folder under `parent_id` (top level when null); returns its id. */
 	createFolder: (accountId: string, parentId: string | null, name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_folder", { accountId, parentId, name }, options),
 	/**  Rename a folder; returns the folders whose ids changed with it (IMAP). */
@@ -179,7 +184,13 @@ export type CoreEvent =
  *  changed (an IMAP folder renamed or moved), so the UI can carry their
  *  settings over before it sees the new list.
  */
-{ type: "folders_changed"; account_id: string; renamed?: FolderIdChange[] };
+{ type: "folders_changed"; account_id: string; renamed?: FolderIdChange[] } | 
+/**
+ *  Mark all as read is running on the server: `done` of `total`
+ *  messages (`total` grows while they're counted).  The last one has
+ *  `finished`, with `stopped` (the user's Stop) or `error`.
+ */
+{ type: "mark_read_progress"; account_id: string; folder_id: string; done: number; total: number; finished: boolean; stopped: boolean; error: string | null };
 
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message

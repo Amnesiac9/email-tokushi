@@ -49,6 +49,24 @@ pub struct FileAttachment {
     pub data:         Vec<u8>,
 }
 
+/// A long provider operation reports through this, and checks it to stop
+/// when the user asks.
+pub trait JobProgress: Send + Sync {
+    /// `done` of `total` items (`total` may grow while it's still counting).
+    fn report(&self, done: u32, total: u32);
+    fn stopped(&self) -> bool;
+}
+
+/// For callers that don't follow progress (tests, one-off use).
+pub struct NoProgress;
+
+impl JobProgress for NoProgress {
+    fn report(&self, _done: u32, _total: u32) {}
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
 fn folders_unsupported() -> anyhow::Error {
     anyhow::anyhow!(crate::MailError::Invalid("This account can't change its folders".into()))
 }
@@ -299,8 +317,10 @@ pub trait MailProvider: Send + Sync {
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()>;
 
     /// Mark every message in a folder read on the server (including mail
-    /// outside the sync window).
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()>;
+    /// outside the sync window).  Can take long (Graph sets each message on
+    /// its own): report progress, and return early (`Ok`) once
+    /// `job.stopped()`.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()>;
 
     /// Move to another folder.  Returns the message's id there when the
     /// provider knows it (Graph: the same immutable id); `None` otherwise.

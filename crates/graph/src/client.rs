@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokushi_core::provider::{Credential, CredentialSource};
 use tokushi_core::MailError;
 
@@ -19,6 +20,10 @@ const PREFER_IMMUTABLE_IDS: &str = r#"IdType="ImmutableId""#;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RETRIES: u32 = 4;
 const MAX_RETRY_WAIT: u64 = 60;
+/// Requests one account has in flight at once.  Outlook allows an app 4 per
+/// mailbox and refuses more with 429 `ApplicationThrottled`
+/// ("MailboxConcurrency"); each request inside a `$batch` counts.
+pub const MAX_CONCURRENT: usize = 4;
 
 /// A failed Graph request.  Attached as context to the [`MailError`] that
 /// classifies it, so callers can inspect the status (e.g. 410 for an expired
@@ -92,6 +97,8 @@ fn path_only(url: &str) -> &str {
 pub struct GraphClient {
     http:        reqwest::Client,
     credentials: Arc<dyn CredentialSource>,
+    /// One permit per request in flight (see [`MAX_CONCURRENT`]).
+    permits:     Semaphore,
 }
 
 impl GraphClient {
@@ -100,7 +107,13 @@ impl GraphClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("reqwest client");
-        Self { http, credentials }
+        Self { http, credentials, permits: Semaphore::new(MAX_CONCURRENT) }
+    }
+
+    /// Wait for room for `requests` more requests (a `$batch` counts each).
+    async fn permit(&self, requests: usize) -> SemaphorePermit<'_> {
+        let n = requests.clamp(1, MAX_CONCURRENT) as u32;
+        self.permits.acquire_many(n).await.expect("the semaphore is never closed")
     }
 
     async fn token(&self) -> Result<String> {
@@ -114,16 +127,27 @@ impl GraphClient {
 
     /// Send a request; `Ok(None)` for empty (202/204) responses.
     pub async fn request(&self, method: Method, url: &str, body: Option<&Value>, prefer: &[&str]) -> Result<Option<Value>> {
+        self.send(method, url, body, prefer, 1).await
+    }
+
+    /// POST a `$batch` of `requests` (at most [`MAX_CONCURRENT`], which Graph
+    /// runs side by side); returns its `responses`.
+    pub async fn batch(&self, requests: &[Value]) -> Result<Vec<Value>> {
+        let body = serde_json::json!({ "requests": requests });
+        let response = self.send(Method::POST, "/$batch", Some(&body), &[], requests.len()).await?;
+        Ok(response.and_then(|mut v| v["responses"].as_array_mut().map(std::mem::take)).unwrap_or_default())
+    }
+
+    /// `weight`: how many requests this counts as (a `$batch`: its size).
+    async fn send(&self, method: Method, url: &str, body: Option<&Value>, prefer: &[&str], weight: usize) -> Result<Option<Value>> {
         let full = if url.starts_with("https://") { url.to_string() } else { format!("{GRAPH}{url}") };
         let prefer = std::iter::once(PREFER_IMMUTABLE_IDS).chain(prefer.iter().copied()).collect::<Vec<_>>().join(", ");
 
         let mut attempt = 0;
         loop {
-            let mut req = self
-                .http
-                .request(method.clone(), &full)
-                .bearer_auth(self.token().await?)
-                .header("Prefer", &prefer);
+            let token = self.token().await?;
+            let permit = self.permit(weight).await;
+            let mut req = self.http.request(method.clone(), &full).bearer_auth(token).header("Prefer", &prefer);
             if let Some(body) = body {
                 req = req.json(body);
             }
@@ -137,12 +161,14 @@ impl GraphClient {
             if throttled && attempt < MAX_RETRIES {
                 let wait = retry_after(&resp).unwrap_or(1 << attempt).min(MAX_RETRY_WAIT);
                 tracing::debug!(status = status.as_u16(), wait, url = path_only(&full), "Graph throttled; retrying");
+                drop(permit); // others may go meanwhile
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 attempt += 1;
                 continue;
             }
 
             let bytes = resp.bytes().await.map_err(network)?;
+            drop(permit);
             if !status.is_success() {
                 let e = response_error(status.as_u16(), &String::from_utf8_lossy(&bytes));
                 return Err(e.context(format!("{method} {}", path_only(&full))));
@@ -159,9 +185,12 @@ impl GraphClient {
     /// GET raw bytes (an attachment's `$value`).
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
         let full = if url.starts_with("https://") { url.to_string() } else { format!("{GRAPH}{url}") };
-        let resp = self.http.get(&full).bearer_auth(self.token().await?).send().await.map_err(network)?;
+        let token = self.token().await?;
+        let permit = self.permit(1).await;
+        let resp = self.http.get(&full).bearer_auth(token).send().await.map_err(network)?;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(network)?;
+        drop(permit);
         if !status.is_success() {
             let e = response_error(status.as_u16(), &String::from_utf8_lossy(&bytes));
             return Err(e.context(format!("GET {}", path_only(&full))));
@@ -173,6 +202,7 @@ impl GraphClient {
     /// carries its own authorisation, so no bearer token is sent).
     pub async fn upload_chunk(&self, upload_url: &str, chunk: Vec<u8>, start: usize, total: usize) -> Result<()> {
         let end = start + chunk.len() - 1;
+        let _permit = self.permit(1).await;
         let resp = self
             .http
             .put(upload_url)

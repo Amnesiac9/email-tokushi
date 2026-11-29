@@ -179,11 +179,19 @@ pub async fn get_reply_quote(state: State<'_, AppState>, message_id: i64) -> Res
     state.service.reply_quote(message_id).await
 }
 
-/// Mark every message in a folder read (cache and server).
+/// Mark every message in a folder read: the cache now, the server in the
+/// background (`mark_read_progress` events).
 #[tauri::command]
 #[specta::specta]
 pub async fn mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
     state.service.mark_folder_read(&account_id, &folder_id).await
+}
+
+/// Stop marking a folder read on the server (what's done stays done).
+#[tauri::command]
+#[specta::specta]
+pub fn stop_mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) {
+    state.service.stop_mark_folder_read(&account_id, &folder_id);
 }
 
 /// Create a folder under `parent_id` (top level when null); returns its id.

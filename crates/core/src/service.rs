@@ -2,6 +2,7 @@
 //! to one method here.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
@@ -9,7 +10,9 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
-use crate::provider::{format_addresses, parse_addresses, FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage};
+use crate::provider::{
+    format_addresses, parse_addresses, FileAttachment, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage,
+};
 use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
@@ -37,6 +40,69 @@ pub struct MailService {
     /// Serialises server draft uploads, so quick successive saves of one
     /// draft update a single server copy instead of creating several.
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
+    /// Folders being marked read on the server.
+    read_jobs: ReadJobs,
+}
+
+/// (account, folder) → its Mark all as read job.
+type ReadJobs = Arc<std::sync::Mutex<HashMap<(String, String), Arc<ReadJob>>>>;
+
+/// Mark all as read running on the server: reports progress as events (a
+/// few a second at most) and carries the user's Stop.
+struct ReadJob {
+    events:     Arc<dyn EventSink>,
+    account_id: String,
+    folder_id:  String,
+    stop:       AtomicBool,
+    /// Last `(done, total)` reported, and when an event last went out.
+    state:      std::sync::Mutex<(u32, u32, Option<std::time::Instant>)>,
+}
+
+impl ReadJob {
+    const EVENT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    fn new(events: Arc<dyn EventSink>, account_id: &str, folder_id: &str) -> Self {
+        Self {
+            events,
+            account_id: account_id.to_string(),
+            folder_id: folder_id.to_string(),
+            stop: AtomicBool::new(false),
+            state: Default::default(),
+        }
+    }
+
+    fn emit(&self, done: u32, total: u32, finished: bool, error: Option<String>) {
+        self.events.emit(CoreEvent::MarkReadProgress {
+            account_id: self.account_id.clone(),
+            folder_id: self.folder_id.clone(),
+            done,
+            total,
+            finished,
+            stopped: finished && self.stopped(),
+            error,
+        });
+    }
+
+    fn finish(&self, error: Option<String>) {
+        let (done, total, _) = *self.state.lock().unwrap();
+        self.emit(done, total, true, error);
+    }
+}
+
+impl JobProgress for ReadJob {
+    fn report(&self, done: u32, total: u32) {
+        let mut state = self.state.lock().unwrap();
+        let due = state.2.is_none_or(|at| at.elapsed() >= Self::EVENT_EVERY);
+        *state = (done, total, if due { Some(std::time::Instant::now()) } else { state.2 });
+        drop(state);
+        if due {
+            self.emit(done, total, false, None);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 impl MailService {
@@ -55,6 +121,7 @@ impl MailService {
             providers: RwLock::new(HashMap::new()),
             sync,
             draft_uploads: Arc::default(),
+            read_jobs: Arc::default(),
         }
     }
 
@@ -568,14 +635,50 @@ impl MailService {
     }
 
     /// Mark everything in a folder read: the cache (and its unread badge)
-    /// at once, then the server.
+    /// at once, then the server in the background, which can take long
+    /// (Outlook sets each message on its own).  Progress and the outcome
+    /// arrive as [`CoreEvent::MarkReadProgress`]; [`Self::stop_mark_folder_read`]
+    /// ends it early.  A folder already being marked isn't started again.
     pub async fn mark_folder_read(&self, account_id: &str, folder_id: &str) -> ApiResult<()> {
         self.store.mark_folder_read(account_id, folder_id).await?;
         self.store.set_folder_unread(account_id, folder_id, 0).await?;
         self.folder_changed(account_id, folder_id);
         let provider = self.provider(account_id).await?;
-        provider.mark_folder_read(folder_id).await?;
+
+        let key = (account_id.to_string(), folder_id.to_string());
+        let job = Arc::new(ReadJob::new(self.events.clone(), account_id, folder_id));
+        {
+            let mut jobs = self.read_jobs.lock().unwrap();
+            if jobs.contains_key(&key) {
+                return Ok(());
+            }
+            jobs.insert(key.clone(), job.clone());
+        }
+        job.report(0, 0);
+        let (store, jobs) = (self.store.clone(), self.read_jobs.clone());
+        tokio::spawn(async move {
+            let result = provider.mark_folder_read(&key.1, job.as_ref()).await;
+            jobs.lock().unwrap().remove(&key);
+            if result.is_ok() && !job.stopped() {
+                // The server's count is 0 now too (until the next sync says otherwise).
+                if let Err(e) = store.set_folder_unread(&key.0, &key.1, 0).await {
+                    tracing::debug!(error = %e, "couldn't reset the folder's unread count");
+                }
+            }
+            if let Err(e) = &result {
+                tracing::warn!(folder = %key.1, error = %format!("{e:#}"), "mark all as read failed");
+            }
+            job.finish(result.err().map(|e| ApiError::from(e).message));
+        });
         Ok(())
+    }
+
+    /// Stop marking a folder read (what's done stays done).
+    pub fn stop_mark_folder_read(&self, account_id: &str, folder_id: &str) {
+        let key = (account_id.to_string(), folder_id.to_string());
+        if let Some(job) = self.read_jobs.lock().unwrap().get(&key) {
+            job.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Move to Trash, or delete permanently when already in Trash (or there is

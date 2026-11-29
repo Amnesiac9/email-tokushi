@@ -20,6 +20,18 @@ pub enum CoreEvent {
         #[serde(default)]
         renamed:    Vec<FolderIdChange>,
     },
+    /// Mark all as read is running on the server: `done` of `total`
+    /// messages (`total` grows while they're counted).  The last one has
+    /// `finished`, with `stopped` (the user's Stop) or `error`.
+    MarkReadProgress {
+        account_id: String,
+        folder_id:  String,
+        done:       u32,
+        total:      u32,
+        finished:   bool,
+        stopped:    bool,
+        error:      Option<String>,
+    },
 }
 
 /// Where the core sends events (the Tauri shell forwards them to the webview).

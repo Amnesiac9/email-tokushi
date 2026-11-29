@@ -47,6 +47,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             list_messages,
             list_conversation,
             mark_folder_read,
+            stop_mark_folder_read,
             create_folder,
             rename_folder,
             move_folder,

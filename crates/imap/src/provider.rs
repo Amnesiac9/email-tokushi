@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tokushi_core::account::ServerConfig;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, Reported,
-    SyncRequest, SyncSink,
+    CredentialSource, FetchedBody, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage, RemoteMessage,
+    Reported, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageAttachment, ReportKind};
 use tokushi_core::MailError;
@@ -24,6 +24,8 @@ use crate::{folders, idle, smtp, sync};
 const LIST_TIMEOUT:  Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Flagging every message of a big folder at once.
+const MARK_READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// Deleting a folder moves all of its mail to Trash first.
 const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -220,28 +222,32 @@ impl MailProvider for ImapProvider {
         .await
     }
 
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
+    /// One command for the whole folder, so progress is just before and after.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()> {
         let folder = folder_id.to_string();
-        self.run(WRITE_TIMEOUT, |s| {
-            let folder = folder.clone();
-            Box::pin(async move {
-                let mailbox = s.select(&folder).await.context("SELECT")?;
-                if mailbox.exists == 0 {
-                    return Ok(());
-                }
-                let responses = s
-                    .uid_store("1:*", "+FLAGS.SILENT (\\Seen)")
-                    .await
-                    .context("UID STORE")?
-                    .collect::<Vec<_>>()
-                    .await;
-                for r in responses {
-                    r.context("UID STORE")?;
-                }
-                Ok(())
+        let total = self
+            .run(MARK_READ_TIMEOUT, |s| {
+                let folder = folder.clone();
+                Box::pin(async move {
+                    let mailbox = s.select(&folder).await.context("SELECT")?;
+                    if mailbox.exists == 0 {
+                        return Ok(0);
+                    }
+                    let responses = s
+                        .uid_store("1:*", "+FLAGS.SILENT (\\Seen)")
+                        .await
+                        .context("UID STORE")?
+                        .collect::<Vec<_>>()
+                        .await;
+                    for r in responses {
+                        r.context("UID STORE")?;
+                    }
+                    Ok(mailbox.exists)
+                })
             })
-        })
-        .await
+            .await?;
+        job.report(total, total);
+        Ok(())
     }
 
     /// The new UID isn't reported (no COPYUID from async-imap), so `None`.

@@ -59,7 +59,7 @@ fn msg(i: u32) -> RemoteMessage {
 impl MailProvider for FakeProvider {
     async fn verify(&self) -> Result<()> { Ok(()) }
 
-    async fn mark_folder_read(&self, _folder_id: &str) -> Result<()> { Ok(()) }
+    async fn mark_folder_read(&self, _folder_id: &str, _job: &dyn crate::provider::JobProgress) -> Result<()> { Ok(()) }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
         Ok(vec![folder("INBOX", Some("Inbox")), folder("Archive", None)])
