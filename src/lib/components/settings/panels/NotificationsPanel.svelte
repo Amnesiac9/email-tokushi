@@ -25,8 +25,7 @@
       <div class="setting-info">
         <span class="setting-label">Desktop notifications</span>
         <span class="setting-desc">
-          Show a notification when mail arrives in an Inbox, unless Tokushi's window is in front. Clicking
-          it opens the message.
+          Show a notification when mail arrives in an Inbox. Ignored if the window is already focused.
         </span>
       </div>
       <div class="setting-control">
@@ -63,7 +62,7 @@
   {#if accountStore.accounts.length > 1}
     <section class="setting-group">
       <h3 class="group-title">Accounts</h3>
-      <p class="group-desc">Accounts whose new mail shows notifications and counts toward the tray icon's dot.</p>
+      <p class="group-desc">Enable to show mail notifications and tray dot for unread mail.</p>
       {#each accountStore.accounts as account (account.id)}
         <div class="setting-row">
           <div class="setting-info">
@@ -115,8 +114,8 @@
         <span class="setting-label">Show the dot</span>
         <span class="setting-desc">
           {settingsStore.general.trayDot === 'new'
-            ? "When mail arrives while Tokushi's window isn't in front. It goes away when you bring the window to the front."
-            : 'Whenever an Inbox has unread mail, until it has all been read.'}
+            ? "When mail arrives while Tokushi's window isn't focused. Cleared on focus."
+            : 'Whenever an Inbox has any unread mail.'}
         </span>
       </div>
       <div class="setting-control">
