@@ -1,6 +1,7 @@
 <script lang="ts">
   import AppShell from '$lib/components/layout/AppShell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
   import { api } from '$lib/api';
   import { DEFAULT_THEME } from '$lib/themes';
 
@@ -14,6 +15,12 @@
   $effect(() => {
     const dark = settingsStore.general.appTheme === 'system' ? null : settingsStore.appDark;
     api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
+  });
+
+  // Unread dot on the tray icon.
+  $effect(() => {
+    const count = settingsStore.general.trayUnread ? folderStore.notifyUnread : 0;
+    api.setTrayUnread(count).catch(e => console.error('Failed to update the tray icon:', e));
   });
 
   /** Ctrl+Q quits, even when closing the window only hides it in the tray. */

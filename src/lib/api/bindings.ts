@@ -124,12 +124,19 @@ export const commands = {
 	 *  `prefers-color-scheme` (what the System mode follows).
 	 */
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
+	/**
+	 *  Unread Inbox mail in the accounts that notify: a dot on the tray icon
+	 *  (0 removes it) and the count in its tooltip.
+	 */
+	setTrayUnread: (count: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_tray_unread", { count }, options),
 	/**  Quit, even when closing the window would only hide it. */
 	quitApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit_app", undefined, options),
 };
 
 /* Constants */
 export const CORE_EVENT = "core://event" as const;
+
+export const OPEN_EVENT = "app://open" as const;
 
 /* Types */
 export type Account = {
@@ -171,7 +178,12 @@ export type CoreEvent =
 /**  Cached messages in a folder were added, removed, or changed. */
 { type: "folder_changed"; account_id: string; folder_id: string; new_messages: number } | 
 /**  The folder list of an account changed. */
-{ type: "folders_changed"; account_id: string };
+{ type: "folders_changed"; account_id: string } | 
+/**
+ *  Unread mail just arrived in an account's Inbox (not mail downloaded by
+ *  a first sync, a back-fill or "Load older"), for notifications.
+ */
+{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] };
 
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message
@@ -346,6 +358,16 @@ export type MessageTags = {
 	tags: string[],
 };
 
+/**  A message announced by [`CoreEvent::NewMail`]. */
+export type NewMessage = {
+	/**  Local message id. */
+	id: number,
+	from_name: string,
+	from_address: string,
+	subject: string,
+	preview: string,
+};
+
 /**  Input for adding a password-authenticated (IMAP/SMTP) account. */
 export type NewPasswordAccount = {
 	provider: ProviderKind,
@@ -354,6 +376,16 @@ export type NewPasswordAccount = {
 	password: string,
 	config: ServerConfig,
 	sync_lookback: SyncLookback,
+};
+
+/**
+ *  What a clicked notification shows: an account's folder, and the message
+ *  when the notification was about one.
+ */
+export type OpenRequest = {
+	account_id: string,
+	folder_id: string,
+	message_id: number | null,
 };
 
 /**  A message to send. */

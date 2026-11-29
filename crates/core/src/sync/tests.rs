@@ -277,3 +277,59 @@ async fn pushed_inbox_changes_sync_the_inbox() {
 
     manager.stop("a").await;
 }
+
+#[tokio::test]
+async fn only_new_unread_recent_inbox_mail_is_announced() {
+    use super::sink::StoreSink;
+    use super::status::StatusBoard;
+
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    let events = Arc::new(Recorder::default());
+    let sink = |folder: &str, inbox: bool| {
+        StoreSink::new(store.clone(), events.clone(), StatusBoard::default(), "a", folder, inbox)
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let recent = |i: u32, read: bool| {
+        let mut m = msg(i);
+        m.date = now.clone();
+        m.flags.read = read;
+        m
+    };
+
+    let mut inbox = sink("INBOX", true);
+    // A first download (or back-fill) is never news.
+    inbox.upsert(vec![recent(1, false)]).await.unwrap();
+    let mut old = recent(4, false);
+    old.date = "2020-01-01T00:00:00+00:00".into();
+    // Already cached, new, already read, long ago.
+    inbox.upsert_arrivals(vec![recent(1, false), recent(2, false), recent(3, true), old]).await.unwrap();
+    // A retried batch: cached by now.
+    inbox.upsert_arrivals(vec![recent(2, false)]).await.unwrap();
+    // Other folders stay quiet.
+    sink("Archive", false).upsert_arrivals(vec![recent(9, false)]).await.unwrap();
+
+    let announced: Vec<(String, Vec<String>)> = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::NewMail { folder_id, messages, .. } => {
+                Some((folder_id.clone(), messages.iter().map(|m| m.subject.clone()).collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [("INBOX".to_string(), vec!["m2".to_string()])]);
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 4, "everything is stored either way");
+}
