@@ -17,6 +17,7 @@
 //   mail | calendar                 Ctrl+1 / Ctrl+2
 //   view:day|workweek|week|month    calendar view button
 //   click:SELECTOR | hover:SELECTOR Playwright selectors (css, :has-text(), >> nth=0)
+//   rclick:SELECTOR                 right-click (context menus)
 //   key:COMBO                       e.g. Control+Alt+4, Escape, Alt+ArrowRight
 //   type:TEXT
 //   wait:MS | wait:SELECTOR
@@ -127,6 +128,7 @@ try {
         await page.waitForTimeout(300);
         break;
       case 'click': await page.click(arg); await page.waitForTimeout(250); break;
+      case 'rclick': await page.click(arg, { button: 'right' }); await page.waitForTimeout(250); break;
       case 'hover': await page.hover(arg); await page.waitForTimeout(150); break;
       case 'key': await page.keyboard.press(arg); await page.waitForTimeout(250); break;
       case 'type': await page.keyboard.type(arg); break;

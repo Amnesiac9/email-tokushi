@@ -186,6 +186,16 @@
       account_id: 'work', syncing: false, last_synced_at: ago(1),
       error: authError ? { kind: 'auth', message: 'Access is denied. (Sign in again to grant Tokushi access.)' } : null,
     }],
+    create_calendar: ({ accountId, name }) => {
+      const c = { account_id: accountId, id: `cal-${nextId++}`, name, color: null, can_edit: true, is_default: false, owner: ME };
+      calendars.push(c);
+      return c;
+    },
+    rename_calendar: ({ calendarId, name }) => { const c = calendars.find(x => x.id === calendarId); if (c) c.name = name; return null; },
+    delete_calendar: ({ calendarId }) => {
+      calendars.splice(calendars.findIndex(x => x.id === calendarId), 1);
+      return null;
+    },
     'plugin:event|listen': () => nextId++,
   };
 

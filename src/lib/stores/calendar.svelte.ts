@@ -35,6 +35,13 @@ export function eventCalendarKey(e: CalendarEvent): string {
 
 const keyOf = (c: Calendar | CalendarEvent) => ('calendar_id' in c ? eventCalendarKey(c) : calendarKey(c));
 
+/** The new / rename / delete calendar dialog. */
+export interface CalendarDialogState {
+  kind:      'new' | 'rename' | 'delete';
+  accountId: string;
+  calendar?: Calendar;
+}
+
 export interface Peek {
   event: CalendarEvent;
   /** Where the clicked event is on screen. */
@@ -52,6 +59,7 @@ class CalendarStore {
   hidden    = new SvelteSet<string>();
   colors    = $state<Record<string, string>>({});
   peek      = $state<Peek | null>(null);
+  dialog    = $state<CalendarDialogState | null>(null);
   sidebarCollapsed = $state(false);
   lastCalendar = $state<string | null>(null);
 

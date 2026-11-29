@@ -9,6 +9,7 @@
   import EventEditor from './EventEditor.svelte';
   import QuickCreate from './QuickCreate.svelte';
   import AskScope from './AskScope.svelte';
+  import CalendarDialog from './CalendarDialog.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { undoStore } from '$lib/stores/undo.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
@@ -97,6 +98,10 @@
 
 {#if eventEditor.ask}
   <AskScope />
+{/if}
+
+{#if calendarStore.dialog}
+  <CalendarDialog />
 {/if}
 
 {#if calendarStore.peek}

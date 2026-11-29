@@ -40,7 +40,12 @@
     return owner.name || owner.address;
   }
 
-  function calendarMenu(e: MouseEvent, c: Calendar) {
+  /** Your own calendars (not someone else's shared with you) can be renamed or deleted. */
+  function owned(c: Calendar, account: Account): boolean {
+    return c.can_edit && !sharedBy(c, account);
+  }
+
+  function calendarMenu(e: MouseEvent, c: Calendar, account: Account) {
     const items: MenuItem[] = [
       { label: calendarStore.isShown(c) ? 'Hide' : 'Show', action: () => calendarStore.toggle(c) },
       { label: 'Show only this calendar', action: () => calendarStore.showOnly(c) },
@@ -54,7 +59,27 @@
         pick: color => calendarStore.setColor(c, color),
       },
     ];
+    if (owned(c, account) && account.provider === 'outlook') {
+      items.push(
+        { kind: 'separator' },
+        { label: 'Rename…', icon: 'pencil', action: () => (calendarStore.dialog = { kind: 'rename', accountId: account.id, calendar: c }) },
+        {
+          label: 'Delete calendar…',
+          icon: 'trash',
+          danger: true,
+          disabled: c.is_default,
+          action: () => (calendarStore.dialog = { kind: 'delete', accountId: account.id, calendar: c }),
+        },
+      );
+    }
     contextMenu.open(e, items);
+  }
+
+  function accountMenu(e: MouseEvent, account: Account) {
+    contextMenu.open(e, [
+      { label: 'New calendar…', icon: 'calendar', action: () => (calendarStore.dialog = { kind: 'new', accountId: account.id }) },
+      { label: 'Sync calendars', icon: 'refresh', action: () => api.syncCalendars(account.id).catch(err => console.error(err)) },
+    ]);
   }
 </script>
 
@@ -76,8 +101,18 @@
 <div class="cal-list">
   {#each byAccount as { account, calendars, status } (account.id)}
     <section class="acct">
-      <div class="acct-head" title={account.email}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="acct-head"
+        title={account.email}
+        oncontextmenu={(e) => account.provider === 'outlook' && calendars.length > 0 && accountMenu(e, account)}
+      >
         <span class="acct-email">{account.email}</span>
+        {#if account.provider === 'outlook' && calendars.length > 0}
+          <button class="acct-add" title="New calendar" aria-label="New calendar in {account.email}" onclick={() => (calendarStore.dialog = { kind: 'new', accountId: account.id })}>
+            <Icon name="folderPlus" size={12} />
+          </button>
+        {/if}
         {#if status?.syncing}
           <span class="acct-spin" aria-label="Syncing"><Icon name="refresh" size={11} /></span>
         {/if}
@@ -105,7 +140,7 @@
           aria-checked={shown}
           title={owner ? `${c.name} (shared by ${owner})` : c.name}
           onclick={() => calendarStore.toggle(c)}
-          oncontextmenu={(e) => calendarMenu(e, c)}
+          oncontextmenu={(e) => calendarMenu(e, c, account)}
         >
           <span class="swatch" style:--cal={calendarStore.colorOf(c)} class:on={shown}>
             {#if shown}<Icon name="check" size={10} strokeWidth={3} />{/if}
@@ -199,6 +234,31 @@
     white-space: nowrap;
     text-transform: none;
     letter-spacing: 0;
+  }
+
+  .acct-add {
+    margin-left: auto;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  .acct-head:hover .acct-add,
+  .acct-add:focus-visible {
+    opacity: 1;
+  }
+
+  .acct-add:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
   }
 
   .acct-spin {

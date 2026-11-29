@@ -56,7 +56,7 @@ node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
 ```
 
 Steps: `shot:NAME` (or `shot:NAME@x,y,w,h` to clip), `mail` / `calendar`
-(Ctrl+1 / Ctrl+2), `view:day|workweek|week|month`, `click:SEL`,
+(Ctrl+1 / Ctrl+2), `view:day|workweek|week|month`, `click:SEL`, `rclick:SEL`,
 `hover:SEL`, `key:COMBO`, `type:TEXT`, `wait:MS|SEL`, `eval:JS` (prints
 JSON; `window.__calls` lists the backend commands the page called),
 `drag:SEL@dx,dy` (press, move by dx,dy px, release; `@dx,dy@px,py` grips
