@@ -42,6 +42,14 @@ export function mergeFavoriteOrder(saved: string[], current: string[], accountOr
   return out;
 }
 
+/**
+ * The folder the account uses for a special use: the built-in one when
+ * several have it (a user's `Projects/Archive` beside `Archive`).
+ */
+function special(folders: Folder[], use: string): Folder | undefined {
+  return folders.find(f => f.system && f.special_use === use) ?? folders.find(f => f.special_use === use);
+}
+
 /** A folder being dragged in the sidebar (between Favorites and an account). */
 export interface FolderDrag {
   accountId: string;
@@ -175,7 +183,7 @@ class FolderStore {
 
   /** Id of the account's folder with this special use (Inbox, Trash, ...). */
   findSpecial(accountId: string, use: string): Folder | undefined {
-    return this.getFolders(accountId).find(f => f.special_use === use);
+    return special(this.getFolders(accountId), use);
   }
 
   forgetAccount(accountId: string) {
@@ -210,7 +218,7 @@ class FolderStore {
     let favorites = p.favorites.filter(id => exists.has(id));
     const order = p.order.filter(id => exists.has(id));
     if (favorites.length === 0) {
-      const pick = (use: string) => folders.find(f => f.special_use === use)?.id;
+      const pick = (use: string) => special(folders, use)?.id;
       favorites = ['Inbox', 'Sent', 'Drafts'].map(pick).filter(Boolean) as string[];
     }
     const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);

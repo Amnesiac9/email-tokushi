@@ -433,10 +433,18 @@ impl MailProvider for GraphProvider {
             next = page.next_link;
         }
         let name = unused_name(&folder.display_name, &taken);
-        if name != folder.display_name {
-            self.rename_folder(folder_id, &name).await?;
+        if name == folder.display_name {
+            return self.move_folder(folder_id, Some(trash)).await.map(drop);
         }
-        self.move_folder(folder_id, Some(trash)).await.map(drop)
+        self.rename_folder(folder_id, &name).await?;
+        if let Err(e) = self.move_folder(folder_id, Some(trash)).await {
+            // Don't leave it renamed where it was.
+            if let Err(undo) = self.rename_folder(folder_id, &folder.display_name).await {
+                tracing::warn!(error = %format!("{undo:#}"), "couldn't restore the folder's name");
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {

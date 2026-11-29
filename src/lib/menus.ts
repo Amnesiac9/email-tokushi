@@ -12,7 +12,7 @@ import { syncStore } from '$lib/stores/sync.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
 import { reportItems, respond } from '$lib/messageActions';
-import { isGmailSystem, leafName } from '$lib/folderActions';
+import { isGmailSystem, isLocked, leafName } from '$lib/folderActions';
 
 /** Folder icon colours: the tag palette plus a couple of brighter ones. */
 export const FOLDER_COLORS = [...TAG_COLOR_PRESETS, '#e0b341', '#5b8def'];
@@ -36,6 +36,7 @@ function markLoadedRead(accountId: string, folderId: string) {
 export function folderMenu(accountId: string, folder: Folder, { inFavorites = false } = {}): MenuItem[] {
   const favorite = folderStore.isFavorite(accountId, folder.id);
   const email = accountStore.accounts.find(a => a.id === accountId)?.email ?? '';
+  const locked = isLocked(folder, folderStore.getFolders(accountId));
   return [
     { kind: 'header', label: `${leafName(folder)} · ${email}` },
     { label: 'Open', icon: 'open', action: () => openFolder(accountId, folder.id) },
@@ -83,13 +84,13 @@ export function folderMenu(accountId: string, folder: Folder, { inFavorites = fa
       action: () => folderDialog.open('create', accountId, folder),
     },
     // Built-in folders (Inbox, Sent, Trash, ...) stay as they are.
-    { label: 'Rename…', icon: 'pencil', disabled: !!folder.system, action: () => folderDialog.open('rename', accountId, folder) },
-    { label: 'Move to…', icon: 'folderMove', disabled: !!folder.system, action: () => folderDialog.open('move', accountId, folder) },
+    { label: 'Rename…', icon: 'pencil', disabled: locked, action: () => folderDialog.open('rename', accountId, folder) },
+    { label: 'Move to…', icon: 'folderMove', disabled: locked, action: () => folderDialog.open('move', accountId, folder) },
     {
       label: 'Delete folder…',
       icon: 'trash',
       danger: true,
-      disabled: !!folder.system,
+      disabled: locked,
       action: () => folderDialog.open('delete', accountId, folder),
     },
   ];

@@ -71,40 +71,52 @@ impl MailProvider for ImapProvider {
         self.run(LIST_TIMEOUT, |s| Box::pin(folders::list(s))).await
     }
 
+    // `retry`: `run` is trying again after the connection dropped.
+
     async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<String> {
         let (parent, name) = (parent_id.map(str::to_string), name.to_string());
+        let mut attempts = 0;
         self.run(LIST_TIMEOUT, |s| {
-            let (parent, name) = (parent.clone(), name.clone());
-            Box::pin(async move { folders::create(s, parent.as_deref(), &name).await })
+            attempts += 1;
+            let (parent, name, retry) = (parent.clone(), name.clone(), attempts > 1);
+            Box::pin(async move { folders::create(s, parent.as_deref(), &name, retry).await })
         })
         .await
     }
 
     async fn rename_folder(&self, folder_id: &str, name: &str) -> Result<String> {
         let (path, name) = (folder_id.to_string(), name.to_string());
+        let mut attempts = 0;
         self.run(LIST_TIMEOUT, |s| {
-            let (path, name) = (path.clone(), name.clone());
-            Box::pin(async move { folders::rename(s, &path, &name).await })
+            attempts += 1;
+            let (path, name, retry) = (path.clone(), name.clone(), attempts > 1);
+            Box::pin(async move { folders::rename(s, &path, &name, retry).await })
         })
         .await
     }
 
     async fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<String> {
         let (path, parent) = (folder_id.to_string(), parent_id.map(str::to_string));
+        let mut attempts = 0;
         self.run(LIST_TIMEOUT, |s| {
-            let (path, parent) = (path.clone(), parent.clone());
-            Box::pin(async move { folders::move_to(s, &path, parent.as_deref()).await })
+            attempts += 1;
+            let (path, parent, retry) = (path.clone(), parent.clone(), attempts > 1);
+            Box::pin(async move { folders::move_to(s, &path, parent.as_deref(), retry).await })
         })
         .await
     }
 
+    /// On a connection of its own: moving a big folder's mail to Trash can
+    /// take minutes, and the account's other actions shouldn't wait.
     async fn delete_folder(&self, folder_id: &str, trash_id: Option<&str>) -> Result<()> {
-        let (path, trash) = (folder_id.to_string(), trash_id.map(str::to_string));
-        self.run(DELETE_FOLDER_TIMEOUT, |s| {
-            let (path, trash) = (path.clone(), trash.clone());
-            Box::pin(async move { folders::delete(s, &path, trash.as_deref()).await })
-        })
-        .await
+        let mut session = self.connect().await?;
+        let result = tokio::time::timeout(DELETE_FOLDER_TIMEOUT, folders::delete(&mut session, folder_id, trash_id))
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow!(MailError::Network("The mail server didn't finish deleting the folder in time".into())))
+            });
+        let _ = tokio::time::timeout(Duration::from_secs(2), session.logout()).await;
+        result.map_err(pool::classify)
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {

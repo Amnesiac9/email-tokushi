@@ -1096,13 +1096,21 @@ fn find_folder<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
         .ok_or_else(|| ApiError::not_found("The folder wasn't found. It may have been deleted."))
 }
 
-/// A folder the user may rename, move or delete.
+/// A folder the user may rename, move or delete: not a built-in one, nor
+/// one with a built-in folder inside (e.g. a server's `Old/Trash`).
 fn editable<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
     let folder = find_folder(folders, id)?;
     if folder.system {
         return Err(ApiError::invalid(format!(
             "{} is a built-in folder, so it can't be renamed, moved or deleted",
             leaf_name(folder)
+        )));
+    }
+    if let Some(inside) = folders.iter().find(|f| f.system && is_within(f, folder)) {
+        return Err(ApiError::invalid(format!(
+            "{} holds the built-in folder {}, so it can't be renamed, moved or deleted",
+            leaf_name(folder),
+            leaf_name(inside)
         )));
     }
     Ok(folder)

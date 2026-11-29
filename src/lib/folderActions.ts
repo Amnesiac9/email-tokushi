@@ -23,6 +23,11 @@ export function isWithin(inner: Folder, outer: Folder): boolean {
   return inner.name.startsWith(outer.name + (outer.delimiter ?? '/'));
 }
 
+/** Built-in, or holding a built-in folder: can't be renamed, moved or deleted. */
+export function isLocked(folder: Folder, folders: Folder[]): boolean {
+  return !!folder.system || folders.some(f => f.system && isWithin(f, folder));
+}
+
 /** Gmail's `[Gmail]` and the labels in it: nothing can go there. */
 export function isGmailSystem(f: Folder): boolean {
   return /^\[(Gmail|Google Mail)\](\/|$)/.test(f.name);

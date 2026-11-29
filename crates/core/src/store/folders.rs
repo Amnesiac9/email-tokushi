@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
@@ -73,8 +73,13 @@ impl Store {
         Ok(done.rows_affected() > 0)
     }
 
+    /// The account's folder for a special use (one of several: see `mark_system`).
     pub async fn folder_by_special_use(&self, account_id: &str, special_use: &str) -> Result<Option<Folder>> {
-        Ok(self.folders(account_id).await?.into_iter().find(|f| f.special_use.as_deref() == Some(special_use)))
+        Ok(self
+            .folders(account_id)
+            .await?
+            .into_iter()
+            .find(|f| f.system && f.special_use.as_deref() == Some(special_use)))
     }
 
     /// Make the cached folder list match the server's.  Folders that vanished
@@ -215,14 +220,23 @@ fn is_gmail_container(name: &str, delimiter: Option<&str>) -> bool {
 }
 
 /// Flag built-in folders: the Inbox, the folder the app uses for each
-/// special use (the first by name, as `folder_by_special_use` picks, so a
-/// user's folder merely named like one stays editable), and Gmail's
-/// `[Gmail]` with everything in it.  `folders` is sorted by name.
+/// special use (the least nested, then the first by name; another folder
+/// with that use, such as a user's `Projects/Archive`, stays editable),
+/// and Gmail's `[Gmail]` with everything in it.  `folders` is sorted by name.
 fn mark_system(folders: &mut [Folder]) {
-    let mut uses = HashSet::new();
-    for f in folders.iter_mut() {
-        let first_of_use = f.special_use.as_ref().is_some_and(|u| uses.insert(u.clone()));
-        f.system = first_of_use
+    let depth = |f: &Folder| f.delimiter.as_deref().filter(|d| !d.is_empty()).map_or(0, |d| f.name.matches(d).count());
+    let mut chosen: HashMap<&str, usize> = HashMap::new();
+    for (i, f) in folders.iter().enumerate() {
+        if let Some(special) = f.special_use.as_deref() {
+            let best = chosen.entry(special).or_insert(i);
+            if depth(f) < depth(&folders[*best]) {
+                *best = i;
+            }
+        }
+    }
+    let chosen: HashSet<usize> = chosen.into_values().collect();
+    for (i, f) in folders.iter_mut().enumerate() {
+        f.system = chosen.contains(&i)
             || f.id.eq_ignore_ascii_case("inbox")
             || is_gmail_container(&f.name, f.delimiter.as_deref());
     }

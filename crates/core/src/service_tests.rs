@@ -346,6 +346,22 @@ async fn folder_changes_are_checked_first() {
 }
 
 #[tokio::test]
+async fn folders_holding_a_built_in_one_stay_put() {
+    let folders = vec![folder("INBOX", Some("Inbox")), folder("Old", None), folder("Old/Bin", Some("Trash"))];
+    let provider = FakeProvider::with_folders(&folders);
+    let (service, provider, _) = setup(provider, &folders, "INBOX").await;
+
+    for err in [
+        service.delete_folder("a", "Old").await.unwrap_err(),
+        service.rename_folder("a", "Old", "Older").await.unwrap_err(),
+        service.move_folder("a", "Old", Some("INBOX")).await.unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ErrorKind::Invalid, "{}", err.message);
+    }
+    assert!(provider.deleted.lock().unwrap().is_empty(), "the server isn't asked");
+}
+
+#[tokio::test]
 async fn deleting_a_folder_sends_it_to_trash_unless_it_is_there() {
     let provider = FakeProvider::with_folders(&work_folders());
     let (service, provider, _) = setup(provider, &work_folders(), "Work/2024").await;

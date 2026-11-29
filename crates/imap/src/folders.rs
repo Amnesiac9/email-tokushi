@@ -2,8 +2,8 @@
 //!
 //! Folder ids are the mailbox paths as the server spells them (modified
 //! UTF-7); names are the decoded paths.  Each operation lists the mailboxes
-//! first, so a retry after a dropped connection sees what the first attempt
-//! already did and doesn't fail on it.
+//! first; `retry` (the connection dropped during the first attempt) lets it
+//! accept what that attempt may already have done.
 
 use anyhow::{anyhow, Context, Result};
 use async_imap::types::NameAttribute;
@@ -42,7 +42,7 @@ async fn mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
             path:        n.name().to_string(),
             delimiter:   n.delimiter().map(str::to_string),
             selectable:  !n.attributes().iter().any(|a| matches!(a, NameAttribute::NoSelect)),
-            special_use: detect_special_use(n.name(), n.attributes()),
+            special_use: detect_special_use(n.name(), n.delimiter(), n.attributes()),
         })
         .collect())
 }
@@ -62,34 +62,40 @@ pub(crate) async fn list(session: &mut ImapSession) -> Result<Vec<Folder>> {
 }
 
 /// Create `name` under `parent` (top level when `None`); returns its path.
-pub(crate) async fn create(session: &mut ImapSession, parent: Option<&str>, name: &str) -> Result<String> {
+pub(crate) async fn create(session: &mut ImapSession, parent: Option<&str>, name: &str, retry: bool) -> Result<String> {
     let boxes = mailboxes(session).await?;
     let path = child_path(&boxes, parent, &segment(&boxes, name)?);
-    if !exists(&boxes, &path) {
-        session.create(&path).await.context("CREATE")?;
+    match (exists(&boxes, &path), retry) {
+        (false, _) => session.create(&path).await.context("CREATE")?,
+        (true, true) => {} // made by the first attempt
+        (true, false) => return Err(taken()),
     }
     subscribe(session, &path, true).await;
     Ok(path)
 }
 
 /// Rename `path` (its last part) to `name`; returns its new path.
-pub(crate) async fn rename(session: &mut ImapSession, path: &str, name: &str) -> Result<String> {
+pub(crate) async fn rename(session: &mut ImapSession, path: &str, name: &str, retry: bool) -> Result<String> {
     let boxes = mailboxes(session).await?;
     let to = child_path(&boxes, parent_of(&boxes, path), &segment(&boxes, name)?);
-    relocate(session, &boxes, path, &to).await?;
+    relocate(session, &boxes, path, &to, retry).await?;
     Ok(to)
 }
 
 /// Move `path` under `parent` (top level when `None`); returns its new path.
-pub(crate) async fn move_to(session: &mut ImapSession, path: &str, parent: Option<&str>) -> Result<String> {
+pub(crate) async fn move_to(session: &mut ImapSession, path: &str, parent: Option<&str>, retry: bool) -> Result<String> {
     let boxes = mailboxes(session).await?;
     let leaf = match delimiter_of(&boxes, path) {
         Some(d) => path.rsplit_once(d).map_or(path, |(_, leaf)| leaf),
         None => path,
     };
     let to = child_path(&boxes, parent, leaf);
-    relocate(session, &boxes, path, &to).await?;
+    relocate(session, &boxes, path, &to, retry).await?;
     Ok(to)
+}
+
+fn taken() -> anyhow::Error {
+    anyhow!(MailError::Invalid("There's already a folder with that name there".into()))
 }
 
 /// Delete `path` and everything below it.  With `trash`, their mail is
@@ -110,21 +116,32 @@ pub(crate) async fn delete(session: &mut ImapSession, path: &str, trash: Option<
     }
     leave_selected(session).await?;
     for b in &doomed {
-        session.delete(&b.path).await.with_context(|| format!("DELETE {}", b.path))?;
+        if let Err(e) = session.delete(&b.path).await {
+            // A placeholder parent (`\Noselect`) can vanish with its last child.
+            if listed(session, &b.path).await? {
+                return Err(e).with_context(|| format!("DELETE {}", b.path));
+            }
+        }
         subscribe(session, &b.path, false).await;
     }
     Ok(())
 }
 
 /// Rename `from` to `to` (subfolders follow), moving subscriptions along.
-async fn relocate(session: &mut ImapSession, boxes: &[Mailbox], from: &str, to: &str) -> Result<()> {
+async fn relocate(session: &mut ImapSession, boxes: &[Mailbox], from: &str, to: &str, retry: bool) -> Result<()> {
     if from == to {
         return Ok(());
     }
     match (exists(boxes, from), exists(boxes, to)) {
-        (false, true) => return Ok(()), // done already
-        (false, false) => return Err(anyhow!(MailError::NotFound("The folder wasn't found on the server".into()))),
-        (true, true) => return Err(anyhow!(MailError::Invalid("There's already a folder with that name there".into()))),
+        (false, true) if retry => {
+            // Renamed by the first attempt; its subscriptions may not have moved.
+            for b in subtree(boxes, to) {
+                subscribe(session, &b.path, true).await;
+            }
+            return Ok(());
+        }
+        (false, _) => return Err(anyhow!(MailError::NotFound("The folder wasn't found on the server".into()))),
+        (true, true) => return Err(taken()),
         (true, false) => {}
     }
     leave_selected(session).await?;
@@ -136,6 +153,16 @@ async fn relocate(session: &mut ImapSession, boxes: &[Mailbox], from: &str, to: 
         subscribe(session, &moved, true).await;
     }
     Ok(())
+}
+
+/// Whether the server still lists `path`.
+async fn listed(session: &mut ImapSession, path: &str) -> Result<bool> {
+    let names = session.list(Some(""), Some(path)).await.context("LIST")?.collect::<Vec<_>>().await;
+    let mut found = false;
+    for name in names {
+        found |= name.context("LIST")?.name() == path;
+    }
+    Ok(found)
 }
 
 /// Move all of a folder's mail (not only the synced window) to `dest`.

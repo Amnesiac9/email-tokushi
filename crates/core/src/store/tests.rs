@@ -254,6 +254,9 @@ async fn built_in_folders_are_marked() {
                 folder("INBOX"),
                 special("Archive", "Archive"),
                 special("Projects/Archive 2023", "Archive"),
+                // Sorts first, but the less nested one is the account's.
+                special("Clients/Deleted", "Trash"),
+                special("Trash", "Trash"),
                 folder("[Gmail]"),
                 folder("[Gmail]/All Mail"),
                 folder("[Gmail]Notes"),
@@ -263,7 +266,9 @@ async fn built_in_folders_are_marked() {
         .await
         .unwrap();
     let system: Vec<_> = store.folders("a").await.unwrap().into_iter().filter(|f| f.system).map(|f| f.id).collect();
-    assert_eq!(system, ["Archive", "INBOX", "[Gmail]", "[Gmail]/All Mail"]);
+    assert_eq!(system, ["Archive", "INBOX", "Trash", "[Gmail]", "[Gmail]/All Mail"]);
+    let trash = store.folder_by_special_use("a", "Trash").await.unwrap().unwrap();
+    assert_eq!(trash.id, "Trash");
 }
 
 #[tokio::test]
