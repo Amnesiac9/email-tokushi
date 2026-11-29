@@ -6,6 +6,8 @@
   import { dayKey, eventStart, formatTime, sameDay, spansDays } from '$lib/calendar/dates';
   import { layoutSpans, type SpanBar } from '$lib/calendar/layout';
   import { eventClasses, eventTitle } from '$lib/calendar/eventStyle';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
+  import { addDays } from '$lib/calendar/dates';
   import type { CalendarEvent } from '$lib/api';
 
   /** Height of one event line, and of a day's date line, px. */
@@ -65,15 +67,22 @@
     {#each layouts as week (dayKey(week.days[0]))}
       <div class="week" style:--line="{LINE}px" style:--date-line="{DATE_LINE}px">
         {#each week.days as d, i (dayKey(d))}
-          <div class="day" class:other={d.getMonth() !== month} class:today={sameDay(d, clock.today)} style:grid-column={i + 1}>
-            <button class="date" title="Show {dayLabel(d)}" onclick={() => calendarStore.goTo(d, 'day')}>
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div
+            class="day"
+            class:other={d.getMonth() !== month}
+            class:today={sameDay(d, clock.today)}
+            style:grid-column={i + 1}
+            onclick={(e) => eventEditor.openQuick(d, addDays(d, 1), true, e.clientX, e.clientY)}
+          >
+            <button class="date" title="Show {dayLabel(d)}" onclick={(e) => { e.stopPropagation(); calendarStore.goTo(d, 'day'); }}>
               {d.getDate() === 1 ? `${d.toLocaleDateString([], { month: 'short' })} 1` : d.getDate()}
             </button>
             {#if week.hidden[i] > 0}
               <button
                 class="more"
                 style:top="calc(var(--date-line) + {maxLines - 1} * var(--line))"
-                onclick={() => calendarStore.goTo(d, 'day')}
+                onclick={(e) => { e.stopPropagation(); calendarStore.goTo(d, 'day'); }}
               >+{week.hidden[i]} more</button>
             {/if}
           </div>
@@ -94,6 +103,7 @@
             style:top="calc(var(--date-line) + {bar.lane} * var(--line))"
             title={eventTitle(bar.event)}
             onclick={(e) => open(e, bar.event)}
+            ondblclick={() => eventEditor.canEdit(bar.event) && eventEditor.requestEdit(bar.event)}
           >
             {#if !filled}
               <span class="dot"></span>

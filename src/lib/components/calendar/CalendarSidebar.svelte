@@ -8,6 +8,7 @@
   import { calendarStore, CALENDAR_COLORS } from '$lib/stores/calendar.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
   import { sameDay } from '$lib/calendar/dates';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
 
   const byAccount = $derived(
     accountStore.accounts.map(account => ({
@@ -62,6 +63,9 @@
 </div>
 
 <div class="cal-side-top">
+  <button class="new-event" disabled={eventEditor.writable().length === 0} onclick={() => eventEditor.openNew()}>
+    <Icon name="pencil" size={13} /> New event
+  </button>
   <MiniMonth
     selected={calendarStore.days.some(d => sameDay(d, calendarStore.anchor)) ? calendarStore.anchor : calendarStore.days[0]}
     shown={calendarStore.days}
@@ -138,6 +142,33 @@
     padding-top: 10px;
     border-bottom: 1px solid var(--border-subtle);
     flex-shrink: 0;
+  }
+
+  .new-event {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: calc(100% - 20px);
+    height: 32px;
+    margin: 0 10px 8px;
+    border: none;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .new-event:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .new-event:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .cal-list {

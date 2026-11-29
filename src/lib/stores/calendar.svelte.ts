@@ -14,6 +14,8 @@ interface CalendarPrefs {
   hidden?: string[];
   /** Colours chosen in Tokushi (`calendarKey` → `#rrggbb`). */
   colors?: Record<string, string>;
+  /** Where the last new event went (`calendarKey`). */
+  lastCalendar?: string;
 }
 
 /** Colours for calendars the server gives none (readable in light and dark). */
@@ -51,6 +53,7 @@ class CalendarStore {
   colors    = $state<Record<string, string>>({});
   peek      = $state<Peek | null>(null);
   sidebarCollapsed = $state(false);
+  lastCalendar = $state<string | null>(null);
 
   /** The days on screen. */
   days = $derived(viewDays(this.view, this.anchor));
@@ -69,12 +72,21 @@ class CalendarStore {
     if (prefs.view) this.view = prefs.view;
     for (const key of prefs.hidden ?? []) this.hidden.add(key);
     this.colors = { ...(prefs.colors ?? {}) };
+    this.lastCalendar = prefs.lastCalendar ?? null;
     this.hydrated = true;
   }
 
   private save() {
     if (!this.hydrated) return;
-    writePref(PREF_CALENDAR, { view: this.view, hidden: [...this.hidden], colors: this.colors } satisfies CalendarPrefs);
+    writePref(PREF_CALENDAR, {
+      view: this.view, hidden: [...this.hidden], colors: this.colors, lastCalendar: this.lastCalendar ?? undefined,
+    } satisfies CalendarPrefs);
+  }
+
+  setLastCalendar(key: string) {
+    if (this.lastCalendar === key) return;
+    this.lastCalendar = key;
+    this.save();
   }
 
   /** Load calendars and sync states, and follow changes.  Once, at startup. */

@@ -1,0 +1,343 @@
+// Creating and editing events: the quick-create card, the full form, and
+// the questions asked before changing a series or cancelling a meeting.
+
+import {
+  api, errorMessage,
+  type Calendar, type CalendarEvent, type EditScope, type EventInput, type Recurrence, type Sensitivity, type ShowAs,
+} from '$lib/api';
+import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
+import { eventTitle } from '$lib/calendar/eventStyle';
+import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
+import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
+import { undoStore } from '$lib/stores/undo.svelte';
+
+/** The form's fields.  Dates and times are wall-clock in `timeZone`. */
+export interface EventDraft {
+  accountId:   string;
+  calendarId:  string;
+  title:       string;
+  location:    string;
+  allDay:      boolean;
+  startDate:   string;
+  startTime:   string;
+  /** All-day: the last day (inclusive). */
+  endDate:     string;
+  endTime:     string;
+  timeZone:    string;
+  showAs:      ShowAs;
+  sensitivity: Sensitivity;
+  categories:  string[];
+  reminder:    number | null;
+  /** The description as shown; `bodyChanged` once edited. */
+  bodyHtml:    string;
+  bodyChanged: boolean;
+  recurrence:  Recurrence | null;
+  recurrenceChanged: boolean;
+}
+
+export interface EditorForm {
+  draft:   EventDraft;
+  /** The event being changed (`null`: a new one). */
+  event:   CalendarEvent | null;
+  scope:   EditScope;
+  /** The description and pattern are still loading. */
+  loading: boolean;
+  saving:  boolean;
+  error:   string | null;
+}
+
+export interface QuickCreate {
+  draft:  EventDraft;
+  /** Where the click was (the card opens beside it). */
+  x:      number;
+  y:      number;
+  saving: boolean;
+  error:  string | null;
+}
+
+/** A question before acting on an occurrence or a meeting. */
+export interface Ask {
+  kind:  'edit' | 'delete';
+  event: CalendarEvent;
+}
+
+export const DEFAULT_REMINDER = 15;
+
+function parseDay(key: string): Date {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** A zone the pickers know (the event's may be one the browser lacks). */
+function knownZone(zone: string | null | undefined): string {
+  return zone && zoneList().includes(zone) ? zone : localZone();
+}
+
+/** Start and end as instants (all-day: local midnights), for checks and the card. */
+export function draftRange(d: EventDraft): { start: Date; end: Date } {
+  if (d.allDay) return { start: parseDay(d.startDate), end: addDays(parseDay(d.endDate), 1) };
+  return { start: zonedInstant(d.startDate, d.startTime, d.timeZone), end: zonedInstant(d.endDate, d.endTime, d.timeZone) };
+}
+
+/** What the backend takes.  `isNew`: a new event (description and pattern always sent). */
+export function draftToInput(d: EventDraft, isNew: boolean): EventInput {
+  const { start, end } = draftRange(d);
+  return {
+    calendar_id:      d.calendarId,
+    title:            d.title.trim(),
+    location:         d.location.trim(),
+    start:            d.allDay ? d.startDate : start.toISOString(),
+    end:              d.allDay ? dayKey(end) : end.toISOString(),
+    all_day:          d.allDay,
+    time_zone:        d.timeZone,
+    show_as:          d.showAs,
+    sensitivity:      d.sensitivity,
+    categories:       [...d.categories],
+    reminder_minutes: d.reminder,
+    body_html:        isNew || d.bodyChanged ? d.bodyHtml : null,
+    recurrence:       isNew || d.recurrenceChanged ? d.recurrence : null,
+  };
+}
+
+/** A cached event as input (to put a deleted one back). */
+function inputFromEvent(e: CalendarEvent, bodyHtml: string | null): EventInput {
+  return {
+    calendar_id:      e.calendar_id,
+    title:            e.title,
+    location:         e.location,
+    start:            e.all_day ? e.start.slice(0, 10) : e.start,
+    end:              e.all_day ? e.end.slice(0, 10) : e.end,
+    all_day:          e.all_day,
+    time_zone:        e.time_zone,
+    show_as:          e.show_as,
+    sensitivity:      e.sensitivity,
+    categories:       [...e.categories],
+    reminder_minutes: e.reminder_minutes,
+    body_html:        bodyHtml,
+    recurrence:       null,
+  };
+}
+
+class EventEditorStore {
+  form  = $state<EditorForm | null>(null);
+  quick = $state<QuickCreate | null>(null);
+  ask   = $state<Ask | null>(null);
+  /** An action failed outside the form (delete, undo). */
+  error = $state<string | null>(null);
+
+  /** Calendars new events can go in, in account order. */
+  writable(): Calendar[] {
+    return calendarStore.calendars.filter(c => c.can_edit);
+  }
+
+  /** Where new events go: the last one used, else the default account's main calendar. */
+  defaultCalendar(): Calendar | undefined {
+    const writable = this.writable();
+    const last = calendarStore.lastCalendar;
+    return (
+      writable.find(c => calendarKey(c) === last) ??
+      writable.find(c => c.is_default && c.account_id === settingsStore.defaultAccountId) ??
+      writable.find(c => c.is_default) ??
+      writable[0]
+    );
+  }
+
+  private newDraft(start: Date, end: Date, allDay: boolean): EventDraft | null {
+    const calendar = this.defaultCalendar();
+    if (!calendar) {
+      this.error = 'None of your accounts has a calendar Tokushi can add events to.';
+      return null;
+    }
+    const zone = localZone();
+    const s = wallTime(start, zone);
+    const e = wallTime(end, zone);
+    return {
+      accountId:   calendar.account_id,
+      calendarId:  calendar.id,
+      title:       '',
+      location:    '',
+      allDay,
+      startDate:   allDay ? dayKey(start) : s.date,
+      startTime:   s.time,
+      endDate:     allDay ? dayKey(addDays(end, -1)) : e.date,
+      endTime:     e.time,
+      timeZone:    zone,
+      showAs:      allDay ? 'free' : 'busy',
+      sensitivity: 'normal',
+      categories:  [],
+      reminder:    allDay ? null : DEFAULT_REMINDER,
+      bodyHtml:    '',
+      bodyChanged: false,
+      recurrence:  null,
+      recurrenceChanged: false,
+    };
+  }
+
+  /** The next half hour from now, for 30 minutes (or the given day at 9:00). */
+  private defaultTimes(day?: Date): { start: Date; end: Date } {
+    let start: Date;
+    if (day) {
+      start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 0);
+    } else {
+      start = new Date();
+      start.setSeconds(0, 0);
+      start.setMinutes(start.getMinutes() < 30 ? 30 : 60);
+    }
+    return { start, end: new Date(start.getTime() + 30 * 60_000) };
+  }
+
+  /** The full form for a new event (New event button, More options). */
+  openNew(start?: Date, end?: Date, allDay = false) {
+    const times = start && end ? { start, end } : this.defaultTimes(calendarStore.anchor > new Date() ? calendarStore.anchor : undefined);
+    const draft = this.newDraft(times.start, times.end, allDay);
+    if (!draft) return;
+    this.quick = null;
+    calendarStore.closePeek();
+    this.form = { draft, event: null, scope: 'occurrence', loading: false, saving: false, error: null };
+  }
+
+  /** The quick card for a slot clicked in the grid (or a day in Month). */
+  openQuick(start: Date, end: Date, allDay: boolean, x: number, y: number) {
+    const draft = this.newDraft(start, end, allDay);
+    if (!draft) return;
+    calendarStore.closePeek();
+    this.quick = { draft, x, y, saving: false, error: null };
+  }
+
+  /** Quick card → full form, keeping what was typed. */
+  expandQuick() {
+    if (!this.quick) return;
+    this.form = { draft: this.quick.draft, event: null, scope: 'occurrence', loading: false, saving: false, error: null };
+    this.quick = null;
+  }
+
+  /** Whether Tokushi lets you change an event (meetings you were invited to: RSVP comes in C3). */
+  canEdit(e: CalendarEvent): boolean {
+    return !!calendarStore.calendarOf(e)?.can_edit && (e.is_organizer || e.attendees.length === 0);
+  }
+
+  /** Edit: asks first for an occurrence of a series. */
+  requestEdit(e: CalendarEvent) {
+    calendarStore.closePeek();
+    if (e.series_id && e.kind !== 'series_master') this.ask = { kind: 'edit', event: e };
+    else this.edit(e, 'occurrence');
+  }
+
+  /** Delete: asks first for an occurrence, or a meeting with attendees. */
+  requestDelete(e: CalendarEvent) {
+    calendarStore.closePeek();
+    if ((e.series_id && e.kind !== 'series_master') || e.attendees.length > 0) this.ask = { kind: 'delete', event: e };
+    else this.remove(e, 'occurrence');
+  }
+
+  async edit(e: CalendarEvent, scope: EditScope) {
+    this.ask = null;
+    this.quick = null;
+    const zone = knownZone(e.time_zone);
+    const start = eventStart(e);
+    const end = eventEnd(e);
+    const s = wallTime(new Date(e.start), zone);
+    const en = wallTime(new Date(e.end), zone);
+    const draft: EventDraft = {
+      accountId:   e.account_id,
+      calendarId:  e.calendar_id,
+      title:       e.title,
+      location:    e.location,
+      allDay:      e.all_day,
+      startDate:   e.all_day ? dayKey(start) : s.date,
+      // All-day: the times to use if All day is turned off.
+      startTime:   e.all_day ? '09:00' : s.time,
+      endDate:     e.all_day ? dayKey(addDays(end, -1)) : en.date,
+      endTime:     e.all_day ? '09:30' : en.time,
+      timeZone:    zone,
+      showAs:      e.show_as === 'unknown' ? 'busy' : e.show_as,
+      sensitivity: e.sensitivity,
+      categories:  [...e.categories],
+      reminder:    e.reminder_minutes,
+      bodyHtml:    '',
+      bodyChanged: false,
+      recurrence:  null,
+      recurrenceChanged: false,
+    };
+    const form: EditorForm = { draft, event: e, scope, loading: true, saving: false, error: null };
+    this.form = form;
+    try {
+      const details = await api.getEventDetails(e.id);
+      if (this.form?.event?.id !== e.id) return;
+      this.form.draft.bodyHtml = details.body_html;
+      this.form.draft.recurrence = details.recurrence;
+    } catch (err) {
+      if (this.form?.event?.id === e.id) this.form.error = `Couldn't load the description: ${errorMessage(err)}`;
+    } finally {
+      if (this.form?.event?.id === e.id) this.form.loading = false;
+    }
+  }
+
+  close() {
+    this.form = null;
+  }
+
+  closeQuick() {
+    this.quick = null;
+  }
+
+  /** Save the form or the quick card. */
+  async save(which: 'form' | 'quick') {
+    const state = which === 'form' ? this.form : this.quick;
+    if (!state || state.saving) return;
+    const draft = state.draft;
+    const { start, end } = draftRange(draft);
+    if (end < start) {
+      state.error = 'The event ends before it starts.';
+      return;
+    }
+    const event = which === 'form' ? this.form!.event : null;
+    state.saving = true;
+    state.error = null;
+    try {
+      if (event) await api.updateEvent(event.id, draftToInput(draft, false), this.form!.scope);
+      else await api.createEvent(draft.accountId, draftToInput(draft, true));
+      calendarStore.setLastCalendar(`${draft.accountId}/${draft.calendarId}`);
+      if (which === 'form') this.form = null;
+      else this.quick = null;
+      await calendarStore.reload();
+    } catch (e) {
+      state.error = errorMessage(e);
+    } finally {
+      state.saving = false;
+    }
+  }
+
+  /** Delete; a single event (not a meeting) can be put back with Undo. */
+  async remove(e: CalendarEvent, scope: EditScope) {
+    this.ask = null;
+    this.error = null;
+    if (this.form?.event?.id === e.id) this.form = null;
+    const undoable = scope === 'occurrence' && e.kind === 'single' && e.attendees.length === 0;
+    let restore: EventInput | null = null;
+    try {
+      if (undoable) {
+        const details = await api.getEventDetails(e.id).catch(() => null);
+        restore = inputFromEvent(e, details?.body_html ?? null);
+      }
+      await api.deleteEvent(e.id, scope);
+      await calendarStore.reload();
+    } catch (err) {
+      this.error = `Couldn't delete "${eventTitle(e)}": ${errorMessage(err)}`;
+      return;
+    }
+    if (restore) {
+      const input = restore;
+      undoStore.push({
+        label: `Deleted "${eventTitle(e)}"`,
+        run: async () => {
+          await api.createEvent(e.account_id, input);
+          await calendarStore.reload();
+        },
+      });
+    }
+  }
+}
+
+export const eventEditor = new EventEditorStore();

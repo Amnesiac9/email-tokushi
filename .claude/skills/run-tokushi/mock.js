@@ -142,6 +142,46 @@
     window_support: () => ({ tray: true, minimize_events: true }),
     list_calendars: () => (authError ? [] : calendars),
     list_calendar_events: ({ from, to }) => events.filter(e => e.start < to && e.end > from),
+    get_event_details: ({ eventId }) => {
+      const e = events.find(x => x.id === eventId);
+      const weekly = { frequency: 'weekly', interval: 1, days_of_week: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+        day_of_month: null, week_of_month: null, month: null, until: null, count: null };
+      return {
+        body_html: e?.preview ? `<p>${e.preview}</p>` : '',
+        recurrence: e?.series_id === 'standup' ? weekly
+          : e?.series_id === 'review' ? { ...weekly, days_of_week: ['tuesday'] } : null,
+        series_start: e?.series_id ? e.start : null,
+        series_end: e?.series_id ? e.end : null,
+      };
+    },
+    // Edits change the mock's events (dates as sent: all-day ones are YYYY-MM-DD).
+    create_event: ({ accountId, input }) => {
+      const day = s => (s.length === 10 ? `${s}T00:00:00Z` : s);
+      const e = ev(input.calendar_id, input.title, day(input.start), day(input.end), {
+        account_id: accountId, all_day: input.all_day, location: input.location, show_as: input.show_as,
+        sensitivity: input.sensitivity, categories: input.categories, reminder_minutes: input.reminder_minutes,
+      });
+      events.push(e);
+      return e;
+    },
+    update_event: ({ eventId, input }) => {
+      const e = events.find(x => x.id === eventId);
+      const day = s => (s.length === 10 ? `${s}T00:00:00Z` : s);
+      if (e) Object.assign(e, {
+        calendar_id: input.calendar_id, title: input.title, location: input.location, start: day(input.start),
+        end: day(input.end), all_day: input.all_day, show_as: input.show_as, sensitivity: input.sensitivity,
+        categories: input.categories, reminder_minutes: input.reminder_minutes,
+      });
+      return null;
+    },
+    delete_event: ({ eventId, scope }) => {
+      const e = events.find(x => x.id === eventId);
+      for (let i = events.length - 1; i >= 0; i--) {
+        const x = events[i];
+        if (x.id === eventId || (scope === 'series' && e?.series_id && x.series_id === e.series_id)) events.splice(i, 1);
+      }
+      return null;
+    },
     get_calendar_statuses: () => [{
       account_id: 'work', syncing: false, last_synced_at: ago(1),
       error: authError ? { kind: 'auth', message: 'Access is denied. (Sign in again to grant Tokushi access.)' } : null,

@@ -7,6 +7,8 @@
   import { dayKey, eventEnd, eventStart, formatHour, formatTime, isWorkday, sameDay } from '$lib/calendar/dates';
   import { laneCount, layoutDay, layoutSpans } from '$lib/calendar/layout';
   import { eventClasses, eventTitle } from '$lib/calendar/eventStyle';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
+  import { addDays } from '$lib/calendar/dates';
   import type { CalendarEvent } from '$lib/api';
 
   /** Height of one hour, px. */
@@ -64,6 +66,25 @@
 
   const isPeeked = (event: CalendarEvent) => calendarStore.peek?.event.id === event.id;
 
+  function edit(event: CalendarEvent) {
+    if (eventEditor.canEdit(event)) eventEditor.requestEdit(event);
+  }
+
+  /** Click on free time: a new half-hour event there. */
+  function slotClick(e: MouseEvent, day: Date) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const minutes = Math.floor(((e.clientY - rect.top) / HOUR) * 2) * 30;
+    const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
+    eventEditor.openQuick(start, new Date(start.getTime() + 30 * 60_000), false, e.clientX, e.clientY);
+  }
+
+  /** Click on the all-day strip: a new all-day event that day. */
+  function allDayClick(e: MouseEvent) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const i = Math.min(days.length - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * days.length)));
+    eventEditor.openQuick(days[i], addDays(days[i], 1), true, e.clientX, e.clientY);
+  }
+
   function timeRange(event: CalendarEvent): string {
     return `${formatTime(eventStart(event))} – ${formatTime(eventEnd(event))}`;
   }
@@ -90,7 +111,8 @@
   <div class="tg-row tg-allday" style:--lanes={Math.max(1, Math.min(lanes, MAX_LANES))}>
     <div class="gutter allday-label">{lanes > 0 ? 'All day' : ''}</div>
     <div class="allday-area" style:--lane="{LANE}px">
-      <div class="allday-lanes" style:height="{Math.max(1, lanes) * LANE + 4}px">
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="allday-lanes" style:height="{Math.max(1, lanes) * LANE + 4}px" onclick={allDayClick}>
         {#each bars as bar (bar.event.id)}
           <button
             class="ev bar {eventClasses(bar.event)}"
@@ -102,6 +124,7 @@
             style:width="calc({bar.to - bar.from + 1} / var(--cols) * 100% - 5px)"
             style:top="{bar.lane * LANE + 2}px"
             onclick={(e) => open(e, bar.event)}
+            ondblclick={() => edit(bar.event)}
           >
             <span class="ev-title">{eventTitle(bar.event)}</span>
             {#if !bar.event.all_day}<span class="ev-meta">{formatTime(eventStart(bar.event))}</span>{/if}
@@ -120,7 +143,8 @@
         {/each}
       </div>
       {#each columns as { day, blocks } (dayKey(day))}
-        <div class="day-col" class:today={sameDay(day, clock.today)}>
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="day-col" class:today={sameDay(day, clock.today)} onclick={(e) => slotClick(e, day)}>
           {#if isWorkday(day)}
             <div class="work-hours" style:top="{WORK_START * HOUR}px" style:height="{(WORK_END - WORK_START) * HOUR}px"></div>
           {/if}
@@ -139,6 +163,7 @@
               style:width="calc({b.width * 100}% - 5px)"
               title="{eventTitle(b.event)}&#10;{timeRange(b.event)}{b.event.location ? `\n${b.event.location}` : ''}"
               onclick={(e) => open(e, b.event)}
+              ondblclick={() => edit(b.event)}
             >
               <span class="ev-title">{eventTitle(b.event)}</span>
               {#if minutes < 45}

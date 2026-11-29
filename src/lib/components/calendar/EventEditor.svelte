@@ -1,0 +1,578 @@
+<script lang="ts">
+  // The full event form, over the calendar (like replies over a message).
+  import Icon from '../ui/Icon.svelte';
+  import RichTextEditor from '../compose/RichTextEditor.svelte';
+  import EmailWebView from '../viewer/EmailWebView.svelte';
+  import DateField from './fields/DateField.svelte';
+  import TimeField from './fields/TimeField.svelte';
+  import RecurrenceField from './fields/RecurrenceField.svelte';
+  import { eventEditor, draftRange, DEFAULT_REMINDER } from '$lib/stores/eventEditor.svelte';
+  import { calendarStore } from '$lib/stores/calendar.svelte';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { emailDocument, sanitizeEmailHtml } from '$lib/emailHtml';
+  import { addDays, dayKey } from '$lib/calendar/dates';
+  import { zoneLabel, zoneList, zonedInstant, wallTime } from '$lib/calendar/zones';
+  import type { ShowAs } from '$lib/api';
+
+  const form = $derived(eventEditor.form!);
+  const draft = $derived(form.draft);
+  const event = $derived(form.event);
+  const series = $derived(form.scope === 'series');
+
+  const heading = $derived(!event ? 'New event' : series ? 'Edit series' : event.series_id ? 'Edit occurrence' : 'Edit event');
+
+  // ── Calendar ────────────────────────────────────────────────────────────
+  /** New events: any writable calendar.  Edits: single events can move within the account. */
+  const canMove = $derived(!event || (event.kind === 'single' && event.attendees.length === 0));
+  const calendarGroups = $derived(
+    accountStore.accounts
+      .map(a => ({
+        account: a,
+        calendars: eventEditor.writable().filter(c => c.account_id === a.id && (!event || c.account_id === event.account_id)),
+      }))
+      .filter(g => g.calendars.length > 0),
+  );
+  const chosenCalendar = $derived(calendarStore.calendars.find(c => c.account_id === draft.accountId && c.id === draft.calendarId));
+  function setCalendar(key: string) {
+    const [accountId, ...rest] = key.split('/');
+    draft.accountId = accountId;
+    draft.calendarId = rest.join('/');
+  }
+
+  // ── Times ───────────────────────────────────────────────────────────────
+  const startDay = $derived.by(() => {
+    const [y, m, d] = draft.startDate.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  });
+
+  /** Moving the start keeps the length (as in Outlook). */
+  function setStart(date: string, time: string) {
+    const before = draftRange(draft);
+    const length = before.end.getTime() - before.start.getTime();
+    draft.startDate = date;
+    draft.startTime = time;
+    if (draft.allDay) {
+      const days = Math.round(length / 86_400_000) - 1;
+      draft.endDate = dayKey(addDays(startDay, Math.max(0, days)));
+    } else {
+      const end = wallTime(new Date(zonedInstant(date, time, draft.timeZone).getTime() + length), draft.timeZone);
+      draft.endDate = end.date;
+      draft.endTime = end.time;
+    }
+  }
+
+  function setAllDay(on: boolean) {
+    draft.allDay = on;
+    if (on) {
+      if (draft.endDate < draft.startDate) draft.endDate = draft.startDate;
+      if (draft.showAs === 'busy') draft.showAs = 'free';
+      draft.reminder = null;
+    } else {
+      if (draft.showAs === 'free') draft.showAs = 'busy';
+      if (draft.reminder === null) draft.reminder = DEFAULT_REMINDER;
+      if (draft.endDate !== draft.startDate) draft.endDate = draft.startDate;
+    }
+  }
+
+  const endsBeforeStart = $derived.by(() => {
+    const { start, end } = draftRange(draft);
+    return end < start;
+  });
+
+  let pickZone = $state(false);
+  const zones = $derived(zoneList());
+
+  // ── Other fields ────────────────────────────────────────────────────────
+  const REMINDERS: { value: number | null; label: string }[] = [
+    { value: null, label: "Don't remind me" },
+    { value: 0, label: 'At the start' },
+    { value: 5, label: '5 minutes before' },
+    { value: 15, label: '15 minutes before' },
+    { value: 30, label: '30 minutes before' },
+    { value: 60, label: '1 hour before' },
+    { value: 120, label: '2 hours before' },
+    { value: 720, label: '12 hours before' },
+    { value: 1440, label: '1 day before' },
+    { value: 10080, label: '1 week before' },
+  ];
+  const reminders = $derived(
+    REMINDERS.some(r => r.value === draft.reminder)
+      ? REMINDERS
+      : [...REMINDERS, { value: draft.reminder, label: `${draft.reminder} minutes before` }],
+  );
+
+  const SHOW_AS: { value: ShowAs; label: string }[] = [
+    { value: 'free', label: 'Free' },
+    { value: 'working_elsewhere', label: 'Working elsewhere' },
+    { value: 'tentative', label: 'Tentative' },
+    { value: 'busy', label: 'Busy' },
+    { value: 'away', label: 'Away' },
+  ];
+
+  const tagDefs = $derived(messageFlagsStore.getTagDefs(draft.accountId));
+  const otherTags = $derived(tagDefs.filter(t => !draft.categories.includes(t.name)));
+
+  // ── Description ─────────────────────────────────────────────────────────
+  /** An existing description shows in a safe frame until you choose to edit it. */
+  let editingBody = $state(false);
+  const showPreview = $derived(!!event && !editingBody && !draft.bodyChanged && draft.bodyHtml.trim() !== '');
+  const preview = $derived(
+    showPreview
+      ? emailDocument({ html: draft.bodyHtml }, {}, { dark: settingsStore.emailDark, remoteContent: false, palette: settingsStore.emailPalette })
+      : null,
+  );
+
+  function onKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) {
+      e.preventDefault();
+      eventEditor.save('form');
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="editor" onkeydown={onKeydown}>
+  <header class="ed-head">
+    <h2>{heading}</h2>
+    <div class="spacer"></div>
+    {#if event && !form.loading}
+      <button class="ed-btn danger" onclick={() => eventEditor.requestDelete(event)}>
+        <Icon name="trash" size={13} /> Delete
+      </button>
+    {/if}
+    <button class="ed-btn" onclick={() => eventEditor.close()}>Discard</button>
+    <button class="ed-btn primary" disabled={form.saving || form.loading || endsBeforeStart} onclick={() => eventEditor.save('form')}>
+      {form.saving ? 'Saving…' : 'Save'}
+    </button>
+  </header>
+
+  <div class="ed-body">
+    <div class="ed-inner">
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        class="ed-title"
+        placeholder="Add a title"
+        aria-label="Title"
+        bind:value={draft.title}
+        autofocus={!event}
+      />
+
+      {#if form.error}<p class="ed-error" role="alert">{form.error}</p>{/if}
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="calendar" size={15} /></span>
+        <select
+          class="ed-select"
+          aria-label="Calendar"
+          value={`${draft.accountId}/${draft.calendarId}`}
+          disabled={!canMove}
+          onchange={(e) => setCalendar((e.target as HTMLSelectElement).value)}
+        >
+          {#each calendarGroups as g (g.account.id)}
+            <optgroup label={g.account.email}>
+              {#each g.calendars as c (c.id)}
+                <option value={`${c.account_id}/${c.id}`}>{c.name}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        {#if chosenCalendar}<span class="cal-swatch" style:--cal={calendarStore.colorOf(chosenCalendar)}></span>{/if}
+      </div>
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="clock" size={15} /></span>
+        <div class="ed-times">
+          <div class="ed-line">
+            <DateField label="Start date" value={draft.startDate} onchange={(v) => setStart(v, draft.startTime)} />
+            {#if !draft.allDay}
+              <TimeField label="Start time" value={draft.startTime} onchange={(v) => setStart(draft.startDate, v)} />
+            {/if}
+            <span class="to">to</span>
+            {#if !draft.allDay}
+              <TimeField label="End time" value={draft.endTime} onchange={(v) => (draft.endTime = v)} />
+            {/if}
+            <DateField label="End date" value={draft.endDate} onchange={(v) => (draft.endDate = v)} />
+            <label class="check">
+              <input type="checkbox" checked={draft.allDay} onchange={(e) => setAllDay((e.target as HTMLInputElement).checked)} />
+              All day
+            </label>
+          </div>
+          {#if endsBeforeStart}<p class="ed-warn">The event ends before it starts.</p>{/if}
+          {#if !draft.allDay}
+            {#if pickZone}
+              <select
+                class="ed-select zone"
+                aria-label="Time zone"
+                value={draft.timeZone}
+                onchange={(e) => { draft.timeZone = (e.target as HTMLSelectElement).value; }}
+              >
+                {#each zones as z (z)}
+                  <option value={z}>{zoneLabel(z)}</option>
+                {/each}
+              </select>
+            {:else}
+              <button class="link" onclick={() => (pickZone = true)}>Time zone: {zoneLabel(draft.timeZone)}</button>
+            {/if}
+          {/if}
+        </div>
+      </div>
+
+      {#if !event || series || event.kind === 'single'}
+        <div class="ed-row">
+          <span class="ed-icon"><Icon name="repeat" size={15} /></span>
+          {#if form.loading}
+            <span class="muted">Loading…</span>
+          {:else}
+            <RecurrenceField
+              recurrence={draft.recurrence}
+              start={startDay}
+              allowNone={!series}
+              onchange={(r) => { draft.recurrence = r; draft.recurrenceChanged = true; }}
+            />
+          {/if}
+        </div>
+      {/if}
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="mapPin" size={15} /></span>
+        <input class="ed-input" placeholder="Add a location" aria-label="Location" bind:value={draft.location} />
+      </div>
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="bell" size={15} /></span>
+        <div class="ed-line">
+          <select
+            class="ed-select"
+            aria-label="Reminder"
+            value={draft.reminder === null ? 'none' : String(draft.reminder)}
+            onchange={(e) => { const v = (e.target as HTMLSelectElement).value; draft.reminder = v === 'none' ? null : Number(v); }}
+          >
+            {#each reminders as r (r.value)}
+              <option value={r.value === null ? 'none' : String(r.value)}>{r.label}</option>
+            {/each}
+          </select>
+          <select class="ed-select" aria-label="Show as" bind:value={draft.showAs}>
+            {#each SHOW_AS as s (s.value)}
+              <option value={s.value}>{s.label}</option>
+            {/each}
+          </select>
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={draft.sensitivity !== 'normal'}
+              onchange={(e) => (draft.sensitivity = (e.target as HTMLInputElement).checked ? 'private' : 'normal')}
+            />
+            Private
+          </label>
+        </div>
+      </div>
+
+      <div class="ed-row">
+        <span class="ed-icon"><Icon name="tag" size={15} /></span>
+        <div class="ed-line chips">
+          {#each draft.categories as name (name)}
+            <span class="chip" style:--chip={messageFlagsStore.getTagColor(draft.accountId, name)}>
+              {name}
+              <button aria-label="Remove {name}" onclick={() => (draft.categories = draft.categories.filter(c => c !== name))}>×</button>
+            </span>
+          {/each}
+          {#if otherTags.length}
+            <select
+              class="ed-select small"
+              aria-label="Add a category"
+              value=""
+              onchange={(e) => {
+                const v = (e.target as HTMLSelectElement).value;
+                if (v) draft.categories = [...draft.categories, v];
+                (e.target as HTMLSelectElement).value = '';
+              }}
+            >
+              <option value="">Add a category…</option>
+              {#each otherTags as t (t.name)}
+                <option value={t.name}>{t.name}</option>
+              {/each}
+            </select>
+          {:else if !draft.categories.length}
+            <span class="muted">No categories yet (they're the same as mail tags).</span>
+          {/if}
+        </div>
+      </div>
+
+      <div class="ed-desc">
+        {#if form.loading}
+          <p class="muted">Loading the description…</p>
+        {:else if showPreview && preview}
+          <div class="desc-frame">
+            <EmailWebView html={preview.html} darkMode={settingsStore.emailDark} darkBg={settingsStore.emailPalette.bg} accountId={draft.accountId} />
+          </div>
+          <button class="link" onclick={() => (editingBody = true)}>Edit the description</button>
+        {:else}
+          <RichTextEditor
+            placeholder="Add a description"
+            initialHtml={draft.bodyHtml ? sanitizeEmailHtml(draft.bodyHtml) : ''}
+            onUpdate={(html) => { draft.bodyHtml = html; draft.bodyChanged = true; }}
+          />
+        {/if}
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .editor {
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-base);
+  }
+
+  .ed-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 48px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .ed-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 14px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .ed-btn:hover:not(:disabled) {
+    background: var(--bg-overlay);
+  }
+
+  .ed-btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+
+  .ed-btn.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .ed-btn.danger {
+    color: var(--color-error);
+  }
+
+  .ed-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .ed-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .ed-inner {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 20px 24px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .ed-title {
+    border: none;
+    border-bottom: 2px solid var(--border-muted);
+    background: transparent;
+    padding: 6px 2px;
+    font: inherit;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--text-primary);
+    outline: none;
+  }
+
+  .ed-title:focus {
+    border-bottom-color: var(--accent);
+  }
+
+  .ed-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .ed-icon {
+    width: 20px;
+    padding-top: 7px;
+    display: flex;
+    justify-content: center;
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+
+  .ed-times {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ed-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .to {
+    color: var(--text-tertiary);
+    font-size: 13px;
+  }
+
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-primary);
+    margin-left: 4px;
+  }
+
+  .ed-select,
+  .ed-input {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .ed-select:disabled {
+    opacity: 0.6;
+  }
+
+  .ed-select.zone {
+    max-width: 360px;
+  }
+
+  .ed-select.small {
+    height: 26px;
+    font-size: 12px;
+  }
+
+  .ed-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cal-swatch {
+    width: 12px;
+    height: 12px;
+    margin-top: 9px;
+    border-radius: 3px;
+    background: var(--cal);
+  }
+
+  .link {
+    align-self: flex-start;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px 2px 9px;
+    border-radius: 12px;
+    font-size: 12px;
+    background: color-mix(in srgb, var(--chip) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--chip) 45%, transparent);
+  }
+
+  .chip button {
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 0 3px;
+  }
+
+  .muted {
+    margin: 0;
+    padding-top: 6px;
+    font-size: 12.5px;
+    color: var(--text-tertiary);
+  }
+
+  .ed-error {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    color: var(--text-primary);
+    font-size: 13px;
+  }
+
+  .ed-warn {
+    margin: 0;
+    font-size: 12px;
+    color: var(--color-error);
+  }
+
+  .ed-desc {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 220px;
+    margin-top: 4px;
+    border: 1px solid var(--border-muted);
+    border-radius: 8px;
+    padding: 4px;
+  }
+
+  .desc-frame {
+    height: 260px;
+    display: flex;
+    flex-direction: column;
+  }
+</style>

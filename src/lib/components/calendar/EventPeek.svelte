@@ -5,6 +5,7 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { openEmailLink } from '$lib/links';
+  import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { describeWhen } from '$lib/calendar/dates';
   import { eventTitle, RESPONSE_LABELS, SHOW_AS_LABELS } from '$lib/calendar/eventStyle';
   import type { Attendee, ResponseStatus } from '$lib/api';
@@ -189,6 +190,13 @@
       <p class="preview">{event.preview}</p>
     {/if}
   </div>
+
+  {#if eventEditor.canEdit(event)}
+    <div class="actions">
+      <button class="act" onclick={() => eventEditor.requestEdit(event)}><Icon name="pencil" size={13} /> Edit</button>
+      <button class="act danger" onclick={() => eventEditor.requestDelete(event)}><Icon name="trash" size={13} /> Delete</button>
+    </div>
+  {/if}
 
   <div class="foot">
     <span class="cal-dot"></span>
@@ -417,6 +425,35 @@
     line-clamp: 8;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .actions {
+    display: flex;
+    gap: 6px;
+    padding: 0 14px 12px;
+  }
+
+  .act {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .act:hover {
+    background: var(--bg-overlay);
+  }
+
+  .act.danger {
+    color: var(--color-error);
   }
 
   .foot {
