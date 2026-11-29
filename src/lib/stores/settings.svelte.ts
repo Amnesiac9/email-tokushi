@@ -59,6 +59,8 @@ export interface GeneralSettings {
   /** Colour tint (src/lib/themes.ts), independent of light / dark. */
   colorTheme:            ColorTheme;
   emailTheme:            EmailTheme;
+  /** Switch between Mail and Calendar with the sidebar's title, or an icon bar down the left edge. */
+  modeSwitcher:          'title' | 'rail';
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
   closeToTray:           boolean;
@@ -113,6 +115,7 @@ const DEFAULTS: StorageShape = {
     appTheme:             'system',
     colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
+    modeSwitcher:         'title',
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,

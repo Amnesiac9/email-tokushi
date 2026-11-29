@@ -3,6 +3,7 @@
   import CalendarPage from '../calendar/CalendarPage.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { modeShortcut } from '$lib/appMode';
+  import AppRail from './AppRail.svelte';
   import AccountSidebar from '../sidebar/AccountSidebar.svelte';
   import MessageList from '../message-list/MessageList.svelte';
   import MessageViewer from '../viewer/MessageViewer.svelte';
@@ -77,9 +78,14 @@
 
 <div
   class="app-shell"
+  class:with-rail={settingsStore.general.modeSwitcher === 'rail'}
   style:--sidebar-w="{uiStore.sidebarCollapsed ? 0 : uiStore.sidebarWidth}px"
   style:--list-w="{uiStore.listCollapsed ? 0 : uiStore.listWidth}px"
 >
+  {#if settingsStore.general.modeSwitcher === 'rail'}
+    <AppRail />
+  {/if}
+
   <aside class="pane pane-sidebar" class:collapsed={uiStore.sidebarCollapsed} inert={uiStore.mode !== 'mail'}>
     <AccountSidebar />
   </aside>
@@ -126,7 +132,7 @@
 <style>
   .sidebar-revive-btn {
     position: absolute;
-    left: 0;
+    left: var(--rail-w);
     top: 10px;        /* vertically centred inside the 48px sidebar toolbar */
     width: 18px;
     height: 28px;

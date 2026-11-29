@@ -1,6 +1,8 @@
 <script lang="ts">
-  // The sidebar title ("Mailboxes" / "Calendar"): click it to switch.
+  // The sidebar title ("Mailboxes" / "Calendar"): click it to switch (just
+  // a title when the icon bar does the switching).
   import Icon from '../ui/Icon.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { uiStore, type AppMode } from '$lib/stores/ui.svelte';
   import { MODES, switchMode } from '$lib/appMode';
 
@@ -29,35 +31,39 @@
 <svelte:window onpointerdown={onWindowPointerDown} onkeydowncapture={onKeydown} />
 
 <div class="mode-switcher" bind:this={root}>
-  <button
-    class="switch-btn"
-    class:open
-    aria-haspopup="menu"
-    aria-expanded={open}
-    title="Switch between Mail and Calendar"
-    onclick={() => (open = !open)}
-  >
-    <Icon name={current.icon} size={13} />
-    <span class="switch-title">{current.title}</span>
-    <span class="chevron"><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
-  </button>
+  {#if settingsStore.general.modeSwitcher === 'rail'}
+    <span class="switch-title static">{current.title}</span>
+  {:else}
+    <button
+      class="switch-btn"
+      class:open
+      aria-haspopup="menu"
+      aria-expanded={open}
+      title="Switch between Mail and Calendar"
+      onclick={() => (open = !open)}
+    >
+      <Icon name={current.icon} size={13} />
+      <span class="switch-title">{current.title}</span>
+      <span class="chevron"><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
+    </button>
 
-  {#if open}
-    <div class="switch-menu" role="menu">
-      {#each MODES as m (m.mode)}
-        <button
-          class="switch-item"
-          class:current={m.mode === uiStore.mode}
-          role="menuitemradio"
-          aria-checked={m.mode === uiStore.mode}
-          onclick={() => pick(m.mode)}
-        >
-          <Icon name={m.icon} size={14} />
-          <span class="item-label">{m.label}</span>
-          <span class="item-hint">{m.key}</span>
-        </button>
-      {/each}
-    </div>
+    {#if open}
+      <div class="switch-menu" role="menu">
+        {#each MODES as m (m.mode)}
+          <button
+            class="switch-item"
+            class:current={m.mode === uiStore.mode}
+            role="menuitemradio"
+            aria-checked={m.mode === uiStore.mode}
+            onclick={() => pick(m.mode)}
+          >
+            <Icon name={m.icon} size={14} />
+            <span class="item-label">{m.label}</span>
+            <span class="item-hint">{m.key}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -95,6 +101,10 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
     white-space: nowrap;
+  }
+
+  .static {
+    color: var(--text-tertiary);
   }
 
   .chevron {

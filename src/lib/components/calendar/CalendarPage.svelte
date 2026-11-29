@@ -59,7 +59,7 @@
 <style>
   .calendar-page {
     position: absolute;
-    inset: 0;
+    inset: 0 0 0 var(--rail-w, 0px);
     /* Above the mail panes' resizers (10); dialogs and menus stay on top. */
     z-index: 30;
     display: grid;

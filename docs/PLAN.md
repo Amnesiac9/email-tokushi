@@ -182,7 +182,8 @@ sign-in.
 ### UI (modelled on the new Outlook)
 
 - Mail / Calendar switcher in the sidebar's title ("Mailboxes" /
-  "Calendar"; Ctrl+1 / Ctrl+2 as in Outlook); the last view is remembered.
+  "Calendar"), or an icon bar on the left (a setting); Ctrl+1 / Ctrl+2 as
+  in Outlook; the last view is remembered.
 - Sidebar: New event, mini month, calendars grouped by account with a
   checkbox in each calendar's colour (right-click: Colour, Show only this,
   Rename, Delete), Add calendar.
@@ -249,9 +250,11 @@ Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
 - **Demo**: `crates/demo/src/calendar.rs` (Outlook account only: Calendar,
   a shared read-only team calendar, Personal), dated around this week.
 - **Frontend**: Mail / Calendar switcher in each sidebar's title
-  (`ModeSwitcher.svelte`, `src/lib/appMode.ts`; Ctrl+1 / Ctrl+2; a left
-  icon rail was tried first and dropped); the calendar page sits over the
-  mail panes, which stay mounted (`inert`).
+  (`ModeSwitcher.svelte`, `src/lib/appMode.ts`; Ctrl+1 / Ctrl+2), or an
+  icon bar down the left edge instead (`AppRail.svelte`; Settings →
+  Appearance → Layout, `general.modeSwitcher`). Sidebar, message-list and
+  calendar headers are all 48 px, so switching doesn't jump. The calendar
+  page sits over the mail panes, which stay mounted (`inert`).
   `src/lib/stores/calendar.svelte.ts` (view, date, hidden calendars and
   local colours in the `calendar_prefs` pref; reloads on
   `calendar_changed`; syncs on opening, at most once a minute).

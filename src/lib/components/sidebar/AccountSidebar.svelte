@@ -297,7 +297,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 0 6px 0 12px;
-    height: 40px;
+    /* Same height as the calendar's headers, so switching doesn't jump. */
+    height: 48px;
     flex-shrink: 0;
     border-bottom: 1px solid var(--border-subtle);
   }
