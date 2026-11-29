@@ -309,12 +309,25 @@ class EventEditorStore {
     }
   }
 
+  /** Move an event by whole days (Month view, the all-day strip). */
+  moveByDays(e: CalendarEvent, days: number) {
+    if (days === 0) return;
+    this.moveEvent(e, addDays(eventStart(e), days), addDays(eventEnd(e), days));
+  }
+
   /** A dragged event: new times, shown at once, then saved (that occurrence only). */
   async moveEvent(e: CalendarEvent, start: Date, end: Date) {
     const input = inputFromEvent(e, null);
-    input.start = start.toISOString();
-    input.end = end.toISOString();
-    calendarStore.patchEvent(e.id, { start: input.start, end: input.end });
+    if (e.all_day) {
+      // Floating dates: the local days the event now covers.
+      input.start = dayKey(start);
+      input.end = dayKey(end);
+      calendarStore.patchEvent(e.id, { start: `${input.start}T00:00:00Z`, end: `${input.end}T00:00:00Z` });
+    } else {
+      input.start = start.toISOString();
+      input.end = end.toISOString();
+      calendarStore.patchEvent(e.id, { start: input.start, end: input.end });
+    }
     try {
       await api.updateEvent(e.id, input, 'occurrence');
     } catch (err) {

@@ -3,7 +3,7 @@
   // events, a dot and time for the rest), "+N more" when a day is full.
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { clock } from '$lib/stores/clock.svelte';
-  import { dayKey, eventStart, formatTime, sameDay, spansDays } from '$lib/calendar/dates';
+  import { dayKey, eventEnd, eventStart, formatTime, sameDay, spansDays } from '$lib/calendar/dates';
   import { layoutSpans, type SpanBar } from '$lib/calendar/layout';
   import { eventClasses, eventTitle } from '$lib/calendar/eventStyle';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
@@ -49,21 +49,72 @@
 
   function open(e: MouseEvent, event: CalendarEvent) {
     e.stopPropagation();
+    if (suppressClick) return;
     calendarStore.openPeek(event, e.currentTarget as Element);
   }
+
+  // ── Dragging an event to another day ────────────────────────────────────
+  const THRESHOLD = 4;
+  let weeksEl = $state<HTMLDivElement | null>(null);
+  let drag = $state<{ event: CalendarEvent; x0: number; y0: number; index0: number; days: number; active: boolean } | null>(null);
+  let suppressClick = false;
+
+  /** Index into `days` of the cell under the pointer. */
+  function dayIndex(e: PointerEvent): number {
+    const rect = weeksEl!.getBoundingClientRect();
+    const col = Math.min(6, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * 7)));
+    const row = Math.min(weeks.length - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * weeks.length)));
+    return row * 7 + col;
+  }
+
+  function press(e: PointerEvent, event: CalendarEvent) {
+    if (e.button !== 0 || !weeksEl || !eventEditor.canEdit(event)) return;
+    e.stopPropagation();
+    drag = { event, x0: e.clientX, y0: e.clientY, index0: dayIndex(e), days: 0, active: false };
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!drag) return;
+    if (!drag.active && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < THRESHOLD) return;
+    drag.active = true;
+    calendarStore.closePeek();
+    drag.days = dayIndex(e) - drag.index0;
+  }
+
+  function onPointerUp() {
+    const d = drag;
+    drag = null;
+    if (!d?.active) return;
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    eventEditor.moveByDays(d.event, d.days);
+  }
+
+  /** Days the dragged event would cover (outlined while dragging). */
+  const dropKeys = $derived.by(() => {
+    if (!drag?.active) return new Set<string>();
+    const start = addDays(eventStart(drag.event), drag.days);
+    const end = addDays(eventEnd(drag.event), drag.days);
+    const last = end.getTime() > start.getTime() ? new Date(end.getTime() - 1) : start;
+    const keys = new Set<string>();
+    for (let d = new Date(start.getFullYear(), start.getMonth(), start.getDate()); d <= last; d = addDays(d, 1)) keys.add(dayKey(d));
+    return keys;
+  });
 
   const isPeeked = (event: CalendarEvent) => calendarStore.peek?.event.id === event.id;
   const dayLabel = (d: Date) => d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 </script>
 
-<div class="month">
+<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={() => (drag = null)} />
+
+<div class="month" class:dragging={drag?.active}>
   <div class="weekdays">
     {#each weekdays as w (w.long)}
       <span title={w.long}>{w.short}</span>
     {/each}
   </div>
 
-  <div class="weeks" style:--weeks={weeks.length} bind:clientHeight={gridHeight}>
+  <div class="weeks" style:--weeks={weeks.length} bind:clientHeight={gridHeight} bind:this={weeksEl}>
     {#each layouts as week (dayKey(week.days[0]))}
       <div class="week" style:--line="{LINE}px" style:--date-line="{DATE_LINE}px">
         {#each week.days as d, i (dayKey(d))}
@@ -72,8 +123,9 @@
             class="day"
             class:other={d.getMonth() !== month}
             class:today={sameDay(d, clock.today)}
+            class:drop={dropKeys.has(dayKey(d))}
             style:grid-column={i + 1}
-            onclick={(e) => eventEditor.openQuick(d, addDays(d, 1), true, e.clientX, e.clientY)}
+            onclick={(e) => !suppressClick && eventEditor.openQuick(d, addDays(d, 1), true, e.clientX, e.clientY)}
           >
             <button class="date" title="Show {dayLabel(d)}" onclick={(e) => { e.stopPropagation(); calendarStore.goTo(d, 'day'); }}>
               {d.getDate() === 1 ? `${d.toLocaleDateString([], { month: 'short' })} 1` : d.getDate()}
@@ -104,6 +156,8 @@
             title={eventTitle(bar.event)}
             onclick={(e) => open(e, bar.event)}
             ondblclick={() => eventEditor.canEdit(bar.event) && eventEditor.requestEdit(bar.event)}
+            onpointerdown={(e) => press(e, bar.event)}
+            class:lifted={drag?.active && drag.event.id === bar.event.id}
           >
             {#if !filled}
               <span class="dot"></span>
@@ -167,6 +221,20 @@
 
   .day.other {
     background: color-mix(in srgb, var(--bg-inset) 50%, var(--bg-base));
+  }
+
+  .month.dragging {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  .day.drop {
+    background: var(--accent-dim);
+    box-shadow: inset 0 0 0 2px var(--accent-border);
+  }
+
+  .ev.lifted {
+    opacity: 0.4;
   }
 
   .date {

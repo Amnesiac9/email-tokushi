@@ -129,7 +129,29 @@
     };
   }
 
+  // All-day bars move by whole days.
+  let strip = $state<HTMLDivElement | null>(null);
+  let barDrag = $state<{ event: CalendarEvent; x0: number; day0: number; days: number; active: boolean } | null>(null);
+
+  function stripDay(clientX: number): number {
+    const rect = strip!.getBoundingClientRect();
+    return Math.min(days.length - 1, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * days.length)));
+  }
+
+  function pressBar(e: PointerEvent, event: CalendarEvent) {
+    if (e.button !== 0 || !strip || !eventEditor.canEdit(event)) return;
+    e.stopPropagation();
+    barDrag = { event, x0: e.clientX, day0: stripDay(e.clientX), days: 0, active: false };
+  }
+
   function onPointerMove(e: PointerEvent) {
+    if (barDrag) {
+      if (!barDrag.active && Math.abs(e.clientX - barDrag.x0) < THRESHOLD) return;
+      barDrag.active = true;
+      calendarStore.closePeek();
+      barDrag.days = stripDay(e.clientX) - barDrag.day0;
+      return;
+    }
     if (!drag) return;
     if (!drag.active && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < THRESHOLD) return;
     drag.active = true;
@@ -157,6 +179,14 @@
   }
 
   function onPointerUp() {
+    const b = barDrag;
+    barDrag = null;
+    if (b?.active) {
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false), 0);
+      eventEditor.moveByDays(b.event, b.days);
+      return;
+    }
     const d = drag;
     drag = null;
     if (!d?.active) return;
@@ -201,6 +231,7 @@
 
   /** Click on the all-day strip: a new all-day event that day. */
   function allDayClick(e: MouseEvent) {
+    if (suppressClick) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const i = Math.min(days.length - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * days.length)));
     eventEditor.openQuick(days[i], addDays(days[i], 1), true, e.clientX, e.clientY);
@@ -211,9 +242,9 @@
   }
 </script>
 
-<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={() => (drag = null)} />
+<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={() => { drag = null; barDrag = null; }} />
 
-<div class="tg" class:dragging={drag?.active} style:--cols={days.length} style:--hour="{HOUR}px" style:--scrollbar="{scrollbar}px">
+<div class="tg" class:dragging={drag?.active || barDrag?.active} style:--cols={days.length} style:--hour="{HOUR}px" style:--scrollbar="{scrollbar}px">
   <!-- Day names -->
   <div class="tg-row tg-head">
     <div class="gutter"></div>
@@ -235,24 +266,42 @@
     <div class="gutter allday-label">{lanes > 0 ? 'All day' : ''}</div>
     <div class="allday-area" style:--lane="{LANE}px">
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="allday-lanes" style:height="{Math.max(1, lanes) * LANE + 4}px" onclick={allDayClick}>
+      <div class="allday-lanes" style:height="{Math.max(1, lanes) * LANE + 4}px" onclick={allDayClick} bind:this={strip}>
         {#each bars as bar (bar.event.id)}
           <button
             class="ev bar {eventClasses(bar.event)}"
             class:peeked={isPeeked(bar.event)}
             class:cont-before={bar.continuesBefore}
             class:cont-after={bar.continuesAfter}
+            class:lifted={barDrag?.active && barDrag.event.id === bar.event.id}
             style:--ev={calendarStore.colorOf(bar.event)}
             style:left="calc({bar.from} / var(--cols) * 100% + 2px)"
             style:width="calc({bar.to - bar.from + 1} / var(--cols) * 100% - 5px)"
             style:top="{bar.lane * LANE + 2}px"
             onclick={(e) => open(e, bar.event)}
             ondblclick={() => edit(bar.event)}
+            onpointerdown={(e) => pressBar(e, bar.event)}
           >
             <span class="ev-title">{eventTitle(bar.event)}</span>
             {#if !bar.event.all_day}<span class="ev-meta">{formatTime(eventStart(bar.event))}</span>{/if}
           </button>
         {/each}
+        {#if barDrag?.active}
+          {@const moving = bars.find(x => x.event.id === barDrag?.event.id)}
+          {#if moving}
+            {@const from = Math.max(0, moving.from + barDrag.days)}
+            {@const to = Math.min(days.length - 1, moving.to + barDrag.days)}
+            {#if to >= from}
+              <div
+                class="ghost bar-ghost"
+                style:--ev={calendarStore.colorOf(moving.event)}
+                style:left="calc({from} / var(--cols) * 100% + 2px)"
+                style:width="calc({to - from + 1} / var(--cols) * 100% - 5px)"
+                style:top="{moving.lane * LANE + 2}px"
+              >{eventTitle(moving.event)}</div>
+            {/if}
+          {/if}
+        {/if}
       </div>
     </div>
   </div>
@@ -514,6 +563,15 @@
     color: var(--text-primary);
     pointer-events: none;
     overflow: hidden;
+  }
+
+  .bar-ghost {
+    height: calc(var(--lane) - 3px);
+    right: auto;
+    justify-content: center;
+    padding-top: 0;
+    padding-bottom: 0;
+    white-space: nowrap;
   }
 
   .ghost-time {
