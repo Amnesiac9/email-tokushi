@@ -95,7 +95,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`: the Inbox, the least nested folder of each special use, Gmail's `[Gmail]`), and folders holding one, are locked; IMAP special folders are guessed from names only at the top level or right under the Inbox (a user's `Clients/Deleted` isn't Trash). Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | Notify | New-mail notifications: providers mark changes since the last sync (IMAP UIDs above the last seen, Graph delta rounds) with `SyncSink::upsert_arrivals`; the store reports which rows are new, and unread Inbox mail from the last day is announced as `CoreEvent::NewMail` (never for a first sync, back-fill, "Load older" or a retried batch). The shell shows it (`notify.rs`: one D-Bus connection to `org.freedesktop.Notifications` on Linux, WinRT toasts on Windows, under the bundle identifier the installers put on the Start menu shortcut, or for dev builds `<identifier>.dev` registered under `HKCU\Software\Classes\AppUserModelId` so toasts say Tokushi, not PowerShell; several messages in one notification; not while the window is focused); clicking opens the message (`app://open`). Settings → Notifications: on/off (on by default), what to show (sender + subject + preview / sender + subject / count), accounts that notify, and a red dot on the tray icon (tooltip count on Windows): for new mail (default: mail that arrived while the window wasn't in front, cleared when it comes to the front or everything is read; `tray.rs` tracks it) or for any unread Inbox mail | In progress (toasts tried on Windows) |
 | 6 | Gmail OAuth: now part of C5 (Sign in with Google). Zoho OAuth | Later (Gmail: C5) |
-| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1 done 2026-11-29 (not yet tried against a live mailbox); C2 next |
+| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1 and C2 done 2026-11-29 (not yet tried against a live mailbox); C3 next |
 
 The detailed record of what was delivered is in **Delivered** at the end.
 
@@ -210,8 +210,8 @@ sign-in.
 | # | Phase | Status |
 |---|---|---|
 | C1 | Foundation, Microsoft 365 read-only: types, `CalendarProvider`, migration 023, calendar sync task and cache, Graph calendars and `calendarView`, `Calendars.ReadWrite` (sign-in-again prompt for existing accounts), Mail / Calendar switch, sidebar (mini month, calendars by account, show / hide, colours), Day / Work week / Week / Month, peek, demo calendars | ✅ Done 2026-11-29 (UI checked headless with mocked data; needs a live Microsoft 365 sign-in) |
-| C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars, the full event (description body) | Next |
-| C3 | Meetings (Graph): attendees with autocomplete (addresses from mail and `/me/people`), send / update / cancel invites, RSVP with a message, propose a new time, invite bar for Graph `eventMessage`s, Teams meeting toggle and Join, scheduling assistant (`getSchedule` free / busy grid) | |
+| C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars, the full event (description body) | ✅ Done 2026-11-29 (headless with a mocked backend and the demo provider; needs a live Microsoft 365 try). Deferred: edit / delete "this and following", reminder Snooze / Dismiss, dragging in Month and the all-day strip |
+| C3 | Meetings (Graph): attendees with autocomplete (addresses from mail and `/me/people`), send / update / cancel invites, RSVP with a message, propose a new time, invite bar for Graph `eventMessage`s, Teams meeting toggle and Join, scheduling assistant (`getSchedule` free / busy grid); editing and deleting meetings you were invited to (read-only until then) | Next |
 | C4 | CalDAV, Zoho first, then other IMAP accounts: `crates/caldav` (discovery, `PROPFIND` / `REPORT`, sync-collection or ctag + etag, iCalendar read / write, local recurrence expansion), editing and RSVP, iTIP invites by SMTP (`METHOD:REQUEST` / `REPLY` / `CANCEL`), invite bar for `text/calendar` parts | |
 | C5 | Sign in with Google (replaces phase 6): Gmail mail over IMAP + SMTP XOAUTH2 (the existing IMAP provider with a Google credential source) and calendars through Google Calendar API v3 (`syncToken`, Meet links from `conferenceData`). App-password Gmail accounts keep working and can switch | Needs the Google Cloud client (below) |
 | C6 | More parity: internet calendar subscriptions and `.ics` import, My Day pane in mail, event search, split view (calendars side by side), a second time zone, holidays, calendars shared with you and sharing yours (Graph), settings (first day of week, working days and hours, time scale, default reminder and calendar), print | |
@@ -269,6 +269,46 @@ Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
   responses, reminder, show as, private, categories, preview, calendar).
   Tentative and unanswered events are hatched, free ones outlined,
   cancelled and declined ones struck through.
+
+### C2 delivered
+
+- **Core**: `EventInput`, `Recurrence` (daily / weekly / monthly / yearly,
+  interval, days, day of month or "the second Tuesday", until or count),
+  `EditScope` (occurrence / series), `EventDetails`.  `CalendarProvider`
+  gained `event_body`, `series`, `create / update / delete_event` and
+  `create / rename / delete_calendar` (defaults refuse).  `MailService`
+  writes through the provider and updates the cache from the reply; a
+  series change lists that calendar again before returning.  Editing a
+  series from an occurrence shifts the series by as much as that
+  occurrence moved (`shift_to_series`).  A single event without attendees
+  moves to another calendar of its account by create + delete.
+  `Store::lock_calendars` (per account) is held by listings and edits, so a
+  listing fetched before an edit can't overwrite it.
+- **Graph**: times go out as wall-clock in the event's Windows zone
+  (`tz::windows_name`, legacy ICU names aliased; unknown zones: UTC);
+  recurrence maps both ways (`recurrence_json` / `parse_recurrence`);
+  writes use `/me/calendars/{id}/events/{id}` with `Prefer` UTC so the reply
+  parses like a listing.
+- **Reminders** (`calendar/reminders.rs`, migration 024): a clock started by
+  `MailService::start` finds due reminders in the cache (your own calendars;
+  not cancelled, declined or over; all-day events from local midnight) and
+  emits `CoreEvent::Reminders` once per event start (`reminders_shown`).
+  The shell shows them (`notify::reminders`), even with the window in
+  front; clicking opens the calendar on that day (`OpenRequest.event_start`).
+  Settings → Notifications → Calendar → Event reminders (`general.eventReminders`).
+- **Frontend**: `src/lib/stores/eventEditor.svelte.ts` (draft ↔ `EventInput`,
+  quick card, full form, the scope question, delete with Undo for single
+  events), `src/lib/calendar/zones.ts` (wall time in any IANA zone with Intl),
+  `recurrence.ts` (presets and descriptions).  Components: `EventEditor`
+  (title, calendar, start / end / all day / time zone, Repeat, location,
+  reminder, show as, private, categories, description: an existing one shows
+  in the safe email frame until you choose to edit it), `QuickCreate`,
+  `AskScope`, `CalendarDialog` (new / rename / delete calendar),
+  `fields/DateField`, `TimeField`, `RecurrenceField`.  The time grid drags
+  events (move, also across days; resize by the bottom edge) and drags out
+  new ones (15-minute steps, an outline while dragging, optimistic update).
+  Meetings you were invited to aren't editable yet (C3).
+- **Demo**: demo calendars can be edited (series get ten occurrences).
 
 ### Sign in with Google (C5)
 
