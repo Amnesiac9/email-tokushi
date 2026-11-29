@@ -54,7 +54,13 @@ pub async fn take_due(store: &Store, now: DateTime<Utc>) -> Result<Vec<ReminderN
             continue;
         }
         if store.reminder_shown(&e.account_id, &e.calendar_id, &remote_id, &e.start).await? {
-            continue;
+            // Shown already: again only when a snooze runs out.
+            let snoozed = store.reminder_snooze(&e.account_id, &e.calendar_id, &remote_id, &e.start).await?;
+            let back = snoozed.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).is_some_and(|t| t.to_utc() <= now);
+            if !back {
+                continue;
+            }
+            store.set_reminder_snooze(&e.account_id, &e.calendar_id, &remote_id, &e.start, None).await?;
         }
         store.mark_reminder_shown(&e.account_id, &e.calendar_id, &remote_id, &e.start).await?;
         due.push(ReminderNotice {
@@ -71,10 +77,12 @@ pub async fn take_due(store: &Store, now: DateTime<Utc>) -> Result<Vec<ReminderN
     Ok(due)
 }
 
-/// The next reminder due after `now`, if any is within reach.
+/// The next reminder due (or snooze running out) after `now`, if any is within reach.
 async fn next_due(store: &Store, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let candidates = store.reminder_candidates(now).await.ok()?;
-    candidates.iter().filter_map(|(e, _)| due_at(e)).filter(|t| *t > now).min()
+    let due = candidates.iter().filter_map(|(e, _)| due_at(e)).filter(|t| *t > now).min();
+    let snooze = store.next_snooze(now).await.ok().flatten();
+    due.into_iter().chain(snooze).min()
 }
 
 /// Run forever: announce reminders as they come due.
@@ -154,7 +162,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let cal = |id: &str, can_edit| RemoteCalendar { id: id.into(), name: id.into(), color: None, can_edit, is_default: false, owner: None };
+        let cal = |id: &str, can_edit| RemoteCalendar {
+            id: id.into(), name: id.into(), color: None, can_edit, is_default: false, owner: None, online_meetings: false,
+        };
         store.replace_calendars("a", &[cal("mine", true), cal("shared", false)]).await.unwrap();
         let mut cancelled = event("cancelled", "2026-12-01T10:00:00Z", Some(15));
         cancelled.is_cancelled = true;
@@ -182,6 +192,14 @@ mod tests {
         store.upsert_events("a", "mine", &[event("soon", "2026-12-01T10:30:00Z", Some(15))]).await.unwrap();
         let due: Vec<String> = take_due(&store, at("2026-12-01T10:16:00Z")).await.unwrap().into_iter().map(|r| r.title).collect();
         assert_eq!(due, ["soon"]);
+
+        // Snoozed: back when the snooze runs out, once.
+        store.set_reminder_snooze("a", "mine", "soon", "2026-12-01T10:30:00Z", Some("2026-12-01T10:21:00Z")).await.unwrap();
+        assert_eq!(next_due(&store, at("2026-12-01T10:17:00Z")).await, Some(at("2026-12-01T10:21:00Z")));
+        assert!(take_due(&store, at("2026-12-01T10:18:00Z")).await.unwrap().is_empty());
+        let due: Vec<String> = take_due(&store, at("2026-12-01T10:21:30Z")).await.unwrap().into_iter().map(|r| r.title).collect();
+        assert_eq!(due, ["soon"]);
+        assert!(take_due(&store, at("2026-12-01T10:22:00Z")).await.unwrap().is_empty());
 
         // Over: no reminder.
         assert!(take_due(&store, at("2026-12-01T12:00:00Z")).await.unwrap().is_empty());

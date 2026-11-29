@@ -140,8 +140,21 @@ export const commands = {
 	createEvent: (accountId: string, input: EventInput, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent | null>("create_event", { accountId, input }, options),
 	/**  Change an event, one occurrence, or its whole series. */
 	updateEvent: (eventId: number, input: EventInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_event", { eventId, input, scope }, options),
-	/**  Delete an event, one occurrence, or its whole series. */
-	deleteEvent: (eventId: number, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_event", { eventId, scope }, options),
+	/**
+	 *  Delete an event, one occurrence, this and the following ones, or the
+	 *  series.  A meeting you organise is cancelled with `comment` as the note.
+	 */
+	deleteEvent: (eventId: number, scope: EditScope, comment: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_event", { eventId, scope, comment }, options),
+	/**  Answer an invitation (this occurrence, or the series). */
+	respondToEvent: (eventId: number, rsvp: RsvpInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_to_event", { eventId, rsvp, scope }, options),
+	/**  Busy times of people in `[start, end)` (scheduling assistant). */
+	getFreeBusy: (accountId: string, addresses: string[], start: string, end: string, options?: InvokeOptions) => __TAURI_INVOKE<FreeBusy[]>("get_free_busy", { accountId, addresses, start, end }, options),
+	/**  People to invite matching `query`. */
+	suggestPeople: (accountId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<EventPerson[]>("suggest_people", { accountId, query }, options),
+	/**  What a meeting email is about (`null` for other mail). */
+	getMeetingInvite: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MeetingInvite | null>("get_meeting_invite", { messageId }, options),
+	snoozeReminder: (eventId: number, minutes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("snooze_reminder", { eventId, minutes }, options),
+	dismissReminder: (eventId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_reminder", { eventId }, options),
 	createCalendar: (accountId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Calendar>("create_calendar", { accountId, name }, options),
 	renameCalendar: (accountId: string, calendarId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_calendar", { accountId, calendarId, name }, options),
 	deleteCalendar: (accountId: string, calendarId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_calendar", { accountId, calendarId }, options),
@@ -218,6 +231,13 @@ export type AuthKind =
 /**  Username + password (or app password), stored in the system keyring. */
 "password";
 
+export type BusySlot = {
+	/**  RFC 3339 UTC. */
+	start: string,
+	end: string,
+	status: ShowAs,
+};
+
 /**  A calendar of an account, as cached. */
 export type Calendar = {
 	account_id: string,
@@ -231,6 +251,8 @@ export type Calendar = {
 	is_default: boolean,
 	/**  Whose calendar it is (someone else's for a calendar shared with you). */
 	owner: EventPerson | null,
+	/**  Events in it can be online (Teams) meetings. */
+	online_meetings: boolean,
 };
 
 /**  A cached event, as the UI gets it. */
@@ -373,6 +395,8 @@ export type DraftInput = {
 export type EditScope = 
 /**  Just this one (a single event, or one occurrence). */
 "occurrence" | 
+/**  This occurrence and the ones after it (the series is split here). */
+"following" | 
 /**  The whole series. */
 "series";
 
@@ -416,6 +440,10 @@ export type EventInput = {
 	 *  (`None` keeps it).  Ignored for one occurrence.
 	 */
 	recurrence: Recurrence | null,
+	/**  People invited (a meeting); `None` leaves them as they are. */
+	attendees: Invitee[] | null,
+	/**  An online (Teams) meeting; `None` leaves it as it is. */
+	online_meeting: boolean | null,
 };
 
 export type EventKind = "single" | 
@@ -472,7 +500,39 @@ export type FolderRef = {
 	folder_id: string,
 };
 
+/**  One person's busy times (scheduling assistant). */
+export type FreeBusy = {
+	address: string,
+	busy: BusySlot[],
+	/**  Why their calendar couldn't be read. */
+	error: string | null,
+};
+
 export type Frequency = "daily" | "weekly" | "monthly" | "yearly";
+
+export type InviteKind = 
+/**  An invitation (answer it). */
+"request" | 
+/**  The organizer cancelled it. */
+"cancelled" | 
+/**  Someone answered your invitation. */
+"response";
+
+/**  Someone to invite. */
+export type Invitee = {
+	name: string,
+	address: string,
+	kind: AttendeeKind,
+};
+
+/**  What a meeting email (an invitation, a cancellation) is about. */
+export type MeetingInvite = {
+	kind: InviteKind,
+	/**  The meeting in your calendar (a series: its next occurrence), once synced. */
+	event: CalendarEvent | null,
+	/**  It's a series (answers go to all of it). */
+	series: boolean,
+};
 
 /**
  *  A file attached to a received message.  Its data is downloaded when it's
@@ -668,6 +728,20 @@ export type ReportKind =
 export type ResponseStatus = 
 /**  Not a meeting, or nothing known. */
 "none" | "organizer" | "accepted" | "tentative" | "declined" | "not_responded";
+
+/**  An answer to an invitation. */
+export type Rsvp = "accept" | "tentative" | "decline";
+
+export type RsvpInput = {
+	response: Rsvp,
+	/**  A note to the organizer. */
+	comment: string,
+	/**  Tell the organizer (else just update your calendar). */
+	send: boolean,
+	/**  Tentative / decline: a time to suggest instead (RFC 3339). */
+	proposed_start: string | null,
+	proposed_end: string | null,
+};
 
 export type Security = 
 /**  Implicit TLS (IMAP 993, SMTP 465). */

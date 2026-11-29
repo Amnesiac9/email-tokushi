@@ -12,9 +12,9 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokushi_core::calendar::{
-    tz, Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput, EventKind,
-    EventPerson, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus, Sensitivity, ShowAs,
-    SyncWindow, WeekOfMonth,
+    tz, Attendee, AttendeeKind, BusySlot, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput,
+    EventKind, EventPerson, FreeBusy, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus,
+    Rsvp, RsvpInput, Sensitivity, ShowAs, SyncWindow, WeekOfMonth,
 };
 use tokushi_core::store::utc_text;
 use tokushi_core::MailError;
@@ -22,7 +22,7 @@ use tokushi_core::MailError;
 use crate::client::{get, segment, url_with, GraphClient, GraphGet};
 use crate::model::{EmailAddress, Page, Recipient};
 
-const CALENDAR_SELECT: &str = "id,name,color,hexColor,canEdit,isDefaultCalendar,owner";
+const CALENDAR_SELECT: &str = "id,name,color,hexColor,canEdit,isDefaultCalendar,owner,allowedOnlineMeetingProviders";
 const EVENT_SELECT: &str = "id,subject,start,end,isAllDay,originalStartTimeZone,location,showAs,sensitivity,\
     categories,organizer,attendees,responseStatus,isOrganizer,isReminderOn,reminderMinutesBeforeStart,\
     onlineMeeting,onlineMeetingUrl,isCancelled,bodyPreview,changeKey,type,seriesMasterId,hasAttachments";
@@ -88,6 +88,75 @@ impl CalendarProvider for GraphCalendar {
         self.client.delete(&event_path(calendar_id, remote_id)).await
     }
 
+    async fn update_personal(&self, calendar_id: &str, remote_id: &str, event: &EventInput) -> Result<RemoteEvent> {
+        let body = personal_json(event);
+        let v = self.client.request(Method::PATCH, &event_path(calendar_id, remote_id), Some(&body), &[PREFER_UTC]).await?;
+        returned_event(v)
+    }
+
+    async fn set_recurrence(
+        &self,
+        calendar_id: &str,
+        series_id: &str,
+        recurrence: &Recurrence,
+        first_date: NaiveDate,
+        time_zone: Option<&str>,
+    ) -> Result<()> {
+        let (zone_name, _) = graph_zone(time_zone);
+        let body = json!({ "recurrence": recurrence_json(recurrence, first_date, zone_name)? });
+        self.client.patch(&event_path(calendar_id, series_id), &body).await
+    }
+
+    async fn respond(&self, calendar_id: &str, remote_id: &str, rsvp: &RsvpInput) -> Result<()> {
+        let action = match rsvp.response {
+            Rsvp::Accept => "accept",
+            Rsvp::Tentative => "tentativelyAccept",
+            Rsvp::Decline => "decline",
+        };
+        let body = respond_json(rsvp)?;
+        self.client.post(&format!("{}/{action}", event_path(calendar_id, remote_id)), &body).await.map(drop)
+    }
+
+    async fn cancel_event(&self, calendar_id: &str, remote_id: &str, comment: &str) -> Result<()> {
+        let body = json!({ "comment": comment });
+        self.client.post(&format!("{}/cancel", event_path(calendar_id, remote_id)), &body).await.map(drop)
+    }
+
+    async fn free_busy(&self, addresses: &[String], start: DateTime<Utc>, end: DateTime<Utc>) -> Result<Vec<FreeBusy>> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stamp = |t: DateTime<Utc>| json!({ "dateTime": t.naive_utc().format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" });
+        let body = json!({
+            "schedules": addresses,
+            "startTime": stamp(start),
+            "endTime": stamp(end),
+            "availabilityViewInterval": 30,
+        });
+        let v = self.client.request(Method::POST, "/me/calendar/getSchedule", Some(&body), &[PREFER_UTC]).await?;
+        Ok(parse_schedules(&v.unwrap_or_default()))
+    }
+
+    async fn search_people(&self, query: &str) -> Result<Vec<EventPerson>> {
+        let url = url_with(
+            "/me/people",
+            &[("$search", &format!("\"{}\"", query.replace('"', ""))), ("$top", "10"), ("$select", "displayName,scoredEmailAddresses")],
+        );
+        let v = self.client.get_value(&url, &[]).await?;
+        Ok(parse_people(&v))
+    }
+
+    async fn snooze_reminder(&self, calendar_id: &str, remote_id: &str, until: DateTime<Utc>) -> Result<()> {
+        let body = json!({ "newReminderTime": {
+            "dateTime": until.naive_utc().format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC",
+        }});
+        self.client.post(&format!("{}/snoozeReminder", event_path(calendar_id, remote_id)), &body).await.map(drop)
+    }
+
+    async fn dismiss_reminder(&self, calendar_id: &str, remote_id: &str) -> Result<()> {
+        self.client.post(&format!("{}/dismissReminder", event_path(calendar_id, remote_id)), &json!({})).await.map(drop)
+    }
+
     async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {
         let v = self.client.post("/me/calendars", &json!({ "name": name })).await?;
         let c: GraphCalendarInfo =
@@ -127,6 +196,8 @@ struct GraphCalendarInfo {
     #[serde(default)]
     is_default_calendar: bool,
     owner:               Option<EmailAddress>,
+    #[serde(default)]
+    allowed_online_meeting_providers: Vec<String>,
 }
 
 pub(crate) async fn list_calendars(api: &dyn GraphGet) -> Result<Vec<RemoteCalendar>> {
@@ -151,8 +222,12 @@ fn remote_calendar(c: GraphCalendarInfo) -> RemoteCalendar {
         name: c.name,
         can_edit: c.can_edit,
         is_default: c.is_default_calendar,
+        online_meetings: c.allowed_online_meeting_providers.iter().any(|p| p == TEAMS),
     }
 }
+
+/// The online meeting provider Tokushi creates (work and school accounts).
+const TEAMS: &str = "teamsForBusiness";
 
 /// `#rrggbb` from `hexColor`, else the named colour Outlook shows; `None` for "auto".
 fn calendar_color(hex: Option<&str>, named: Option<&str>) -> Option<String> {
@@ -427,12 +502,110 @@ fn event_json(event: &EventInput, with_recurrence: bool) -> Result<Value> {
     if let Some(html) = &event.body_html {
         v["body"] = json!({ "contentType": "HTML", "content": html });
     }
+    if let Some(attendees) = &event.attendees {
+        v["attendees"] = attendees
+            .iter()
+            .filter(|a| a.address.contains('@'))
+            .map(|a| {
+                json!({
+                    "emailAddress": { "address": a.address.trim(), "name": a.name.trim() },
+                    "type": match a.kind {
+                        AttendeeKind::Required => "required",
+                        AttendeeKind::Optional => "optional",
+                        AttendeeKind::Resource => "resource",
+                    },
+                })
+            })
+            .collect();
+    }
+    if let Some(online) = event.online_meeting {
+        v["isOnlineMeeting"] = json!(online);
+        if online {
+            v["onlineMeetingProvider"] = json!(TEAMS);
+        }
+    }
     if with_recurrence {
         if let Some(r) = &event.recurrence {
             v["recurrence"] = recurrence_json(r, first_date, zone_name)?;
         }
     }
     Ok(v)
+}
+
+/// What an attendee may change on their copy of a meeting.
+fn personal_json(event: &EventInput) -> Value {
+    let mut v = json!({
+        "categories": event.categories,
+        "isReminderOn": event.reminder_minutes.is_some(),
+        "showAs": match event.show_as {
+            ShowAs::Free => "free",
+            ShowAs::Tentative => "tentative",
+            ShowAs::Away => "oof",
+            ShowAs::WorkingElsewhere => "workingElsewhere",
+            ShowAs::Busy | ShowAs::Unknown => "busy",
+        },
+    });
+    if let Some(minutes) = event.reminder_minutes {
+        v["reminderMinutesBeforeStart"] = json!(minutes);
+    }
+    v
+}
+
+fn respond_json(rsvp: &RsvpInput) -> Result<Value> {
+    let mut v = json!({ "comment": rsvp.comment.trim(), "sendResponse": rsvp.send });
+    if let (Some(start), Some(end), true) = (&rsvp.proposed_start, &rsvp.proposed_end, rsvp.response != Rsvp::Accept) {
+        let stamp = |s: &str| -> Result<Value> {
+            Ok(json!({ "dateTime": parse_instant(s)?.naive_utc().format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" }))
+        };
+        v["proposedNewTime"] = json!({ "start": stamp(start)?, "end": stamp(end)? });
+        // A proposal has to reach the organizer.
+        v["sendResponse"] = json!(true);
+    }
+    Ok(v)
+}
+
+/// `getSchedule`'s reply: busy times per person (times in UTC).
+fn parse_schedules(v: &Value) -> Vec<FreeBusy> {
+    let utc = |t: &Value| -> Option<String> {
+        let local = NaiveDateTime::parse_from_str(t["dateTime"].as_str()?.trim(), "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+        Some(utc_text(local.and_utc()))
+    };
+    v["value"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| FreeBusy {
+            address: s["scheduleId"].as_str().unwrap_or_default().to_string(),
+            busy: s["scheduleItems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    let status = match item["status"].as_str()? {
+                        "free" => return None,
+                        "tentative" => ShowAs::Tentative,
+                        "oof" => ShowAs::Away,
+                        "workingElsewhere" => ShowAs::WorkingElsewhere,
+                        _ => ShowAs::Busy,
+                    };
+                    Some(BusySlot { start: utc(&item["start"])?, end: utc(&item["end"])?, status })
+                })
+                .collect(),
+            error: s["error"]["message"].as_str().map(str::to_string),
+        })
+        .collect()
+}
+
+fn parse_people(v: &Value) -> Vec<EventPerson> {
+    v["value"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let address = p["scoredEmailAddresses"][0]["address"].as_str()?.trim().to_string();
+            address.contains('@').then(|| EventPerson { name: p["displayName"].as_str().unwrap_or_default().trim().to_string(), address })
+        })
+        .collect()
 }
 
 const DAYS: [(DayOfWeek, &str); 7] = [
@@ -720,7 +893,63 @@ mod tests {
             reminder_minutes: Some(10),
             body_html:        Some("<p>Agenda</p>".into()),
             recurrence:       None,
+            attendees:        None,
+            online_meeting:   None,
         }
+    }
+
+    #[test]
+    fn meetings_send_attendees_and_teams() {
+        let mut e = input();
+        e.attendees = Some(vec![
+            tokushi_core::calendar::Invitee { name: "Kim".into(), address: "kim@x.example".into(), kind: AttendeeKind::Required },
+            tokushi_core::calendar::Invitee { name: String::new(), address: " room@x.example ".into(), kind: AttendeeKind::Resource },
+            tokushi_core::calendar::Invitee { name: "Nobody".into(), address: "not an address".into(), kind: AttendeeKind::Optional },
+        ]);
+        e.online_meeting = Some(true);
+        let v = event_json(&e, true).unwrap();
+        assert_eq!(v["attendees"].as_array().unwrap().len(), 2);
+        assert_eq!(v["attendees"][1], json!({ "emailAddress": { "address": "room@x.example", "name": "" }, "type": "resource" }));
+        assert_eq!((v["isOnlineMeeting"].as_bool(), v["onlineMeetingProvider"].as_str()), (Some(true), Some("teamsForBusiness")));
+        assert!(event_json(&input(), true).unwrap().get("attendees").is_none(), "left alone");
+
+        let p = personal_json(&e);
+        assert!(p.get("subject").is_none() && p.get("start").is_none());
+        assert_eq!(p["reminderMinutesBeforeStart"], 10);
+    }
+
+    #[test]
+    fn answers_and_proposals() {
+        let mut rsvp = RsvpInput { response: Rsvp::Decline, comment: " Clash ".into(), send: false,
+            proposed_start: Some("2026-12-02T15:00:00Z".into()), proposed_end: Some("2026-12-02T16:00:00Z".into()) };
+        let v = respond_json(&rsvp).unwrap();
+        assert_eq!(v["comment"], "Clash");
+        assert_eq!(v["sendResponse"], true, "a proposal is sent");
+        assert_eq!(v["proposedNewTime"]["start"], json!({ "dateTime": "2026-12-02T15:00:00", "timeZone": "UTC" }));
+        rsvp.response = Rsvp::Accept;
+        assert!(respond_json(&rsvp).unwrap().get("proposedNewTime").is_none(), "accepting proposes nothing");
+    }
+
+    #[test]
+    fn schedules_and_people_parse() {
+        let v = json!({ "value": [
+            { "scheduleId": "kim@x.example", "availabilityView": "0220", "scheduleItems": [
+                { "status": "busy", "start": { "dateTime": "2026-12-02T15:00:00.0000000", "timeZone": "UTC" },
+                  "end": { "dateTime": "2026-12-02T16:00:00.0000000", "timeZone": "UTC" } },
+                { "status": "free", "start": { "dateTime": "2026-12-02T17:00:00", "timeZone": "UTC" },
+                  "end": { "dateTime": "2026-12-02T18:00:00", "timeZone": "UTC" } },
+            ]},
+            { "scheduleId": "ext@other.example", "error": { "message": "Not found" } },
+        ]});
+        let s = parse_schedules(&v);
+        assert_eq!(s[0].busy, [BusySlot { start: "2026-12-02T15:00:00Z".into(), end: "2026-12-02T16:00:00Z".into(), status: ShowAs::Busy }]);
+        assert_eq!(s[1].error.as_deref(), Some("Not found"));
+
+        let people = parse_people(&json!({ "value": [
+            { "displayName": "Kim Park", "scoredEmailAddresses": [{ "address": "kim@x.example" }] },
+            { "displayName": "No mail", "scoredEmailAddresses": [] },
+        ]}));
+        assert_eq!(people, [EventPerson { name: "Kim Park".into(), address: "kim@x.example".into() }]);
     }
 
     #[test]

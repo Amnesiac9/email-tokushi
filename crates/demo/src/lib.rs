@@ -202,6 +202,11 @@ impl MailProvider for DemoProvider {
         Ok(())
     }
 
+    async fn meeting_invite(&self, msg: &MessageRef) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
+        use tokushi_core::calendar::{InviteKind, RemoteInvite};
+        Ok((msg.remote_id == "w16").then(|| RemoteInvite { kind: InviteKind::Request, event_id: Some("budget".into()) }))
+    }
+
     fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
         self.calendar.clone().map(|c| c as Arc<dyn tokushi_core::calendar::CalendarProvider>)
     }

@@ -36,6 +36,8 @@ struct FakeCalendars {
     recurrences: Mutex<BTreeMap<String, Recurrence>>,
     next:        Mutex<u32>,
     body_reads:  Mutex<u32>,
+    /// Meeting calls: "respond <id> <response>", "cancel <id> <comment>", "personal <id>".
+    calls:       Mutex<Vec<String>>,
 }
 
 impl FakeCalendars {
@@ -96,7 +98,9 @@ impl FakeCalendars {
 #[async_trait]
 impl CalendarProvider for FakeCalendars {
     async fn list_calendars(&self) -> Result<Vec<RemoteCalendar>> {
-        let cal = |id: &str, can_edit| RemoteCalendar { id: id.into(), name: id.into(), color: None, can_edit, is_default: id == "main", owner: None };
+        let cal = |id: &str, can_edit| RemoteCalendar {
+            id: id.into(), name: id.into(), color: None, can_edit, is_default: id == "main", owner: None, online_meetings: false,
+        };
         Ok(vec![cal("main", true), cal("other", true), cal("team", false)])
     }
 
@@ -157,6 +161,44 @@ impl CalendarProvider for FakeCalendars {
             self.expand(calendar_id, &e);
         }
         Ok(e)
+    }
+
+    async fn update_personal(&self, calendar_id: &str, remote_id: &str, input: &EventInput) -> Result<RemoteEvent> {
+        self.calls.lock().unwrap().push(format!("personal {remote_id}"));
+        let key = (calendar_id.to_string(), remote_id.to_string());
+        let mut events = self.events.lock().unwrap();
+        let e = events.get_mut(&key).ok_or_else(|| anyhow!("no event {remote_id}"))?;
+        e.reminder_minutes = input.reminder_minutes;
+        e.categories = input.categories.clone();
+        e.change_key = Some(format!("{:?}", input.reminder_minutes));
+        Ok(e.clone())
+    }
+
+    async fn set_recurrence(
+        &self,
+        calendar_id: &str,
+        series_id: &str,
+        recurrence: &Recurrence,
+        first_date: chrono::NaiveDate,
+        _time_zone: Option<&str>,
+    ) -> Result<()> {
+        self.calls.lock().unwrap().push(format!("recurrence {series_id} from {first_date} until {:?}", recurrence.until));
+        self.recurrences.lock().unwrap().insert(series_id.into(), recurrence.clone());
+        let until = recurrence.until.clone().unwrap_or_else(|| "9999-12-31".into());
+        self.events.lock().unwrap().retain(|(c, _), e| {
+            !(c == calendar_id && e.series_id.as_deref() == Some(series_id) && e.start.date_naive().to_string() > until)
+        });
+        Ok(())
+    }
+
+    async fn respond(&self, _calendar_id: &str, remote_id: &str, rsvp: &RsvpInput) -> Result<()> {
+        self.calls.lock().unwrap().push(format!("respond {remote_id} {:?} {}", rsvp.response, rsvp.send));
+        Ok(())
+    }
+
+    async fn cancel_event(&self, calendar_id: &str, remote_id: &str, comment: &str) -> Result<()> {
+        self.calls.lock().unwrap().push(format!("cancel {remote_id} {comment}"));
+        self.delete_event(calendar_id, remote_id).await
     }
 
     async fn delete_event(&self, calendar_id: &str, remote_id: &str) -> Result<()> {
@@ -235,6 +277,8 @@ fn input(calendar: &str, title: &str, start: &str, minutes: i64) -> EventInput {
         reminder_minutes: Some(15),
         body_html:        None,
         recurrence:       None,
+        attendees:        None,
+        online_meeting:   None,
     }
 }
 
@@ -268,7 +312,7 @@ async fn single_events_are_created_changed_and_deleted() {
     assert_eq!(after.len(), 1);
     assert_eq!((after[0].title.as_str(), after[0].start.as_str()), ("Lunch with Priya", "2026-12-01T17:30:00Z"));
 
-    service.delete_event(created.id, EditScope::Occurrence).await.unwrap();
+    service.delete_event(created.id, EditScope::Occurrence, None).await.unwrap();
     assert!(cached(&service).await.is_empty());
     assert!(fake.titles("main").is_empty());
 }
@@ -310,10 +354,10 @@ async fn series_edits_apply_to_one_occurrence_or_all() {
     assert!(after.iter().all(|e| e.title == "Daily sync" && e.end > e.start));
 
     // Delete one, then the rest.
-    service.delete_event(after[0].id, EditScope::Occurrence).await.unwrap();
+    service.delete_event(after[0].id, EditScope::Occurrence, None).await.unwrap();
     assert_eq!(cached(&service).await.len(), 2);
     let left = cached(&service).await[0].id;
-    service.delete_event(left, EditScope::Series).await.unwrap();
+    service.delete_event(left, EditScope::Series, None).await.unwrap();
     assert!(cached(&service).await.is_empty());
     assert!(fake.titles("main").is_empty());
 }
@@ -348,4 +392,76 @@ async fn descriptions_are_fetched_once() {
     assert_eq!(service.event_details(created.id).await.unwrap().body_html, "<p>Agenda</p>");
     assert_eq!(service.event_details(created.id).await.unwrap().recurrence, None);
     assert_eq!(*fake.body_reads.lock().unwrap(), 1);
+}
+
+/// Put a meeting on the fake server (organised by you or someone else) and list it.
+async fn meeting(service: &MailService, fake: &FakeCalendars, id: &str, organizer: bool) -> CalendarEvent {
+    let mut e = FakeCalendars::to_event(id, &input("main", "Planning", "2026-12-09T15:00:00Z", 60));
+    e.is_organizer = organizer;
+    e.my_response = if organizer { ResponseStatus::Organizer } else { ResponseStatus::NotResponded };
+    e.attendees = vec![Attendee { name: "Sam".into(), address: "sam@x.example".into(), kind: AttendeeKind::Required, response: ResponseStatus::None }];
+    fake.events.lock().unwrap().insert(("main".into(), id.into()), e);
+    service.sync_calendars(Some("a")).await.unwrap();
+    for _ in 0..200 {
+        if let Some(found) = cached(service).await.into_iter().find(|e| e.title == "Planning") {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the meeting never synced");
+}
+
+#[tokio::test]
+async fn this_and_following_splits_the_series() {
+    let (service, fake) = setup().await;
+    let mut standup = input("main", "Standup", "2026-12-01T14:30:00Z", 15);
+    standup.recurrence = Some(weekly());
+    service.create_event("a", standup).await.unwrap();
+    let second = cached(&service).await[1].clone();
+
+    let mut changed = input("main", "Standup v2", "2026-12-08T15:00:00Z", 15);
+    changed.recurrence = None; // keep the pattern
+    service.update_event(second.id, changed, EditScope::Following).await.unwrap();
+    let calls = fake.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c.contains("from 2026-12-01 until Some(\"2026-12-07\")")), "{calls:?}");
+    let titles: Vec<String> = cached(&service).await.into_iter().map(|e| e.title).collect();
+    assert_eq!(titles, ["Standup", "Standup v2", "Standup v2", "Standup v2"]);
+
+    // Delete from the third on: the second series ends before it.
+    let third = cached(&service).await[2].clone();
+    service.delete_event(third.id, EditScope::Following, None).await.unwrap();
+    let titles: Vec<String> = cached(&service).await.into_iter().map(|e| e.title).collect();
+    assert_eq!(titles, ["Standup", "Standup v2"]);
+
+    // From the first occurrence it's the whole series.
+    let first = cached(&service).await[0].clone();
+    service.delete_event(first.id, EditScope::Following, None).await.unwrap();
+    assert_eq!(cached(&service).await.len(), 1);
+}
+
+#[tokio::test]
+async fn invited_meetings_change_only_your_settings_and_answer() {
+    let (service, fake) = setup().await;
+    let invited = meeting(&service, &fake, "m1", false).await;
+    let mut mine = input("main", "Renamed by me", "2026-12-09T16:00:00Z", 30);
+    mine.reminder_minutes = Some(5);
+    service.update_event(invited.id, mine, EditScope::Occurrence).await.unwrap();
+    let after = cached(&service).await.into_iter().find(|e| e.id == invited.id).unwrap();
+    assert_eq!((after.title.as_str(), after.reminder_minutes), ("Planning", Some(5)), "only the reminder changed");
+
+    let rsvp = RsvpInput { response: Rsvp::Tentative, comment: String::new(), send: true, proposed_start: None, proposed_end: None };
+    service.respond_to_event(invited.id, rsvp, EditScope::Occurrence).await.unwrap();
+    let calls = fake.calls.lock().unwrap().clone();
+    assert!(calls.contains(&"personal m1".to_string()) && calls.contains(&"respond m1 Tentative true".to_string()), "{calls:?}");
+}
+
+#[tokio::test]
+async fn deleting_your_meeting_cancels_it_with_a_note() {
+    let (service, fake) = setup().await;
+    let ours = meeting(&service, &fake, "m2", true).await;
+    let rsvp = RsvpInput { response: Rsvp::Accept, comment: String::new(), send: true, proposed_start: None, proposed_end: None };
+    assert_eq!(service.respond_to_event(ours.id, rsvp, EditScope::Occurrence).await.unwrap_err().kind, ErrorKind::Invalid);
+    service.delete_event(ours.id, EditScope::Occurrence, Some("Moving to next week".into())).await.unwrap();
+    assert!(fake.calls.lock().unwrap().contains(&"cancel m2 Moving to next week".to_string()));
+    assert!(cached(&service).await.is_empty());
 }

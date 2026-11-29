@@ -5,7 +5,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 
-use super::types::{EventInput, RemoteCalendar, RemoteEvent, RemoteSeries};
+use super::types::{EventInput, EventPerson, FreeBusy, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, RsvpInput};
 
 /// Days before today that are kept in the cache.
 pub const WINDOW_PAST_DAYS: i64 = 90;
@@ -86,6 +86,55 @@ pub trait CalendarProvider: Send + Sync {
     /// A meeting you organise is cancelled for its attendees.
     async fn delete_event(&self, _calendar_id: &str, _remote_id: &str) -> Result<()> {
         Err(read_only())
+    }
+
+    /// Change only what an attendee may: reminder, show as and categories
+    /// (a meeting you were invited to).
+    async fn update_personal(&self, _calendar_id: &str, _remote_id: &str, _event: &EventInput) -> Result<RemoteEvent> {
+        Err(read_only())
+    }
+
+    /// Give a series a new pattern (to end it early).  `first_date` is the
+    /// series' first date in `time_zone` (IANA).
+    async fn set_recurrence(
+        &self,
+        _calendar_id: &str,
+        _series_id: &str,
+        _recurrence: &Recurrence,
+        _first_date: chrono::NaiveDate,
+        _time_zone: Option<&str>,
+    ) -> Result<()> {
+        Err(read_only())
+    }
+
+    /// Answer an invitation (an occurrence, or by the series id a series).
+    async fn respond(&self, _calendar_id: &str, _remote_id: &str, _rsvp: &RsvpInput) -> Result<()> {
+        Err(read_only())
+    }
+
+    /// Cancel a meeting you organise, with a note to the attendees.
+    async fn cancel_event(&self, calendar_id: &str, remote_id: &str, _comment: &str) -> Result<()> {
+        self.delete_event(calendar_id, remote_id).await
+    }
+
+    /// Busy times of these people in `[start, end)`.
+    async fn free_busy(&self, _addresses: &[String], _start: DateTime<Utc>, _end: DateTime<Utc>) -> Result<Vec<FreeBusy>> {
+        Ok(Vec::new())
+    }
+
+    /// People the server knows (colleagues, contacts) matching `query`.
+    async fn search_people(&self, _query: &str) -> Result<Vec<EventPerson>> {
+        Ok(Vec::new())
+    }
+
+    /// Tell the server a reminder was snoozed until `until` / dismissed (so
+    /// other devices agree).  Best effort.
+    async fn snooze_reminder(&self, _calendar_id: &str, _remote_id: &str, _until: DateTime<Utc>) -> Result<()> {
+        Ok(())
+    }
+
+    async fn dismiss_reminder(&self, _calendar_id: &str, _remote_id: &str) -> Result<()> {
+        Ok(())
     }
 
     async fn create_calendar(&self, _name: &str) -> Result<RemoteCalendar> {

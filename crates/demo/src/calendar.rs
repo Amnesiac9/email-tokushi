@@ -9,14 +9,21 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime, TimeZone, Utc};
 use tokushi_core::calendar::{
-    Attendee, AttendeeKind, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput, EventKind,
-    EventPerson, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus, Sensitivity, ShowAs,
+    Attendee, AttendeeKind, BusySlot, CalendarProvider, CalendarSink, CalendarSyncRequest, DayOfWeek, EventInput,
+    EventKind, EventPerson, FreeBusy, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus,
+    Rsvp, RsvpInput, Sensitivity, ShowAs,
 };
 
 const ME: (&str, &str) = ("Alex Rivera", "alex@kumostudio.example");
-const MINA: (&str, &str) = ("Mina Okada", "mina@kumostudio.example");
-const JUN: (&str, &str) = ("Jun Sato", "jun@kumostudio.example");
-const PRIYA: (&str, &str) = ("Priya Nair", "priya@kumostudio.example");
+const MINA: (&str, &str) = ("Mina Sato", "mina@kumostudio.example");
+const JUN: (&str, &str) = ("Theo Lindqvist", "theo@kumostudio.example");
+const PRIYA: (&str, &str) = ("Priya Raman", "priya@kumostudio.example");
+/// People the demo suggests when inviting.
+const PEOPLE: [(&str, &str); 6] = [
+    MINA, JUN, PRIYA, HARBOR,
+    ("Lena Fischer", "lena@kumostudio.example"),
+    ("Big room", "bigroom@kumostudio.example"),
+];
 const HARBOR: (&str, &str) = ("Dana Whitfield", "dana@harborandpine.example");
 const TEAMS: &str = "https://meet.kumostudio.example/j/";
 
@@ -56,6 +63,7 @@ impl DemoCalendar {
             can_edit,
             is_default: self.calendars.is_empty(),
             owner:      Some(person(owner)),
+            online_meetings: can_edit,
         });
     }
 
@@ -208,7 +216,16 @@ fn from_input(id: &str, input: &EventInput) -> Result<RemoteEvent> {
     };
     let start = parse(&input.start)?;
     let end = parse(&input.end)?.max(if input.all_day { start + Duration::days(1) } else { start });
+    let attendees: Vec<Attendee> = input
+        .attendees
+        .iter()
+        .flatten()
+        .map(|a| Attendee { name: a.name.clone(), address: a.address.clone(), kind: a.kind, response: ResponseStatus::None })
+        .collect();
     Ok(RemoteEvent {
+        my_response: if attendees.is_empty() { ResponseStatus::None } else { ResponseStatus::Organizer },
+        attendees,
+        online_url: input.online_meeting.unwrap_or(false).then(|| format!("{TEAMS}{id}")),
         title: input.title.trim().to_string(),
         location: input.location.trim().to_string(),
         start,
@@ -356,6 +373,92 @@ impl CalendarProvider for DemoCalendar {
         })
     }
 
+    async fn update_personal(&self, calendar_id: &str, remote_id: &str, input: &EventInput) -> Result<RemoteEvent> {
+        self.edit(|state| {
+            let list = state.events.entry(calendar_id.into()).or_default();
+            let mut changed = None;
+            for e in list.iter_mut().filter(|e| e.remote_id == remote_id || e.series_id.as_deref() == Some(remote_id)) {
+                e.reminder_minutes = input.reminder_minutes;
+                e.categories = input.categories.clone();
+                e.show_as = input.show_as;
+                e.change_key = Some(format!("{}", Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+                changed.get_or_insert_with(|| e.clone());
+            }
+            changed.ok_or_else(|| anyhow!("no event {remote_id}"))
+        })
+    }
+
+    async fn set_recurrence(
+        &self,
+        calendar_id: &str,
+        series_id: &str,
+        recurrence: &Recurrence,
+        _first_date: NaiveDate,
+        _time_zone: Option<&str>,
+    ) -> Result<()> {
+        self.edit(|state| {
+            let until = recurrence.until.as_deref().and_then(|u| NaiveDate::parse_from_str(u, "%Y-%m-%d").ok());
+            let list = state.events.entry(calendar_id.into()).or_default();
+            list.retain(|e| e.series_id.as_deref() != Some(series_id) || until.is_none_or(|u| e.start.date_naive() <= u));
+            if let Some(series) = state.series.get_mut(series_id) {
+                series.2 = Some(recurrence.clone());
+            }
+            Ok(())
+        })
+    }
+
+    async fn respond(&self, calendar_id: &str, remote_id: &str, rsvp: &RsvpInput) -> Result<()> {
+        self.edit(|state| {
+            let list = state.events.entry(calendar_id.into()).or_default();
+            let mine = |e: &RemoteEvent| e.remote_id == remote_id || e.series_id.as_deref() == Some(remote_id);
+            if rsvp.response == Rsvp::Decline {
+                list.retain(|e| !mine(e));
+                return Ok(());
+            }
+            for e in list.iter_mut().filter(|e| mine(e)) {
+                e.my_response = if rsvp.response == Rsvp::Accept { ResponseStatus::Accepted } else { ResponseStatus::Tentative };
+                e.show_as = if rsvp.response == Rsvp::Accept { ShowAs::Busy } else { ShowAs::Tentative };
+                e.change_key = Some(format!("{}", Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+            }
+            Ok(())
+        })
+    }
+
+    async fn free_busy(&self, addresses: &[String], start: DateTime<Utc>, end: DateTime<Utc>) -> Result<Vec<FreeBusy>> {
+        let (_, events) = self.snapshot();
+        Ok(addresses
+            .iter()
+            .map(|address| {
+                let theirs = |e: &&RemoteEvent| {
+                    e.organizer.as_ref().is_some_and(|o| o.address.eq_ignore_ascii_case(address))
+                        || e.attendees.iter().any(|a| a.address.eq_ignore_ascii_case(address))
+                };
+                let busy = events
+                    .values()
+                    .flatten()
+                    .filter(|e| !e.all_day && e.start < end && e.end > start)
+                    .filter(theirs)
+                    .map(|e| BusySlot {
+                        start: e.start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        end: e.end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        status: ShowAs::Busy,
+                    })
+                    .collect();
+                let known = PEOPLE.iter().any(|(_, a)| a.eq_ignore_ascii_case(address)) || address == ME.1;
+                FreeBusy { address: address.clone(), busy, error: (!known).then(|| "No free/busy information".to_string()) }
+            })
+            .collect())
+    }
+
+    async fn search_people(&self, query: &str) -> Result<Vec<EventPerson>> {
+        let q = query.to_lowercase();
+        Ok(PEOPLE
+            .iter()
+            .filter(|(name, address)| name.to_lowercase().contains(&q) || address.contains(&q))
+            .map(|p| person(*p))
+            .collect())
+    }
+
     async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {
         self.edit(|state| {
             state.next += 1;
@@ -366,6 +469,7 @@ impl CalendarProvider for DemoCalendar {
                 can_edit: true,
                 is_default: false,
                 owner: Some(person(ME)),
+                online_meetings: true,
             };
             state.calendars.push(calendar.clone());
             Ok(calendar)

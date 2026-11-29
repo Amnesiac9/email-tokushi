@@ -35,12 +35,15 @@ fn person(name: Option<String>, address: Option<String>) -> Option<EventPerson> 
     }
 }
 
-type CalendarRow = (String, String, String, Option<String>, bool, bool, Option<String>, Option<String>);
+type CalendarRow = (String, String, String, Option<String>, bool, bool, Option<String>, Option<String>, bool);
 
-const CALENDAR_COLUMNS: &str = "account_id, id, name, color, can_edit, is_default, owner_name, owner_address";
+const CALENDAR_COLUMNS: &str =
+    "account_id, id, name, color, can_edit, is_default, owner_name, owner_address, online_meetings";
 
-fn calendar_from_row((account_id, id, name, color, can_edit, is_default, owner_name, owner_address): CalendarRow) -> Calendar {
-    Calendar { account_id, id, name, color, can_edit, is_default, owner: person(owner_name, owner_address) }
+fn calendar_from_row(
+    (account_id, id, name, color, can_edit, is_default, owner_name, owner_address, online_meetings): CalendarRow,
+) -> Calendar {
+    Calendar { account_id, id, name, color, can_edit, is_default, owner: person(owner_name, owner_address), online_meetings }
 }
 
 #[derive(sqlx::FromRow)]
@@ -133,18 +136,21 @@ impl Store {
                 can_edit:   c.can_edit,
                 is_default: c.is_default,
                 owner:      c.owner.clone(),
+                online_meetings: c.online_meetings,
             };
             if existing.get(position) == Some(&cached) {
                 continue;
             }
             changed = true;
             sqlx::query(
-                "INSERT INTO calendars (account_id, id, name, color, can_edit, is_default, owner_name, owner_address, position)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO calendars (account_id, id, name, color, can_edit, is_default, owner_name, owner_address, position,
+                                        online_meetings)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(account_id, id) DO UPDATE SET
                    name = excluded.name, color = excluded.color, can_edit = excluded.can_edit,
                    is_default = excluded.is_default, owner_name = excluded.owner_name,
-                   owner_address = excluded.owner_address, position = excluded.position",
+                   owner_address = excluded.owner_address, position = excluded.position,
+                   online_meetings = excluded.online_meetings",
             )
             .bind(account_id)
             .bind(&c.id)
@@ -155,6 +161,7 @@ impl Store {
             .bind(c.owner.as_ref().map(|o| &o.name))
             .bind(c.owner.as_ref().map(|o| &o.address))
             .bind(position as i64)
+            .bind(c.online_meetings)
             .execute(&mut *tx)
             .await?;
         }
@@ -371,6 +378,88 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// When a snoozed reminder comes back (`None`: not snoozed).
+    pub async fn reminder_snooze(&self, account_id: &str, calendar_id: &str, remote_id: &str, start: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT snooze_until FROM reminders_shown WHERE account_id = ? AND calendar_id = ? AND remote_id = ? AND start_at = ?",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(remote_id)
+        .bind(start)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten())
+    }
+
+    /// Snooze a reminder until `until` (RFC 3339 UTC), or clear the snooze.
+    pub async fn set_reminder_snooze(
+        &self,
+        account_id: &str,
+        calendar_id: &str,
+        remote_id: &str,
+        start: &str,
+        until: Option<&str>,
+    ) -> Result<()> {
+        self.mark_reminder_shown(account_id, calendar_id, remote_id, start).await?;
+        sqlx::query(
+            "UPDATE reminders_shown SET snooze_until = ? WHERE account_id = ? AND calendar_id = ? AND remote_id = ? AND start_at = ?",
+        )
+        .bind(until)
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(remote_id)
+        .bind(start)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The next snoozed reminder coming back after `now`.
+    pub async fn next_snooze(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>> {
+        let next: Option<String> = sqlx::query_scalar("SELECT MIN(snooze_until) FROM reminders_shown WHERE snooze_until > ?")
+            .bind(utc_text(now))
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(next.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.to_utc()))
+    }
+
+    /// The account and calendar of a cached event, with its remote id and start.
+    pub async fn event_keys(&self, id: i64) -> Result<Option<(String, String, String, String)>> {
+        Ok(sqlx::query_as("SELECT account_id, calendar_id, remote_id, start_at FROM calendar_events WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Cached events of an account whose remote id or series is `remote_id`
+    /// (a meeting email's event), soonest first.
+    pub async fn events_by_remote(&self, account_id: &str, remote_id: &str) -> Result<Vec<CalendarEvent>> {
+        let rows: Vec<EventRow> = sqlx::query_as(&format!(
+            "SELECT {EVENT_COLUMNS} FROM calendar_events
+             WHERE account_id = ?1 AND (remote_id = ?2 OR series_id = ?2) ORDER BY start_at"
+        ))
+        .bind(account_id)
+        .bind(remote_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(CalendarEvent::from).collect())
+    }
+
+    /// Cached occurrences of a series starting before `before` (RFC 3339).
+    pub async fn count_occurrences_before(&self, account_id: &str, calendar_id: &str, series_id: &str, before: &str) -> Result<u32> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM calendar_events WHERE account_id = ? AND calendar_id = ? AND series_id = ? AND start_at < ?",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(series_id)
+        .bind(before)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n as u32)
     }
 
     /// Forget reminders of events that started more than a week ago.

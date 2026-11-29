@@ -2,6 +2,7 @@
 
 mod accounts;
 mod calendars;
+mod people;
 mod drafts;
 mod folders;
 mod messages;

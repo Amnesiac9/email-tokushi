@@ -428,6 +428,12 @@ pub trait MailProvider: Send + Sync {
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}
 
+    /// What a meeting email (invitation, cancellation, answer) is about;
+    /// `None` for other mail.
+    async fn meeting_invite(&self, _msg: &MessageRef) -> Result<Option<crate::calendar::RemoteInvite>> {
+        Ok(None)
+    }
+
     /// The account's calendars, when this provider also serves them (Graph).
     fn calendar(&self) -> Option<std::sync::Arc<dyn crate::calendar::CalendarProvider>> {
         None

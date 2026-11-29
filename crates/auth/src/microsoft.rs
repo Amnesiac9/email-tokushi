@@ -28,16 +28,18 @@ const TOKEN_ENDPOINT: &str = "https://login.microsoftonline.com/common/oauth2/v2
 const OIDC_SCOPES: &str = "offline_access openid profile email";
 
 /// Graph access requested at sign-in.  MailboxSettings covers the category
-/// list (tag names and colours).
+/// list (tag names and colours); People.Read suggests people to invite.
 const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite \
     https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite \
-    https://graph.microsoft.com/Calendars.ReadWrite";
+    https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/People.Read";
 
 /// Scope sets earlier versions asked for, newest first.  A refresh asking for
 /// more than the user consented to is refused, so step down until one works;
 /// the missing features then report an auth error until the user signs in
 /// again.
-const OLDER_GRAPH_SCOPES: [&str; 3] = [
+const OLDER_GRAPH_SCOPES: [&str; 4] = [
+    "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send \
+     https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Calendars.ReadWrite",
     "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send \
      https://graph.microsoft.com/MailboxSettings.ReadWrite",
     "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send",

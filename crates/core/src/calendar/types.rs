@@ -20,6 +20,8 @@ pub struct Calendar {
     pub is_default: bool,
     /// Whose calendar it is (someone else's for a calendar shared with you).
     pub owner:      Option<EventPerson>,
+    /// Events in it can be online (Teams) meetings.
+    pub online_meetings: bool,
 }
 
 /// A calendar as the server lists it.
@@ -31,6 +33,7 @@ pub struct RemoteCalendar {
     pub can_edit:   bool,
     pub is_default: bool,
     pub owner:      Option<EventPerson>,
+    pub online_meetings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -284,6 +287,18 @@ pub struct EventInput {
     /// New events: makes a series.  Series edits: the new pattern
     /// (`None` keeps it).  Ignored for one occurrence.
     pub recurrence:       Option<Recurrence>,
+    /// People invited (a meeting); `None` leaves them as they are.
+    pub attendees:        Option<Vec<Invitee>>,
+    /// An online (Teams) meeting; `None` leaves it as it is.
+    pub online_meeting:   Option<bool>,
+}
+
+/// Someone to invite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Invitee {
+    pub name:    String,
+    pub address: String,
+    pub kind:    AttendeeKind,
 }
 
 /// Which events an edit or delete of an occurrence applies to.
@@ -292,8 +307,77 @@ pub struct EventInput {
 pub enum EditScope {
     /// Just this one (a single event, or one occurrence).
     Occurrence,
+    /// This occurrence and the ones after it (the series is split here).
+    Following,
     /// The whole series.
     Series,
+}
+
+/// An answer to an invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Rsvp {
+    Accept,
+    Tentative,
+    Decline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RsvpInput {
+    pub response:       Rsvp,
+    /// A note to the organizer.
+    pub comment:        String,
+    /// Tell the organizer (else just update your calendar).
+    pub send:           bool,
+    /// Tentative / decline: a time to suggest instead (RFC 3339).
+    pub proposed_start: Option<String>,
+    pub proposed_end:   Option<String>,
+}
+
+/// One person's busy times (scheduling assistant).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FreeBusy {
+    pub address: String,
+    pub busy:    Vec<BusySlot>,
+    /// Why their calendar couldn't be read.
+    pub error:   Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BusySlot {
+    /// RFC 3339 UTC.
+    pub start:  String,
+    pub end:    String,
+    pub status: ShowAs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteKind {
+    /// An invitation (answer it).
+    Request,
+    /// The organizer cancelled it.
+    Cancelled,
+    /// Someone answered your invitation.
+    Response,
+}
+
+/// What a meeting email (an invitation, a cancellation) is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MeetingInvite {
+    pub kind:   InviteKind,
+    /// The meeting in your calendar (a series: its next occurrence), once synced.
+    pub event:  Option<CalendarEvent>,
+    /// It's a series (answers go to all of it).
+    pub series: bool,
+}
+
+/// What a meeting email points at, as the mail server says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInvite {
+    pub kind:     InviteKind,
+    /// The event's id in your calendar (`None`: not there, e.g. cancelled).
+    pub event_id: Option<String>,
 }
 
 /// What the cache doesn't hold: fetched when an event is opened.

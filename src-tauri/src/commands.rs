@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
-use tokushi_core::calendar::{Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput};
+use tokushi_core::calendar::{
+    Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput, EventPerson, FreeBusy, MeetingInvite, RsvpInput,
+};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
@@ -430,11 +432,58 @@ pub async fn update_event(state: State<'_, AppState>, event_id: i64, input: Even
     state.service.update_event(event_id, input, scope).await
 }
 
-/// Delete an event, one occurrence, or its whole series.
+/// Delete an event, one occurrence, this and the following ones, or the
+/// series.  A meeting you organise is cancelled with `comment` as the note.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_event(state: State<'_, AppState>, event_id: i64, scope: EditScope) -> Res<()> {
-    state.service.delete_event(event_id, scope).await
+pub async fn delete_event(state: State<'_, AppState>, event_id: i64, scope: EditScope, comment: Option<String>) -> Res<()> {
+    state.service.delete_event(event_id, scope, comment).await
+}
+
+/// Answer an invitation (this occurrence, or the series).
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_to_event(state: State<'_, AppState>, event_id: i64, rsvp: RsvpInput, scope: EditScope) -> Res<()> {
+    state.service.respond_to_event(event_id, rsvp, scope).await
+}
+
+/// Busy times of people in `[start, end)` (scheduling assistant).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_free_busy(
+    state: State<'_, AppState>,
+    account_id: String,
+    addresses: Vec<String>,
+    start: String,
+    end: String,
+) -> Res<Vec<FreeBusy>> {
+    state.service.free_busy(&account_id, addresses, &start, &end).await
+}
+
+/// People to invite matching `query`.
+#[tauri::command]
+#[specta::specta]
+pub async fn suggest_people(state: State<'_, AppState>, account_id: String, query: String) -> Res<Vec<EventPerson>> {
+    state.service.suggest_people(&account_id, &query).await
+}
+
+/// What a meeting email is about (`null` for other mail).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting_invite(state: State<'_, AppState>, message_id: i64) -> Res<Option<MeetingInvite>> {
+    state.service.meeting_invite(message_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn snooze_reminder(state: State<'_, AppState>, event_id: i64, minutes: u32) -> Res<()> {
+    state.service.snooze_reminder(event_id, minutes).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_reminder(state: State<'_, AppState>, event_id: i64) -> Res<()> {
+    state.service.dismiss_reminder(event_id).await
 }
 
 #[tauri::command]

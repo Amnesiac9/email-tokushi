@@ -97,6 +97,8 @@ export function draftToInput(d: EventDraft, isNew: boolean): EventInput {
     reminder_minutes: d.reminder,
     body_html:        isNew || d.bodyChanged ? d.bodyHtml : null,
     recurrence:       isNew || d.recurrenceChanged ? d.recurrence : null,
+    attendees:        null,
+    online_meeting:   null,
   };
 }
 
@@ -116,6 +118,8 @@ function inputFromEvent(e: CalendarEvent, bodyHtml: string | null): EventInput {
     reminder_minutes: e.reminder_minutes,
     body_html:        bodyHtml,
     recurrence:       null,
+    attendees:        null,
+    online_meeting:   null,
   };
 }
 
@@ -348,7 +352,7 @@ class EventEditorStore {
         const details = await api.getEventDetails(e.id).catch(() => null);
         restore = inputFromEvent(e, details?.body_html ?? null);
       }
-      await api.deleteEvent(e.id, scope);
+      await api.deleteEvent(e.id, scope, null);
       await calendarStore.reload();
     } catch (err) {
       this.error = `Couldn't delete "${eventTitle(e)}": ${errorMessage(err)}`;

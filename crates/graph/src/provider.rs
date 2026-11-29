@@ -811,6 +811,30 @@ impl MailProvider for GraphProvider {
         Some(std::time::Duration::from_secs(60))
     }
 
+    /// A meeting email: its kind and the event in your calendar.  Other mail
+    /// isn't an `eventMessage`, so the cast fails: not a meeting.
+    async fn meeting_invite(&self, msg: &MessageRef) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
+        use tokushi_core::calendar::{InviteKind, RemoteInvite};
+        let url = url_with(
+            &format!("/me/messages/{}/microsoft.graph.eventMessage", segment(&msg.remote_id)),
+            &[("$select", "meetingMessageType"), ("$expand", "event($select=id)")],
+        );
+        let v = match self.client.get_value(&url, &[]).await {
+            Ok(v) => v,
+            Err(e) if matches!(mail_error_kind(&e), Some(ErrorKind::NotFound | ErrorKind::Invalid)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let kind = match v["meetingMessageType"].as_str() {
+            Some("meetingRequest") => InviteKind::Request,
+            Some("meetingCancelled") => InviteKind::Cancelled,
+            Some("meetingAccepted" | "meetingTenativelyAccepted" | "meetingTentativelyAccepted" | "meetingDeclined") => {
+                InviteKind::Response
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(RemoteInvite { kind, event_id: v["event"]["id"].as_str().map(str::to_string) }))
+    }
+
     /// Calendars share this client (and its request limit).
     fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
         Some(Arc::new(GraphCalendar::new(self.client.clone())))

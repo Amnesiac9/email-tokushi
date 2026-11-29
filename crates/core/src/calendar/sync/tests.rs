@@ -61,7 +61,7 @@ fn event(id: &str, start: &str, end: &str, key: &str) -> RemoteEvent {
 }
 
 fn calendar(id: &str) -> RemoteCalendar {
-    RemoteCalendar { id: id.into(), name: id.into(), color: None, can_edit: true, is_default: id == "main", owner: None }
+    RemoteCalendar { id: id.into(), name: id.into(), color: None, can_edit: true, is_default: id == "main", owner: None, online_meetings: false }
 }
 
 async fn store() -> Store {
