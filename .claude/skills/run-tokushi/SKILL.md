@@ -58,7 +58,10 @@ node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
 Steps: `shot:NAME` (or `shot:NAME@x,y,w,h` to clip), `mail` / `calendar`
 (Ctrl+1 / Ctrl+2), `view:day|workweek|week|month`, `click:SEL`,
 `hover:SEL`, `key:COMBO`, `type:TEXT`, `wait:MS|SEL`, `eval:JS` (prints
-JSON; `window.__calls` lists the backend commands the page called).
+JSON; `window.__calls` lists the backend commands the page called),
+`drag:SEL@dx,dy` (press, move by dx,dy px, release; `@dx,dy@px,py` grips
+at px%,py% of the element, e.g. `@0,48@50,95` for an event's bottom edge),
+`hold:SEL@dx,dy` + `release` (to screenshot mid-drag).
 Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 `.msg-item` (message rows), `.ev.block` / `.ev.bar` (timed / all-day
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar

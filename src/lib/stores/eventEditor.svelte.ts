@@ -309,6 +309,20 @@ class EventEditorStore {
     }
   }
 
+  /** A dragged event: new times, shown at once, then saved (that occurrence only). */
+  async moveEvent(e: CalendarEvent, start: Date, end: Date) {
+    const input = inputFromEvent(e, null);
+    input.start = start.toISOString();
+    input.end = end.toISOString();
+    calendarStore.patchEvent(e.id, { start: input.start, end: input.end });
+    try {
+      await api.updateEvent(e.id, input, 'occurrence');
+    } catch (err) {
+      this.error = `Couldn't move "${eventTitle(e)}": ${errorMessage(err)}`;
+    }
+    await calendarStore.reload();
+  }
+
   /** Delete; a single event (not a meeting) can be put back with Undo. */
   async remove(e: CalendarEvent, scope: EditScope) {
     this.ask = null;

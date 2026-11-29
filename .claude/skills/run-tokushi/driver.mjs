@@ -21,6 +21,10 @@
 //   type:TEXT
 //   wait:MS | wait:SELECTOR
 //   eval:JS                         prints the JSON result
+//   drag:SELECTOR@dx,dy             press on the element (its centre, or @x%,y%
+//                                   with drag:SEL@dx,dy@px,py), move by dx,dy px, release
+//   hold:SELECTOR@dx,dy             the same without releasing (screenshot the drag), then
+//   release                         let go
 //
 // Exits 1 on an uncaught page error.  Console errors are printed too.
 
@@ -131,6 +135,24 @@ try {
         else await page.waitForSelector(arg, { timeout: 10_000 });
         break;
       case 'eval': console.log(JSON.stringify(await page.evaluate(arg))); break;
+      case 'drag':
+      case 'hold': {
+        const [sel, delta, grip] = arg.split('@');
+        const [dx, dy] = delta.split(',').map(Number);
+        const [px, py] = (grip ?? '50,50').split(',').map(Number);
+        const box = await page.locator(sel).first().boundingBox();
+        if (!box) throw new Error(`nothing to drag at ${sel}`);
+        const x = box.x + (box.width * px) / 100;
+        const y = box.y + (box.height * py) / 100;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 5 });
+        await page.mouse.move(x + dx, y + dy, { steps: 5 });
+        if (cmd === 'drag') await page.mouse.up();
+        await page.waitForTimeout(300);
+        break;
+      }
+      case 'release': await page.mouse.up(); await page.waitForTimeout(300); break;
       default: throw new Error(`unknown step ${step}`);
     }
   }

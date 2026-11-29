@@ -61,7 +61,127 @@
 
   function open(e: MouseEvent, event: CalendarEvent) {
     e.stopPropagation();
+    if (suppressClick) return;
     calendarStore.openPeek(event, e.currentTarget as Element);
+  }
+
+  // ── Dragging: move or resize an event, or drag out a new one ───────────────
+  /** Gutter width (px), as in the CSS. */
+  const GUTTER = 56;
+  const SNAP = 15;
+  /** Pointer travel (px) before a press becomes a drag. */
+  const THRESHOLD = 4;
+
+  interface Drag {
+    kind:   'move' | 'resize' | 'create';
+    event?: CalendarEvent;
+    x0:     number;
+    y0:     number;
+    /** Day and minutes where the press was. */
+    day0:   number;
+    min0:   number;
+    active: boolean;
+    /** The dragged event's new times / the new event's range. */
+    start:  Date;
+    end:    Date;
+  }
+
+  let body = $state<HTMLDivElement | null>(null);
+  let drag = $state<Drag | null>(null);
+  /** A drag just ended: the click that follows isn't a click. */
+  let suppressClick = false;
+
+  const snap = (minutes: number) => Math.round(minutes / SNAP) * SNAP;
+
+  /** Day index and minutes since midnight under the pointer. */
+  function at(e: PointerEvent): { day: number; minutes: number } {
+    const rect = body!.getBoundingClientRect();
+    const width = (rect.width - GUTTER) / days.length;
+    const day = Math.min(days.length - 1, Math.max(0, Math.floor((e.clientX - rect.left - GUTTER) / width)));
+    const minutes = Math.min(24 * 60, Math.max(0, ((e.clientY - rect.top) / HOUR) * 60));
+    return { day, minutes };
+  }
+
+  const atMinutes = (day: number, minutes: number) => {
+    const d = days[day];
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, minutes);
+  };
+
+  function pressEvent(e: PointerEvent, event: CalendarEvent) {
+    if (e.button !== 0 || !body || !eventEditor.canEdit(event)) return;
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const where = at(e);
+    drag = {
+      kind: rect.bottom - e.clientY < 7 ? 'resize' : 'move',
+      event, x0: e.clientX, y0: e.clientY, day0: where.day, min0: where.minutes, active: false,
+      start: eventStart(event), end: eventEnd(event),
+    };
+  }
+
+  function pressSlot(e: PointerEvent) {
+    if (e.button !== 0 || !body || eventEditor.writable().length === 0) return;
+    const where = at(e);
+    const start = atMinutes(where.day, Math.floor(where.minutes / 30) * 30);
+    drag = {
+      kind: 'create', x0: e.clientX, y0: e.clientY, day0: where.day, min0: where.minutes, active: false,
+      start, end: new Date(start.getTime() + 30 * 60_000),
+    };
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!drag) return;
+    if (!drag.active && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < THRESHOLD) return;
+    drag.active = true;
+    calendarStore.closePeek();
+    const where = at(e);
+    if (drag.kind === 'create') {
+      const a = Math.floor(drag.min0 / SNAP) * SNAP;
+      const b = snap(where.minutes);
+      drag.start = atMinutes(drag.day0, Math.min(a, b));
+      drag.end = atMinutes(drag.day0, Math.max(a, b, Math.min(a, b) + SNAP));
+      return;
+    }
+    const event = drag.event!;
+    const moved = snap(where.minutes - drag.min0);
+    if (drag.kind === 'resize') {
+      const start = eventStart(event);
+      const end = new Date(eventEnd(event).getTime() + moved * 60_000);
+      drag.end = new Date(Math.max(end.getTime(), start.getTime() + SNAP * 60_000));
+    } else {
+      const shift = moved * 60_000;
+      const dayShift = where.day - drag.day0;
+      drag.start = addDays(new Date(eventStart(event).getTime() + shift), dayShift);
+      drag.end = addDays(new Date(eventEnd(event).getTime() + shift), dayShift);
+    }
+  }
+
+  function onPointerUp() {
+    const d = drag;
+    drag = null;
+    if (!d?.active) return;
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    if (d.kind === 'create') {
+      const rect = body!.getBoundingClientRect();
+      const width = (rect.width - GUTTER) / days.length;
+      const x = rect.left + GUTTER + (d.day0 + 1) * width;
+      const y = rect.top + ((d.start.getHours() * 60 + d.start.getMinutes()) / 60) * HOUR;
+      eventEditor.openQuick(d.start, d.end, false, x, y);
+    } else if (d.start.getTime() !== eventStart(d.event!).getTime() || d.end.getTime() !== eventEnd(d.event!).getTime()) {
+      eventEditor.moveEvent(d.event!, d.start, d.end);
+    }
+  }
+
+  /** The drag's outline in a column, in minutes (clipped to that day). */
+  function ghostIn(day: Date): { top: number; bottom: number } | null {
+    if (!drag?.active) return null;
+    const from = day.getTime();
+    const to = addDays(day, 1).getTime();
+    const start = Math.max(drag.start.getTime(), from);
+    const end = Math.min(drag.end.getTime(), to);
+    if (end <= start && !(drag.start.getTime() >= from && drag.start.getTime() < to)) return null;
+    return { top: (start - from) / 60_000, bottom: Math.max((end - from) / 60_000, (start - from) / 60_000 + SNAP) };
   }
 
   const isPeeked = (event: CalendarEvent) => calendarStore.peek?.event.id === event.id;
@@ -72,6 +192,7 @@
 
   /** Click on free time: a new half-hour event there. */
   function slotClick(e: MouseEvent, day: Date) {
+    if (suppressClick) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const minutes = Math.floor(((e.clientY - rect.top) / HOUR) * 2) * 30;
     const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes);
@@ -90,7 +211,9 @@
   }
 </script>
 
-<div class="tg" style:--cols={days.length} style:--hour="{HOUR}px" style:--scrollbar="{scrollbar}px">
+<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={() => (drag = null)} />
+
+<div class="tg" class:dragging={drag?.active} style:--cols={days.length} style:--hour="{HOUR}px" style:--scrollbar="{scrollbar}px">
   <!-- Day names -->
   <div class="tg-row tg-head">
     <div class="gutter"></div>
@@ -136,15 +259,16 @@
 
   <!-- The hours -->
   <div class="tg-scroll" bind:this={scroller}>
-    <div class="tg-body" style:height="{24 * HOUR}px">
+    <div class="tg-body" style:height="{24 * HOUR}px" bind:this={body}>
       <div class="gutter hours">
         {#each hours as h (h)}
           {#if h > 0}<span class="hour-label" style:top="{h * HOUR}px">{formatHour(h)}</span>{/if}
         {/each}
       </div>
       {#each columns as { day, blocks } (dayKey(day))}
+        {@const ghost = ghostIn(day)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-        <div class="day-col" class:today={sameDay(day, clock.today)} onclick={(e) => slotClick(e, day)}>
+        <div class="day-col" class:today={sameDay(day, clock.today)} onclick={(e) => slotClick(e, day)} onpointerdown={pressSlot}>
           {#if isWorkday(day)}
             <div class="work-hours" style:top="{WORK_START * HOUR}px" style:height="{(WORK_END - WORK_START) * HOUR}px"></div>
           {/if}
@@ -153,6 +277,8 @@
             <button
               class="ev block {eventClasses(b.event)}"
               class:peeked={isPeeked(b.event)}
+              class:lifted={drag?.active && drag.event?.id === b.event.id}
+              class:movable={eventEditor.canEdit(b.event)}
               class:short={minutes < 45}
               class:cont-before={b.continuesBefore}
               class:cont-after={b.continuesAfter}
@@ -164,6 +290,7 @@
               title="{eventTitle(b.event)}&#10;{timeRange(b.event)}{b.event.location ? `\n${b.event.location}` : ''}"
               onclick={(e) => open(e, b.event)}
               ondblclick={() => edit(b.event)}
+              onpointerdown={(e) => pressEvent(e, b.event)}
             >
               <span class="ev-title">{eventTitle(b.event)}</span>
               {#if minutes < 45}
@@ -176,6 +303,17 @@
           {/each}
           {#if sameDay(day, now)}
             <div class="now-line" style:top="{nowTop}px" aria-hidden="true"></div>
+          {/if}
+          {#if ghost && drag}
+            <div
+              class="ghost"
+              style:--ev={drag.event ? calendarStore.colorOf(drag.event) : 'var(--accent)'}
+              style:top="{(ghost.top / 60) * HOUR}px"
+              style:height="{((ghost.bottom - ghost.top) / 60) * HOUR - 2}px"
+            >
+              <span>{drag.event ? eventTitle(drag.event) : 'New event'}</span>
+              <span class="ghost-time">{formatTime(drag.start)} – {formatTime(drag.end)}</span>
+            </div>
           {/if}
         </div>
       {/each}
@@ -336,6 +474,52 @@
     height: 8px;
     border-radius: 50%;
     background: var(--color-error);
+  }
+
+  /* Dragging */
+  .tg.dragging {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  .ev.block.movable::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+  }
+
+  .ev.lifted {
+    opacity: 0.35;
+  }
+
+  .ghost {
+    position: absolute;
+    left: 2px;
+    right: 3px;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px 6px 2px 7px;
+    border-left: 3px solid var(--ev);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ev) 45%, var(--bg-base));
+    box-shadow: var(--shadow-md);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .ghost-time {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-secondary);
   }
 
   /* Events */

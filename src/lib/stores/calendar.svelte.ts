@@ -234,6 +234,11 @@ class CalendarStore {
     this.save();
   }
 
+  /** Change a loaded event in place (a drag shows at once; the server catches up). */
+  patchEvent(id: number, change: Partial<CalendarEvent>) {
+    this.events = this.events.map(e => (e.id === id ? { ...e, ...change } : e));
+  }
+
   // ── Peek ──────────────────────────────────────────────────────────────────
 
   openPeek(event: CalendarEvent, target: Element) {
