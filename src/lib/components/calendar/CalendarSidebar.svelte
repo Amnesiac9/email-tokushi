@@ -53,7 +53,7 @@
       { kind: 'separator' },
       {
         kind: 'colors',
-        label: 'Colour',
+        label: 'Color',
         value: calendarStore.colors[`${c.account_id}/${c.id}`] ?? null,
         colors: CALENDAR_COLORS,
         pick: color => calendarStore.setColor(c, color),
@@ -100,14 +100,23 @@
 
 <div class="cal-list">
   {#each byAccount as { account, calendars, status } (account.id)}
+    {@const open = !calendarStore.collapsed.has(account.id)}
     <section class="acct">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="acct-head"
-        title={account.email}
         oncontextmenu={(e) => account.provider === 'outlook' && calendars.length > 0 && accountMenu(e, account)}
       >
-        <span class="acct-email">{account.email}</span>
+        <button
+          class="acct-toggle"
+          title={account.email}
+          aria-expanded={open}
+          onclick={() => calendarStore.toggleCollapsed(account.id)}
+        >
+          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
+          <span class="acct-email">{account.email}</span>
+          <span class="acct-chevron" class:closed={!open}><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
+        </button>
         {#if account.provider === 'outlook' && calendars.length > 0}
           <button class="acct-add" title="New calendar" aria-label="New calendar in {account.email}" onclick={() => (calendarStore.dialog = { kind: 'new', accountId: account.id })}>
             <Icon name="folderPlus" size={12} />
@@ -130,6 +139,7 @@
         <p class="muted" title={status.error.message}>Calendars couldn't be loaded.</p>
       {/if}
 
+      {#if open}
       {#each calendars as c (c.id)}
         {@const shown = calendarStore.isShown(c)}
         {@const owner = sharedBy(c, account)}
@@ -155,6 +165,7 @@
           <p class="muted">{status?.syncing || !status ? 'Loading calendars…' : 'No calendars.'}</p>
         {/if}
       {/each}
+      {/if}
     </section>
   {/each}
 
@@ -219,25 +230,64 @@
   .acct-head {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 8px 4px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-tertiary);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+    gap: 4px;
+    padding: 0 4px 2px 0;
+  }
+
+  .acct-toggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .acct-toggle:hover {
+    background: var(--bg-overlay);
+  }
+
+  .acct-avatar {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 700;
   }
 
   .acct-email {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    text-transform: none;
-    letter-spacing: 0;
+  }
+
+  .acct-chevron {
+    display: flex;
+    margin-left: auto;
+    color: var(--text-tertiary);
+    transition: transform 120ms;
+  }
+
+  .acct-chevron.closed {
+    transform: rotate(-90deg);
   }
 
   .acct-add {
-    margin-left: auto;
     width: 20px;
     height: 20px;
     display: flex;

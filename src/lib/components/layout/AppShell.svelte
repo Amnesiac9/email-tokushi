@@ -11,6 +11,7 @@
   import ContextMenu from '../ui/ContextMenu.svelte';
   import LinkWarning from '../ui/LinkWarning.svelte';
   import FolderDialog from '../sidebar/FolderDialog.svelte';
+  import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -135,6 +136,7 @@
 <ContextMenu />
 <LinkWarning />
 <FolderDialog />
+<ColorPickerHost />
 
 <style>
   .sidebar-revive-btn {

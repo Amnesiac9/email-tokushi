@@ -16,6 +16,8 @@ interface CalendarPrefs {
   colors?: Record<string, string>;
   /** Where the last new event went (`calendarKey`). */
   lastCalendar?: string;
+  /** Accounts whose calendar list is folded away. */
+  collapsed?: string[];
 }
 
 /** Colours for calendars the server gives none (readable in light and dark). */
@@ -57,6 +59,8 @@ class CalendarStore {
   events    = $state<CalendarEvent[]>([]);
   statuses  = $state<Record<string, CalendarStatus>>({});
   hidden    = new SvelteSet<string>();
+  /** Accounts whose calendar list is folded away in the sidebar. */
+  collapsed = new SvelteSet<string>();
   colors    = $state<Record<string, string>>({});
   peek      = $state<Peek | null>(null);
   dialog    = $state<CalendarDialogState | null>(null);
@@ -81,6 +85,7 @@ class CalendarStore {
     for (const key of prefs.hidden ?? []) this.hidden.add(key);
     this.colors = { ...(prefs.colors ?? {}) };
     this.lastCalendar = prefs.lastCalendar ?? null;
+    for (const id of prefs.collapsed ?? []) this.collapsed.add(id);
     this.hydrated = true;
   }
 
@@ -88,7 +93,14 @@ class CalendarStore {
     if (!this.hydrated) return;
     writePref(PREF_CALENDAR, {
       view: this.view, hidden: [...this.hidden], colors: this.colors, lastCalendar: this.lastCalendar ?? undefined,
+      collapsed: [...this.collapsed],
     } satisfies CalendarPrefs);
+  }
+
+  toggleCollapsed(accountId: string) {
+    if (this.collapsed.has(accountId)) this.collapsed.delete(accountId);
+    else this.collapsed.add(accountId);
+    this.save();
   }
 
   setLastCalendar(key: string) {

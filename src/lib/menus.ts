@@ -71,7 +71,7 @@ export function folderMenu(accountId: string, folder: Folder, { inFavorites = fa
     { kind: 'separator' },
     {
       kind: 'colors',
-      label: 'Colour',
+      label: 'Color',
       value: folderStore.getColor(accountId, folder.id),
       colors: FOLDER_COLORS,
       pick: (color) => folderStore.setColor(accountId, folder.id, color),

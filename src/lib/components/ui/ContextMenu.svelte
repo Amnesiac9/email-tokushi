@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
+  import { colorPicker } from '$lib/stores/colorPicker.svelte';
 
   let el = $state<HTMLDivElement | null>(null);
   /** Position after keeping the menu inside the window. */
@@ -75,6 +76,7 @@
       {:else if item.kind === 'header'}
         <div class="menu-header">{item.label}</div>
       {:else if item.kind === 'colors'}
+        {@const custom = item.value !== null && !item.colors.includes(item.value) ? item.value : null}
         <div class="menu-colors" role="group" aria-label={item.label}>
           <span class="menu-colors-label">{item.label}</span>
           <div class="menu-swatches">
@@ -83,7 +85,7 @@
               class="swatch swatch-default"
               class:picked={item.value === null}
               title="Default"
-              aria-label="Default colour"
+              aria-label="Default color"
               onclick={() => { contextMenu.close(); item.pick(null); }}
             ></button>
             {#each item.colors as color (color)}
@@ -93,10 +95,23 @@
                 class:picked={item.value === color}
                 style:background={color}
                 title={color}
-                aria-label="Colour {color}"
+                aria-label="Color {color}"
                 onclick={() => { contextMenu.close(); item.pick(color); }}
               ></button>
             {/each}
+            <button
+              type="button"
+              class="swatch swatch-custom"
+              class:picked={custom !== null}
+              style:--custom={custom}
+              title="Custom color…"
+              aria-label="Custom color"
+              onclick={() => {
+                const rect = el?.getBoundingClientRect();
+                contextMenu.close();
+                colorPicker.open({ x: rect?.left ?? menu.x, y: rect?.top ?? menu.y, current: item.value, pick: item.pick });
+              }}
+            ></button>
           </div>
         </div>
       {:else}
@@ -237,5 +252,12 @@
   .swatch-default {
     background: linear-gradient(135deg, var(--text-secondary) 0 45%, transparent 45% 55%, var(--text-secondary) 55%);
     background-color: var(--bg-elevated);
+  }
+
+  /* A custom color picked: that color in a rainbow ring; else the rainbow. */
+  .swatch-custom {
+    background:
+      radial-gradient(circle, var(--custom, transparent) 0 42%, transparent 44%),
+      conic-gradient(#e5484d, #f5a524, #f5e050, #46a758, #3e9ee8, #8e4ec6, #e5484d);
   }
 </style>
