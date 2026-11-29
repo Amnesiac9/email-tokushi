@@ -207,10 +207,14 @@ impl AccountEngine {
 
     async fn sync_all(&mut self) -> Result<()> {
         // Refresh the folder list so new/renamed/deleted folders are picked up.
+        let listing = self.store.lock_folders(&self.account_id).await;
         let folders = match self.provider.list_folders().await {
             Ok(list) => {
                 if self.store.replace_folders(&self.account_id, &list).await? {
-                    self.events.emit(CoreEvent::FoldersChanged { account_id: self.account_id.clone() });
+                    self.events.emit(CoreEvent::FoldersChanged {
+                        account_id: self.account_id.clone(),
+                        renamed:    Vec::new(),
+                    });
                 }
                 list
             }
@@ -220,6 +224,7 @@ impl AccountEngine {
                 self.store.folders(&self.account_id).await?
             }
         };
+        drop(listing);
 
         // Enforce the sync window.
         let since = self.window().await;

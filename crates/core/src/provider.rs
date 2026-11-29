@@ -49,6 +49,28 @@ pub struct FileAttachment {
     pub data:         Vec<u8>,
 }
 
+/// A long provider operation reports through this, and checks it to stop
+/// when the user asks.
+pub trait JobProgress: Send + Sync {
+    /// `done` of `total` items (`total` may grow while it's still counting).
+    fn report(&self, done: u32, total: u32);
+    fn stopped(&self) -> bool;
+}
+
+/// For callers that don't follow progress (tests, one-off use).
+pub struct NoProgress;
+
+impl JobProgress for NoProgress {
+    fn report(&self, _done: u32, _total: u32) {}
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+fn folders_unsupported() -> anyhow::Error {
+    anyhow::anyhow!(crate::MailError::Invalid("This account can't change its folders".into()))
+}
+
 /// `Name <addr>, ...`; names with commas, semicolons or quotes are quoted.
 pub fn format_addresses<'a>(list: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     list.into_iter()
@@ -232,6 +254,32 @@ pub trait MailProvider: Send + Sync {
 
     async fn list_folders(&self) -> Result<Vec<Folder>>;
 
+    /// Create a folder called `name` under `parent_id` (top level when
+    /// `None`).  Returns its id.
+    async fn create_folder(&self, _parent_id: Option<&str>, _name: &str) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Give a folder a new name (its own, not its path).  Returns its id
+    /// now; its subfolders' ids change the same way (IMAP ids are paths).
+    async fn rename_folder(&self, _folder_id: &str, _name: &str) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Move a folder, with its subfolders and mail, under `parent_id` (top
+    /// level when `None`).  Returns its id now.
+    async fn move_folder(&self, _folder_id: &str, _parent_id: Option<&str>) -> Result<String> {
+        Err(folders_unsupported())
+    }
+
+    /// Delete a folder with its subfolders.  With `trash_id`, what can be
+    /// kept goes there: the folder itself (Graph), or its mail (IMAP; Gmail
+    /// keeps it in All Mail, as deleting a label does).  Without, everything
+    /// is deleted for good.
+    async fn delete_folder(&self, _folder_id: &str, _trash_id: Option<&str>) -> Result<()> {
+        Err(folders_unsupported())
+    }
+
     /// Bring one folder up to date, pushing results into `sink`.  Returns the
     /// new cursor to pass next time.
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value>;
@@ -275,8 +323,10 @@ pub trait MailProvider: Send + Sync {
     async fn set_flag(&self, msg: &MessageRef, change: FlagChange) -> Result<()>;
 
     /// Mark every message in a folder read on the server (including mail
-    /// outside the sync window).
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()>;
+    /// outside the sync window).  Can take long (Graph sets each message on
+    /// its own): report progress, and return early (`Ok`) once
+    /// `job.stopped()`.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()>;
 
     /// Move to another folder.  Returns the message's id there when the
     /// provider knows it (Graph: the same immutable id); `None` otherwise.

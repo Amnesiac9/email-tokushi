@@ -9,21 +9,25 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tokushi_core::account::ServerConfig;
 use tokushi_core::provider::{
-    CredentialSource, FetchedBody, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, Reported,
-    SyncRequest, SyncSink,
+    CredentialSource, FetchedBody, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage, RemoteMessage,
+    Reported, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageAttachment, ReportKind};
 use tokushi_core::MailError;
 
 use crate::conn::{self, ImapSession};
 use crate::keywords::{tag_keywords, tag_to_keyword};
-use crate::parse::{detect_special_use, file_list, parse_attachments, parse_message};
+use crate::parse::{file_list, parse_attachments, parse_message};
 use crate::pool::{self, ConnSlot};
-use crate::{idle, smtp, sync};
+use crate::{folders, idle, smtp, sync};
 
 const LIST_TIMEOUT:  Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Flagging every message of a big folder at once.
+const MARK_READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// Deleting a folder moves all of its mail to Trash first.
+const DELETE_FOLDER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct ImapProvider {
     config:      ServerConfig,
@@ -66,7 +70,55 @@ impl MailProvider for ImapProvider {
     }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
-        self.run(LIST_TIMEOUT, |s| Box::pin(list_folders(s))).await
+        self.run(LIST_TIMEOUT, |s| Box::pin(folders::list(s))).await
+    }
+
+    // `retry`: `run` is trying again after the connection dropped.
+
+    async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<String> {
+        let (parent, name) = (parent_id.map(str::to_string), name.to_string());
+        let mut attempts = 0;
+        self.run(LIST_TIMEOUT, |s| {
+            attempts += 1;
+            let (parent, name, retry) = (parent.clone(), name.clone(), attempts > 1);
+            Box::pin(async move { folders::create(s, parent.as_deref(), &name, retry).await })
+        })
+        .await
+    }
+
+    async fn rename_folder(&self, folder_id: &str, name: &str) -> Result<String> {
+        let (path, name) = (folder_id.to_string(), name.to_string());
+        let mut attempts = 0;
+        self.run(LIST_TIMEOUT, |s| {
+            attempts += 1;
+            let (path, name, retry) = (path.clone(), name.clone(), attempts > 1);
+            Box::pin(async move { folders::rename(s, &path, &name, retry).await })
+        })
+        .await
+    }
+
+    async fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<String> {
+        let (path, parent) = (folder_id.to_string(), parent_id.map(str::to_string));
+        let mut attempts = 0;
+        self.run(LIST_TIMEOUT, |s| {
+            attempts += 1;
+            let (path, parent, retry) = (path.clone(), parent.clone(), attempts > 1);
+            Box::pin(async move { folders::move_to(s, &path, parent.as_deref(), retry).await })
+        })
+        .await
+    }
+
+    /// On a connection of its own: moving a big folder's mail to Trash can
+    /// take minutes, and the account's other actions shouldn't wait.
+    async fn delete_folder(&self, folder_id: &str, trash_id: Option<&str>) -> Result<()> {
+        let mut session = self.connect().await?;
+        let result = tokio::time::timeout(DELETE_FOLDER_TIMEOUT, folders::delete(&mut session, folder_id, trash_id))
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow!(MailError::Network("The mail server didn't finish deleting the folder in time".into())))
+            });
+        let _ = tokio::time::timeout(Duration::from_secs(2), session.logout()).await;
+        result.map_err(pool::classify)
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
@@ -170,28 +222,32 @@ impl MailProvider for ImapProvider {
         .await
     }
 
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
+    /// One command for the whole folder, so progress is just before and after.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()> {
         let folder = folder_id.to_string();
-        self.run(WRITE_TIMEOUT, |s| {
-            let folder = folder.clone();
-            Box::pin(async move {
-                let mailbox = s.select(&folder).await.context("SELECT")?;
-                if mailbox.exists == 0 {
-                    return Ok(());
-                }
-                let responses = s
-                    .uid_store("1:*", "+FLAGS.SILENT (\\Seen)")
-                    .await
-                    .context("UID STORE")?
-                    .collect::<Vec<_>>()
-                    .await;
-                for r in responses {
-                    r.context("UID STORE")?;
-                }
-                Ok(())
+        let total = self
+            .run(MARK_READ_TIMEOUT, |s| {
+                let folder = folder.clone();
+                Box::pin(async move {
+                    let mailbox = s.select(&folder).await.context("SELECT")?;
+                    if mailbox.exists == 0 {
+                        return Ok(0);
+                    }
+                    let responses = s
+                        .uid_store("1:*", "+FLAGS.SILENT (\\Seen)")
+                        .await
+                        .context("UID STORE")?
+                        .collect::<Vec<_>>()
+                        .await;
+                    for r in responses {
+                        r.context("UID STORE")?;
+                    }
+                    Ok(mailbox.exists)
+                })
             })
-        })
-        .await
+            .await?;
+        job.report(total, total);
+        Ok(())
     }
 
     /// The new UID isn't reported (no COPYUID from async-imap), so `None`.
@@ -395,31 +451,6 @@ fn parse_uid(msg: &MessageRef) -> Result<u32> {
 }
 
 // ── IMAP operations ──────────────────────────────────────────────────────────
-
-async fn list_folders(session: &mut ImapSession) -> Result<Vec<Folder>> {
-    // Propagate per-item errors: callers prune folders missing from this list,
-    // so a silently truncated list would delete real folders from the cache.
-    let names = session
-        .list(Some(""), Some("*"))
-        .await
-        .context("LIST")?
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .context("LIST")?;
-    Ok(names
-        .into_iter()
-        .map(|name| Folder {
-            id:          name.name().to_string(),
-            name:        name.name().to_string(),
-            delimiter:   name.delimiter().map(|c| c.to_string()),
-            special_use: detect_special_use(name.name(), name.attributes()),
-            unread_count: None,
-            total_count: None,
-        })
-        .collect())
-}
 
 async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Result<Vec<u8>> {
     session.select(folder).await.context("SELECT")?;

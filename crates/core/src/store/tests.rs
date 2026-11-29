@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{DraftInput, Flags, Folder, FolderRef, MessageBody, MessageQuery, MessageSort};
+use crate::types::{DraftInput, Flags, Folder, FolderIdChange, FolderRef, MessageBody, MessageQuery, MessageSort};
 
 fn remote(id: &str, date: &str) -> RemoteMessage {
     RemoteMessage {
@@ -26,7 +26,7 @@ fn remote(id: &str, date: &str) -> RemoteMessage {
 }
 
 fn folder(id: &str) -> Folder {
-    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None, unread_count: None, total_count: None }
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: None, unread_count: None, total_count: None, system: false }
 }
 
 async fn store_with_account() -> Store {
@@ -84,7 +84,7 @@ async fn migration_016_carries_old_data_over() {
     .unwrap();
 
     apply(99).await;
-    let store = Store { pool };
+    let store = Store { pool, folder_locks: Default::default() };
 
     let account = store.account("acc").await.unwrap().unwrap();
     assert_eq!(account.provider, ProviderKind::Outlook);
@@ -188,6 +188,87 @@ async fn replace_folders_prunes_and_reports_changes() {
 
     assert!(!store.replace_folders("a", &[]).await.unwrap(), "empty list is ignored");
     assert_eq!(store.folders("a").await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn renamed_folders_keep_their_mail_cursor_and_drafts() {
+    let store = store_with_account().await;
+    let folders = ["INBOX", "Work", "Work/2024", "Workshop"].map(folder);
+    store.replace_folders("a", &folders).await.unwrap();
+    for f in ["Work", "Work/2024", "Workshop"] {
+        store.upsert_remote("a", f, &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+        store.set_folder_cursor("a", f, Some(&serde_json::json!({ "f": f })), "2026-01-01T00:00:00Z").await.unwrap();
+    }
+    let draft = DraftInput {
+        id: "d1".into(),
+        account_id: "a".into(),
+        reply_to_id: None,
+        folder_id: Some("Work/2024".into()),
+        to_address: String::new(),
+        cc_address: String::new(),
+        bcc_address: String::new(),
+        subject: String::new(),
+        body_html: None,
+        body_text: String::new(),
+        in_reply_to: None,
+        is_html_capable: true,
+    };
+    store.upsert_draft(&draft).await.unwrap();
+    // A stale copy of the new name, e.g. a folder deleted elsewhere.
+    store.upsert_remote("a", "Jobs", &[remote("9", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+
+    let changes = [("Work", "Jobs"), ("Work/2024", "Jobs/2024")]
+        .map(|(from, to)| FolderIdChange { from: from.into(), to: to.into() });
+    store.remap_folder_ids("a", &changes).await.unwrap();
+
+    let ids: Vec<_> = store.folders("a").await.unwrap().into_iter().map(|f| f.id).collect();
+    assert_eq!(ids, ["INBOX", "Jobs", "Jobs/2024", "Workshop"]);
+    assert_eq!(store.count_messages("a", "Jobs").await.unwrap(), 1, "the stale copy is gone");
+    assert_eq!(store.count_messages("a", "Jobs/2024").await.unwrap(), 1);
+    assert_eq!(store.count_messages("a", "Workshop").await.unwrap(), 1);
+    assert_eq!(store.folder_cursor("a", "Jobs/2024").await.unwrap(), Some(serde_json::json!({ "f": "Work/2024" })));
+    assert_eq!(store.drafts("a").await.unwrap()[0].folder_id.as_deref(), Some("Jobs/2024"));
+}
+
+#[tokio::test]
+async fn mail_left_under_a_vanished_folder_id_is_dropped() {
+    let store = store_with_account().await;
+    store.replace_folders("a", &[folder("INBOX"), folder("New")]).await.unwrap();
+    // A sync that was running during a rename writes under the old id.
+    store.upsert_remote("a", "Old", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    store.set_folder_cursor("a", "Old", None, "2026-01-01T00:00:00Z").await.unwrap();
+
+    store.replace_folders("a", &[folder("INBOX"), folder("New")]).await.unwrap();
+    assert_eq!(store.count_messages("a", "Old").await.unwrap(), 0);
+    assert_eq!(store.folder_cursor("a", "Old").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn built_in_folders_are_marked() {
+    let store = store_with_account().await;
+    let special = |id: &str, use_: &str| Folder { special_use: Some(use_.into()), ..folder(id) };
+    store
+        .replace_folders(
+            "a",
+            &[
+                folder("INBOX"),
+                special("Archive", "Archive"),
+                special("Projects/Archive 2023", "Archive"),
+                // Sorts first, but the less nested one is the account's.
+                special("Clients/Deleted", "Trash"),
+                special("Trash", "Trash"),
+                folder("[Gmail]"),
+                folder("[Gmail]/All Mail"),
+                folder("[Gmail]Notes"),
+                folder("Work"),
+            ],
+        )
+        .await
+        .unwrap();
+    let system: Vec<_> = store.folders("a").await.unwrap().into_iter().filter(|f| f.system).map(|f| f.id).collect();
+    assert_eq!(system, ["Archive", "INBOX", "Trash", "[Gmail]", "[Gmail]/All Mail"]);
+    let trash = store.folder_by_special_use("a", "Trash").await.unwrap().unwrap();
+    assert_eq!(trash.id, "Trash");
 }
 
 #[tokio::test]

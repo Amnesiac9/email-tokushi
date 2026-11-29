@@ -17,8 +17,8 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use tokushi_core::account::{preset_config, Account, ProviderKind, SyncLookback, SyncMode, SyncSettings};
 use tokushi_core::provider::{
-    FetchedBody, FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage, RemoteMessage, SyncRequest,
-    SyncSink,
+    FetchedBody, FileAttachment, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage, RemoteMessage,
+    SyncRequest, SyncSink,
 };
 use tokushi_core::secrets::SecretStore;
 use tokushi_core::service::ProviderFactory;
@@ -133,6 +133,38 @@ impl Mailbox {
         self.next_id += 1;
         format!("n{}", self.next_id)
     }
+
+    fn folder(&self, id: &str) -> Result<&Folder> {
+        self.folders
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| anyhow!(MailError::NotFound("Folder not found".into())))
+    }
+
+    /// The folder `id` and the ones below it (ids are stable, as on Graph;
+    /// names are `/` paths).
+    fn subtree(&self, id: &str) -> Result<Vec<String>> {
+        let path = self.folder(id)?.name.clone();
+        let below = format!("{path}/");
+        Ok(self.folders.iter().filter(|f| f.name == path || f.name.starts_with(&below)).map(|f| f.id.clone()).collect())
+    }
+
+    /// Give folder `id` the path `to`; folders below it follow.
+    fn repath(&mut self, id: &str, to: &str) -> Result<()> {
+        let from = self.folder(id)?.name.clone();
+        let ids = self.subtree(id)?;
+        for f in self.folders.iter_mut().filter(|f| ids.contains(&f.id)) {
+            f.name = format!("{to}{}", &f.name[from.len()..]);
+        }
+        Ok(())
+    }
+
+    fn child_path(&self, parent: Option<&str>, name: &str) -> Result<String> {
+        Ok(match parent {
+            Some(p) => format!("{}/{name}", self.folder(p)?.name),
+            None => name.to_string(),
+        })
+    }
 }
 
 pub struct DemoProvider {
@@ -167,6 +199,48 @@ impl MailProvider for DemoProvider {
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
         Ok(self.lock().folders.clone())
+    }
+
+    async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<String> {
+        let mut mb = self.lock();
+        let path = mb.child_path(parent_id, name)?;
+        let id = mb.new_id();
+        mb.folders.push(Folder { id: id.clone(), name: path, delimiter: Some("/".into()), ..Default::default() });
+        Ok(id)
+    }
+
+    async fn rename_folder(&self, folder_id: &str, name: &str) -> Result<String> {
+        let mut mb = self.lock();
+        let parent = mb.folder(folder_id)?.name.rsplit_once('/').map(|(p, _)| p.to_string());
+        let to = parent.map_or(name.to_string(), |p| format!("{p}/{name}"));
+        mb.repath(folder_id, &to)?;
+        Ok(folder_id.to_string())
+    }
+
+    async fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<String> {
+        let mut mb = self.lock();
+        let path = mb.folder(folder_id)?.name.clone();
+        let leaf = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let to = mb.child_path(parent_id, &leaf)?;
+        mb.repath(folder_id, &to)?;
+        Ok(folder_id.to_string())
+    }
+
+    /// Like Outlook: into Trash with everything in it, or gone from there.
+    async fn delete_folder(&self, folder_id: &str, trash_id: Option<&str>) -> Result<()> {
+        let mut mb = self.lock();
+        if let Some(trash) = trash_id {
+            let path = mb.folder(folder_id)?.name.clone();
+            let leaf = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let to = mb.child_path(Some(trash), &leaf)?;
+            return mb.repath(folder_id, &to);
+        }
+        let ids = mb.subtree(folder_id)?;
+        mb.folders.retain(|f| !ids.contains(&f.id));
+        for id in ids {
+            mb.messages.remove(&id);
+        }
+        Ok(())
     }
 
     async fn sync_folder(&self, req: SyncRequest<'_>, sink: &mut dyn SyncSink) -> Result<serde_json::Value> {
@@ -263,10 +337,24 @@ impl MailProvider for DemoProvider {
         Ok(())
     }
 
-    async fn mark_folder_read(&self, folder_id: &str) -> Result<()> {
-        if let Some(list) = self.lock().messages.get_mut(folder_id) {
-            list.iter_mut().for_each(|m| m.meta.flags.read = true);
+    /// One message at a time, slowly, like Outlook, so the progress shows.
+    async fn mark_folder_read(&self, folder_id: &str, job: &dyn JobProgress) -> Result<()> {
+        let unread: Vec<String> = self.lock().messages.get(folder_id).map_or_else(Vec::new, |list| {
+            list.iter().filter(|m| !m.meta.flags.read).map(|m| m.meta.remote_id.clone()).collect()
+        });
+        let total = unread.len() as u32;
+        for (done, remote_id) in unread.into_iter().enumerate() {
+            if job.stopped() {
+                return Ok(());
+            }
+            job.report(done as u32, total);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let msg = MessageRef { folder_id: folder_id.to_string(), remote_id };
+            if let Ok(m) = self.lock().find(&msg) {
+                m.meta.flags.read = true;
+            }
         }
+        job.report(total, total);
         Ok(())
     }
 

@@ -9,7 +9,11 @@ use tokushi_core::types::{Flags, MessageAttachment, MessageBody};
 
 // ── Folders ──────────────────────────────────────────────────────────────────
 
-pub(crate) fn detect_special_use(name: &str, attrs: &[async_imap::types::NameAttribute]) -> Option<String> {
+pub(crate) fn detect_special_use(
+    name: &str,
+    delimiter: Option<&str>,
+    attrs: &[async_imap::types::NameAttribute],
+) -> Option<String> {
     use async_imap::types::NameAttribute;
 
     for attr in attrs {
@@ -38,9 +42,16 @@ pub(crate) fn detect_special_use(name: &str, attrs: &[async_imap::types::NameAtt
         }
     }
 
-    // Name-based fallback (Exchange / Outlook folder names)
+    // Name-based fallback (Exchange / Outlook folder names), for top-level
+    // folders and those right under the Inbox (Courier's `INBOX.Trash`):
+    // a user's `Clients/Deleted` isn't the account's Trash.
     let lower = name.to_lowercase();
     if lower == "inbox"                                          { return Some("Inbox".into()); }
+    let lower = match delimiter.filter(|d| !d.is_empty()).and_then(|d| lower.rsplit_once(d)) {
+        Some(("inbox", leaf)) => leaf.to_string(),
+        Some(_) => return None,
+        None => lower,
+    };
     if lower.contains("sent items") || lower == "sent"          { return Some("Sent".into()); }
     if lower.contains("draft")                                  { return Some("Drafts".into()); }
     if lower.contains("trash") || lower.contains("deleted")     { return Some("Trash".into()); }
@@ -602,6 +613,19 @@ fn parse_date(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_folders_by_name_only_at_the_top() {
+        use async_imap::types::NameAttribute;
+        let guess = |name: &str| detect_special_use(name, Some("/"), &[]);
+        assert_eq!(guess("Trash").as_deref(), Some("Trash"));
+        assert_eq!(guess("Deleted Items").as_deref(), Some("Trash"));
+        assert_eq!(guess("INBOX/Sent").as_deref(), Some("Sent"), "Courier-style, under the Inbox");
+        assert_eq!(guess("Clients/Deleted"), None, "a user's folder");
+        assert_eq!(guess("Projects/Archive 2023"), None);
+        let flagged = detect_special_use("Clients/Old", Some("/"), &[NameAttribute::Trash]);
+        assert_eq!(flagged.as_deref(), Some("Trash"), "the server's word counts anywhere");
+    }
 
     #[test]
     fn preview_skips_html_head_and_decodes_quoted_printable() {

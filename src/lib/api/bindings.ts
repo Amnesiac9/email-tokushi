@@ -29,8 +29,24 @@ export const commands = {
 	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
 	/**  Every cached message of a conversation (Sent included), newest first. */
 	listConversation: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation", { accountId, conversationId }, options),
-	/**  Mark every message in a folder read (cache and server). */
+	/**
+	 *  Mark every message in a folder read: the cache now, the server in the
+	 *  background (`mark_read_progress` events).
+	 */
 	markFolderRead: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_folder_read", { accountId, folderId }, options),
+	/**  Stop marking a folder read on the server (what's done stays done). */
+	stopMarkFolderRead: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("stop_mark_folder_read", { accountId, folderId }, options),
+	/**  Create a folder under `parent_id` (top level when null); returns its id. */
+	createFolder: (accountId: string, parentId: string | null, name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_folder", { accountId, parentId, name }, options),
+	/**  Rename a folder; returns the folders whose ids changed with it (IMAP). */
+	renameFolder: (accountId: string, folderId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<FolderIdChange[]>("rename_folder", { accountId, folderId, name }, options),
+	/**
+	 *  Move a folder under `parent_id` (top level when null); returns the
+	 *  folders whose ids changed with it (IMAP).
+	 */
+	moveFolder: (accountId: string, folderId: string, parentId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<FolderIdChange[]>("move_folder", { accountId, folderId, parentId }, options),
+	/**  Delete a folder with its subfolders (into Trash where the account can). */
+	deleteFolder: (accountId: string, folderId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { accountId, folderId }, options),
 	/**
 	 *  The quoted original a reply to this message carries (shown read-only
 	 *  under the reply while composing; it's added when sending).
@@ -177,8 +193,18 @@ export type CoreEvent =
 { type: "sync_status"; status: SyncStatus } | 
 /**  Cached messages in a folder were added, removed, or changed. */
 { type: "folder_changed"; account_id: string; folder_id: string; new_messages: number } | 
-/**  The folder list of an account changed. */
-{ type: "folders_changed"; account_id: string } | 
+/**
+ *  The folder list of an account changed.  `renamed`: folders whose ids
+ *  changed (an IMAP folder renamed or moved), so the UI can carry their
+ *  settings over before it sees the new list.
+ */
+{ type: "folders_changed"; account_id: string; renamed?: FolderIdChange[] } | 
+/**
+ *  Mark all as read is running on the server: `done` of `total`
+ *  messages (`total` grows while they're counted).  The last one has
+ *  `finished`, with `stopped` (the user's Stop) or `error`.
+ */
+{ type: "mark_read_progress"; account_id: string; folder_id: string; done: number; total: number; finished: boolean; stopped: boolean; error: string | null } | 
 /**
  *  Unread mail just arrived in an account's Inbox (not mail downloaded by
  *  a first sync, a back-fill or "Load older"), for notifications.
@@ -276,6 +302,21 @@ export type Folder = {
 	 *  sync window (from the store, once synced; providers leave it `None`).
 	 */
 	total_count?: number | null,
+	/**
+	 *  A built-in folder (Inbox, Sent, Trash, ..., Gmail's `[Gmail]`) that
+	 *  can't be renamed, moved or deleted (from the store; providers leave
+	 *  it `false`).
+	 */
+	system?: boolean,
+};
+
+/**
+ *  A cached folder whose id changed when it (or a folder above it) was
+ *  renamed or moved (IMAP ids are paths; Graph ids never change).
+ */
+export type FolderIdChange = {
+	from: string,
+	to: string,
 };
 
 /**  One folder of one account (a unified inbox spans several). */

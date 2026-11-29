@@ -72,7 +72,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | UI 2 | Light theme (System / Light / Dark) and email theme; list sort and filter (`MessageQuery`); collapsible date groups (Today, Yesterday, This week, …); list timestamps with times; delete strip on list items; deleted messages no longer reappear while the move is in flight | ✅ Done 2026-11-27 |
 | Threads | Conversation view (expand strip, replies from Sent inside the thread, "You replied on …" bar); replies quote the original Outlook-style; `data:` images (signatures) sent as inline `cid:` parts; Gmail Sent folder detected | ✅ Done 2026-11-27 |
 | Sidebar | Cross-account Favorites at the top (account label on each folder); All Inboxes (unified inbox, accounts chosen in Settings → Accounts); account order (drag in the sidebar, or Settings → Accounts); Pinned collapse remembered per account | ✅ Done 2026-11-27 |
-| Menus | Right-click menus (messages, conversation rows, folders, All Inboxes, accounts); folder "Mark all as read" (IMAP `STORE 1:* +FLAGS \\Seen`, Graph `$batch` PATCHes); line icons with per-folder colours; favorites shown under their account too; flagged rows highlighted (pinned not) | ✅ Done 2026-11-27 |
+| Menus | Right-click menus (messages, conversation rows, folders, All Inboxes, accounts); folder "Mark all as read" (IMAP `STORE 1:* +FLAGS \\Seen`, Graph `$batch` PATCHes; in the background with progress and Stop since the Folders work); line icons with per-folder colours; favorites shown under their account too; flagged rows highlighted (pinned not) | ✅ Done 2026-11-27 |
 | Compose 2 | Replies open over the whole reading pane (Outlook-style; split view remembered) with the quoted original shown read-only under the editor, exactly as it's sent (`get_reply_quote`); outgoing text colours normalised for light and dark readers; saved signatures cleaned the same way; prefs writes refused until prefs have loaded | ✅ Done 2026-11-27 |
 | Compose 3 | Cc / Bcc; file attachments (stored with the draft in `draft_attachments`; SMTP `multipart/mixed`, Graph file attachments with upload sessions over 3 MB); insert image / signature; Reply all and Forward (with the original's files); change From on any draft (signature swapped, old server copy deleted); one header row with Send; customisable reading-pane action bar; message To/Cc synced (migration 021) | ✅ Done 2026-11-27 |
 | Security | Email HTML cleaned with DOMParser (scripts, handlers, frames, objects, redirects, `javascript:` URLs removed); per-frame CSP (Tokushi scripts by nonce only, no network, remote images/CSS/fonts only when allowed); remote images blocked by default (Show images / Always from sender / setting); link address shown on hover; warning when a link's text names a different site; frames sandboxed without popups | ✅ Done 2026-11-27 (tested in-app with a hostile email and a local request logger) |
@@ -90,6 +90,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Windows | Windows build: keyring uses Credential Manager (`windows-native`; long secrets such as Microsoft tokens split across entries, as an entry holds 1280 UTF-16 units); attachment names safe on Windows (trailing dots/spaces, device names like `CON`), more risky types refused for Open (`.url`, `.iso`, `.reg`, ...), saved files get the Mark of the Web; native drag-drop off on Windows (`tauri.windows.conf.json`) so HTML5 drag and drop works (sidebar reorder, files into compose); `.gitattributes` forces LF; notices cover Windows crates; CI tests on Windows; releases build `.exe` (NSIS, per user, no admin) and `.msi` (per machine, for all users or IT deployment), both unsigned; the title bar follows Tokushi's Mode (`set_window_theme`; Windows only, as on Linux it would change what System mode reads) | ✅ Done 2026-11-28 (tested on Windows: Outlook and Zoho, restart, drag and drop, attachments, tray, installer) |
 | Contrast | Text easier to read, mainly the message list: `--text-secondary` (read subjects) and `--text-tertiary` (previews, dates, hints) mixed toward `--text-primary` in every theme, light and dark, until they reach WCAG AA on every surface they're drawn on (list, hover, selected row, panes, sidebar, overlay): tertiary from about 2.5:1 to at least 4.6:1, secondary to at least 5.5:1 | In progress (needs a look in the app; a stronger High contrast option could follow) |
 | Updates | In-app updates: `tauri-plugin-updater` reads `latest.json` from the latest GitHub release (checked 15 s after startup and once a day; Settings → Updates has the version, Check for updates, and an "automatically" toggle, on by default), a notice above the sidebar footer offers "Update and restart". Installs the type that's installed: AppImage replaced in place, `.deb` / `.rpm` through `pkexec`, NSIS `.exe` / `.msi` in passive mode. Releases are signed with the updater key (`TAURI_SIGNING_PRIVATE_KEY` secret); `src-tauri/tauri.updater.conf.json` turns on signing only in the release workflow, so local and source builds need no key. Dev builds don't check on their own | In progress (needs the secrets, and a published release after this one to try an update) |
+| Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`: the Inbox, the least nested folder of each special use, Gmail's `[Gmail]`), and folders holding one, are locked; IMAP special folders are guessed from names only at the top level or right under the Inbox (a user's `Clients/Deleted` isn't Trash). Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | Notify | New-mail notifications: providers mark changes since the last sync (IMAP UIDs above the last seen, Graph delta rounds) with `SyncSink::upsert_arrivals`; the store reports which rows are new, and unread Inbox mail from the last day is announced as `CoreEvent::NewMail` (never for a first sync, back-fill, "Load older" or a retried batch). The shell shows it (`notify.rs`: one D-Bus connection to `org.freedesktop.Notifications` on Linux, WinRT toasts on Windows, under the bundle identifier the installers put on the Start menu shortcut, or for dev builds `<identifier>.dev` registered under `HKCU\Software\Classes\AppUserModelId` so toasts say Tokushi, not PowerShell; several messages in one notification; not while the window is focused); clicking opens the message (`app://open`). Settings → Notifications: on/off (on by default), what to show (sender + subject + preview / sender + subject / count), accounts that notify, and a red dot on the tray icon (tooltip count on Windows): for new mail (default: mail that arrived while the window wasn't in front, cleared when it comes to the front or everything is read; `tray.rs` tracks it) or for any unread Inbox mail | In progress (toasts tried on Windows) |
 | 6 | Gmail and Zoho OAuth (currently app passwords) | Later |
 
@@ -232,7 +233,14 @@ Behaviour worth knowing:
   force one fresh round after adding a synced field. Drafts keep the Graph message id in
   `drafts.remote_id`; replies are created with `createReply` (so Outlook
   threads them) and a saved draft is sent with `/send`. `429/503/504` are
-  retried using `Retry-After`. Sign-in asks for `Mail.ReadWrite`,
+  retried using `Retry-After`. Each account has at most 4 requests in
+  flight (`MAX_CONCURRENT` in `crates/graph/src/client.rs`; Outlook's
+  per-mailbox limit, where every request in a `$batch` counts).
+  **Mark all as read** runs in the background (`MailService::mark_folder_read`
+  returns once the cache is updated; `mark_read_progress` events, a Stop
+  button in the message list): Graph lists the unread ids newest first,
+  then PATCHes them in `$batch`es of 4 at most every 0.3 s (under 10,000
+  requests per 10 minutes), waiting out throttling. Sign-in asks for `Mail.ReadWrite`,
   `Mail.Send` and `MailboxSettings.ReadWrite`; IMAP/SMTP scopes are no
   longer requested.
 - **Outlook pins.** Graph has no pin property; Outlook pins by setting MAPI
@@ -304,6 +312,18 @@ Behaviour worth knowing:
   shows `ContextMenu.svelte` (mounted once in AppShell); the menus are
   built in `src/lib/menus.ts`. Icons: `src/lib/components/ui/icons.ts`.
   Folder colours are `folder_prefs.<account>.colors`.
+- **Folder changes** (`MailService::create_folder` / `rename_folder` /
+  `move_folder` / `delete_folder`) hold the account's folder lock
+  (`Store::lock_folders`), which the sync engine also takes while it lists
+  and caches folders, so a list fetched before a rename can't be cached
+  over it. IMAP ids are paths: a rename or move returns the changed ids,
+  `Store::remap_folder_ids` moves the cached mail, cursors and drafts to
+  them, and `FoldersChanged.renamed` carries them to the UI, which moves
+  favorites, order, colours and the open folder along
+  (`folderStore.applyIdChanges`) before re-reading the list. Mail a running
+  sync writes under an old id is dropped by the next `replace_folders`.
+  IMAP operations list the mailboxes first, so a retry after a dropped
+  connection finds the work done (`crates/imap/src/folders.rs`).
 - **Reply quoting.** The quote is never part of the editor's text: the
   compose pane shows `get_reply_quote` (the HTML `quote_original` will
   append) in a frame under the editor, and the backend adds it once when

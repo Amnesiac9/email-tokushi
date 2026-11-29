@@ -1,4 +1,4 @@
-import { api, type Folder, type FolderRef } from '$lib/api';
+import { api, type Folder, type FolderIdChange, type FolderRef } from '$lib/api';
 import { PREF_FAVORITE_ORDER, PREF_FOLDER_PREFS, readPref, writePref } from '$lib/stores/persist';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
@@ -40,6 +40,14 @@ export function mergeFavoriteOrder(saved: string[], current: string[], accountOr
     placed.add(key);
   }
   return out;
+}
+
+/**
+ * The folder the account uses for a special use: the built-in one when
+ * several have it (a user's `Projects/Archive` beside `Archive`).
+ */
+function special(folders: Folder[], use: string): Folder | undefined {
+  return folders.find(f => f.system && f.special_use === use) ?? folders.find(f => f.special_use === use);
 }
 
 /** A folder being dragged in the sidebar (between Favorites and an account). */
@@ -182,7 +190,7 @@ class FolderStore {
 
   /** Id of the account's folder with this special use (Inbox, Trash, ...). */
   findSpecial(accountId: string, use: string): Folder | undefined {
-    return this.getFolders(accountId).find(f => f.special_use === use);
+    return special(this.getFolders(accountId), use);
   }
 
   forgetAccount(accountId: string) {
@@ -217,7 +225,7 @@ class FolderStore {
     let favorites = p.favorites.filter(id => exists.has(id));
     const order = p.order.filter(id => exists.has(id));
     if (favorites.length === 0) {
-      const pick = (use: string) => folders.find(f => f.special_use === use)?.id;
+      const pick = (use: string) => special(folders, use)?.id;
       favorites = ['Inbox', 'Sent', 'Drafts'].map(pick).filter(Boolean) as string[];
     }
     const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -368,6 +376,49 @@ class FolderStore {
   toggleMoreExpanded(accountId: string): void {
     const p = this._getPrefs(accountId);
     this._setPrefs(accountId, { ...p, moreExpanded: !p.moreExpanded });
+  }
+
+  /**
+   * Carry settings over to folders whose ids changed (an IMAP folder renamed
+   * or moved, with its subfolders): favorites, order, colours and the open
+   * folder.  Returns the open folder's new id if it was one of them.
+   */
+  applyIdChanges(accountId: string, changes: FolderIdChange[]): string | null {
+    if (changes.length === 0) return null;
+    const map = new Map(changes.map(c => [c.from, c.to]));
+    const to = (id: string) => map.get(id) ?? id;
+    const p = this._getPrefs(accountId);
+    const colors = p.colors && Object.fromEntries(Object.entries(p.colors).map(([id, c]) => [to(id), c]));
+    this._setPrefs(accountId, { ...p, favorites: p.favorites.map(to), order: p.order.map(to), colors });
+    this.setFavoriteOrder(this._favoriteOrder.map(key => {
+      const k = parseFavoriteKey(key);
+      return k.accountId === accountId ? favoriteKey(accountId, to(k.folderId)) : key;
+    }));
+    if (!this.unified && accountStore.activeAccountId === accountId && map.has(this.activeFolder)) {
+      this.activeFolder = to(this.activeFolder);
+      return this.activeFolder;
+    }
+    return null;
+  }
+
+  /**
+   * Show a new folder after `afterId` and the folders below it (its parent)
+   * among the account's other folders, instead of at the end, and make sure
+   * those are shown.
+   */
+  placeNewFolder(accountId: string, folderId: string, afterId: string | null): void {
+    const p = this._getPrefs(accountId);
+    const ids = this.getMore(accountId).map(f => f.id).filter(id => id !== folderId);
+    let at = ids.length;
+    const parent = afterId ? this.getFolders(accountId).find(f => f.id === afterId) : undefined;
+    if (parent && ids.includes(parent.id)) {
+      const below = `${parent.name}${parent.delimiter ?? '/'}`;
+      const names = new Map(this.getFolders(accountId).map(f => [f.id, f.name]));
+      at = ids.indexOf(parent.id) + 1;
+      while (at < ids.length && (names.get(ids[at]) ?? '').startsWith(below)) at++;
+    }
+    ids.splice(at, 0, folderId);
+    this._setPrefs(accountId, { ...p, order: ids, moreExpanded: true });
   }
 
   /**
