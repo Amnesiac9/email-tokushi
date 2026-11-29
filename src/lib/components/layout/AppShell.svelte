@@ -1,8 +1,8 @@
 <script lang="ts">
   import PaneResizer from './PaneResizer.svelte';
-  import AppRail from './AppRail.svelte';
   import CalendarPage from '../calendar/CalendarPage.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
+  import { modeShortcut } from '$lib/appMode';
   import AccountSidebar from '../sidebar/AccountSidebar.svelte';
   import MessageList from '../message-list/MessageList.svelte';
   import MessageViewer from '../viewer/MessageViewer.svelte';
@@ -72,13 +72,14 @@
   });
 </script>
 
+<!-- Ctrl+1 / Ctrl+2: Mail / Calendar -->
+<svelte:window onkeydown={modeShortcut} />
+
 <div
   class="app-shell"
   style:--sidebar-w="{uiStore.sidebarCollapsed ? 0 : uiStore.sidebarWidth}px"
   style:--list-w="{uiStore.listCollapsed ? 0 : uiStore.listWidth}px"
 >
-  <AppRail />
-
   <aside class="pane pane-sidebar" class:collapsed={uiStore.sidebarCollapsed} inert={uiStore.mode !== 'mail'}>
     <AccountSidebar />
   </aside>
@@ -125,7 +126,7 @@
 <style>
   .sidebar-revive-btn {
     position: absolute;
-    left: var(--rail-w);
+    left: 0;
     top: 10px;        /* vertically centred inside the 48px sidebar toolbar */
     width: 18px;
     height: 28px;

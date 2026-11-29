@@ -8,7 +8,7 @@ interface ListPrefs {
   collapsedGroups: string[];
 }
 
-/** Mail or Calendar (the switch on the left, Ctrl+1 / Ctrl+2). */
+/** Mail or Calendar (the switcher in the sidebar header, Ctrl+1 / Ctrl+2). */
 export type AppMode = 'mail' | 'calendar';
 
 export type SettingsNav =

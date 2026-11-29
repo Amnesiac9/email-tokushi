@@ -1,6 +1,7 @@
 <script lang="ts">
   // Mini month and every account's calendars (show / hide, colour).
   import MiniMonth from './MiniMonth.svelte';
+  import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import Icon from '../ui/Icon.svelte';
   import { api, errorMessage, type Account, type Calendar } from '$lib/api';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -55,6 +56,10 @@
     contextMenu.open(e, items);
   }
 </script>
+
+<div class="cal-side-head">
+  <ModeSwitcher />
+</div>
 
 <div class="cal-side-top">
   <MiniMonth
@@ -120,6 +125,15 @@
 </div>
 
 <style>
+  .cal-side-head {
+    display: flex;
+    align-items: center;
+    height: 48px;
+    padding: 0 6px 0 12px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
   .cal-side-top {
     padding-top: 10px;
     border-bottom: 1px solid var(--border-subtle);

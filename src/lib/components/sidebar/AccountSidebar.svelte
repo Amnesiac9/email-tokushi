@@ -14,6 +14,7 @@
   import { messageStore } from '$lib/stores/messages.svelte';
   import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
   import UpdateNotice from './UpdateNotice.svelte';
+  import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import { followRenames } from '$lib/folderActions';
   import type { Account } from '$lib/api';
 
@@ -121,7 +122,7 @@
 
 <!-- ── Sidebar header ──────────────────────────────────────────────────────── -->
 <div class="sidebar-toolbar">
-  <span class="sidebar-title">Mailboxes</span>
+  <ModeSwitcher />
   <div class="toolbar-actions">
     <button
       class="icon-btn compose-btn"
@@ -299,14 +300,6 @@
     height: 40px;
     flex-shrink: 0;
     border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .sidebar-title {
-    font-size: 10px;
-    font-weight: var(--weight-semibold);
-    color: var(--text-tertiary);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
   }
 
   .toolbar-actions {
