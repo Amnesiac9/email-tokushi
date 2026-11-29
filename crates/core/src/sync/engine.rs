@@ -319,11 +319,11 @@ impl AccountEngine {
     }
 }
 
-/// Interval for quick Inbox checks: the provider's, when the user's polling
-/// mode is a frequent one (10 or 30 minutes) and the check is shorter.
+/// Interval for quick Inbox checks between full cycles: the provider's, when
+/// it's shorter than the full cycle.  Like IMAP IDLE, this runs in every mode
+/// but manual (which has no timer at all).
 pub(crate) fn inbox_check(provider: Option<Duration>, full_interval: Duration) -> Option<Duration> {
-    let frequent_mode = full_interval <= Duration::from_secs(30 * 60);
-    provider.filter(|c| frequent_mode && *c < full_interval)
+    provider.filter(|c| *c < full_interval)
 }
 
 /// `first` followed by `queued`, without repeats, in arrival order.

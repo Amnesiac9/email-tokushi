@@ -83,6 +83,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             create_tag_definition,
             set_window_behavior,
             window_support,
+            set_window_theme,
             quit_app,
         ])
         .typ::<CoreEvent>()

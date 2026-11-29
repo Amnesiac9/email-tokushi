@@ -425,6 +425,27 @@ pub fn window_support(app: AppHandle) -> tray::WindowSupport {
     tray::support(&app)
 }
 
+/// Match the native title bar to Tokushi's light / dark mode (`None`: follow
+/// the system).  Windows only: on Linux, tao would set GTK's dark preference
+/// for the whole app, which WebKitGTK then reports as the system's
+/// `prefers-color-scheme` (what the System mode follows).
+#[tauri::command]
+#[specta::specta]
+pub fn set_window_theme(app: AppHandle, dark: Option<bool>) {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("main") {
+            let theme = dark.map(|d| if d { tauri::Theme::Dark } else { tauri::Theme::Light });
+            if let Err(e) = w.set_theme(theme) {
+                tracing::warn!(error = %e, "couldn't set the title bar theme");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, dark);
+}
+
 /// Quit, even when closing the window would only hide it.
 #[tauri::command]
 #[specta::specta]
