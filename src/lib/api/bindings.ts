@@ -125,10 +125,10 @@ export const commands = {
 	 */
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
 	/**
-	 *  Unread Inbox mail in the accounts that notify: a dot on the tray icon
-	 *  (0 removes it) and the count in its tooltip.
+	 *  Unread Inbox mail in the accounts that notify, and when the tray icon
+	 *  has a dot for it.  The count shows in the tooltip (not with `Off`).
 	 */
-	setTrayUnread: (count: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_tray_unread", { count }, options),
+	setTrayUnread: (count: number, dot: TrayDot, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_tray_unread", { count, dot }, options),
 	/**  Quit, even when closing the window would only hide it. */
 	quitApp: (options?: InvokeOptions) => __TAURI_INVOKE<void>("quit_app", undefined, options),
 };
@@ -492,6 +492,15 @@ export type TagDefinition = {
 	/**  `#rrggbb`, or `None` when the server has no colour for it. */
 	color: string | null,
 };
+
+/**  When the tray icon has a dot (Settings → Notifications). */
+export type TrayDot = 
+/**  Never. */
+"off" | 
+/**  Mail arrived since the window was last in front, and some is unread. */
+"new" | 
+/**  Whenever there's unread mail. */
+"unread";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 

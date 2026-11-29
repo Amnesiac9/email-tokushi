@@ -5,6 +5,7 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
 
   type Preview = 'full' | 'subject' | 'count';
+  type TrayDot = 'new' | 'unread';
 
   let support = $state<WindowSupport | null>(null);
   onMount(() => {
@@ -92,7 +93,7 @@
       <div class="setting-info">
         <span class="setting-label">Dot for unread mail</span>
         <span class="setting-desc">
-          A red dot on the tray icon while an Inbox has unread mail{accountStore.accounts.length > 1
+          A red dot on the tray icon for unread Inbox mail{accountStore.accounts.length > 1
             ? ' (in the accounts turned on above)'
             : ''}.
         </span>
@@ -107,6 +108,27 @@
           />
           <span class="settings-toggle-track"></span>
         </label>
+      </div>
+    </div>
+    <div class="setting-row" class:disabled={noTray || !settingsStore.general.trayUnread}>
+      <div class="setting-info">
+        <span class="setting-label">Show the dot</span>
+        <span class="setting-desc">
+          {settingsStore.general.trayDot === 'new'
+            ? "When mail arrives while Tokushi's window isn't in front. It goes away when you bring the window to the front."
+            : 'Whenever an Inbox has unread mail, until it has all been read.'}
+        </span>
+      </div>
+      <div class="setting-control">
+        <select
+          class="select-input"
+          value={settingsStore.general.trayDot}
+          disabled={noTray || !settingsStore.general.trayUnread}
+          onchange={(e) => settingsStore.setGeneral({ trayDot: (e.target as HTMLSelectElement).value as TrayDot })}
+        >
+          <option value="new">For new mail</option>
+          <option value="unread">For any unread mail</option>
+        </select>
       </div>
     </div>
   </section>

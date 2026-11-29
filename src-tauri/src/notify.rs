@@ -21,8 +21,9 @@ pub struct OpenRequest {
     pub message_id: Option<i64>,
 }
 
-/// Announce mail that just arrived, as the settings say.  Not while
-/// Tokushi's window has the focus: the list already shows it.
+/// Announce mail that just arrived, as the settings say, and tell the tray
+/// (its dot for new mail).  Not while Tokushi's window has the focus: the
+/// list already shows it.
 pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages: Vec<NewMessage>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -31,6 +32,11 @@ pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages
         }
         let Some(state) = app.try_state::<AppState>() else { return };
         let service = state.service.clone();
+        match service.account_notifies(&account_id).await {
+            Ok(true) => tray::mail_arrived(&app),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e.message, "couldn't read the notification settings"),
+        }
         let content = match service.new_mail_notice(&account_id).await {
             Ok(Some(content)) => content,
             Ok(None) => return,
@@ -140,15 +146,14 @@ fn show(app: &AppHandle, notice: Notice, request: OpenRequest) {
     linux::show(app, notice, request);
 }
 
-/// A Windows toast.  Installers register the app id (the bundle identifier)
-/// on the Start menu shortcut; dev builds borrow PowerShell's.
+/// A Windows toast, under an app id whose registered name and icon Windows
+/// shows on it.
 #[cfg(windows)]
 fn show(app: &AppHandle, notice: Notice, request: OpenRequest) {
     use tauri_winrt_notification::Toast;
 
-    let app_id = if tauri::is_dev() { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
     let (line1, line2) = notice.body.split_once('\n').unwrap_or((notice.body.as_str(), ""));
-    let mut toast = Toast::new(&app_id).title(&notice.title).text1(line1);
+    let mut toast = Toast::new(windows_app_id(app)).title(&notice.title).text1(line1);
     if !line2.is_empty() {
         toast = toast.text2(line2);
     }
@@ -162,6 +167,39 @@ fn show(app: &AppHandle, notice: Notice, request: OpenRequest) {
     if let Err(e) = shown {
         tracing::warn!(error = %e, "couldn't show a notification");
     }
+}
+
+/// Installers register the bundle identifier on the Start menu shortcut.
+/// Dev builds have no shortcut: they register `<identifier>.dev` for the
+/// current user instead (`HKCU\Software\Classes\AppUserModelId`), and fall
+/// back to PowerShell's id if that fails.
+#[cfg(windows)]
+fn windows_app_id(app: &AppHandle) -> &'static str {
+    use std::sync::OnceLock;
+    use tauri_winrt_notification::Toast;
+
+    static APP_ID: OnceLock<String> = OnceLock::new();
+    APP_ID.get_or_init(|| {
+        let identifier = &app.config().identifier;
+        if !tauri::is_dev() {
+            return identifier.clone();
+        }
+        let id = format!("{identifier}.dev");
+        let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons").join("128x128.png");
+        let registered = windows_registry::CURRENT_USER
+            .create(format!(r"Software\Classes\AppUserModelId\{id}"))
+            .and_then(|key| {
+                key.set_string("DisplayName", &app.package_info().name)?;
+                key.set_string("IconUri", icon.to_string_lossy())
+            });
+        match registered {
+            Ok(()) => id,
+            Err(e) => {
+                tracing::warn!(error = %e, "couldn't register the app for notifications");
+                Toast::POWERSHELL_APP_ID.to_string()
+            }
+        }
+    })
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

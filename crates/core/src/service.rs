@@ -571,6 +571,14 @@ impl MailService {
         Ok(notice_content(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
     }
 
+    /// Whether new mail in `account_id` counts toward the tray icon's dot
+    /// (Settings → Notifications → Accounts), whether or not notifications
+    /// are shown.
+    pub async fn account_notifies(&self, account_id: &str) -> ApiResult<bool> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        Ok(account_notifies(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+    }
+
     async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
         let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
@@ -978,9 +986,8 @@ pub enum NoticeContent {
 /// `general.notifyNewMail`, `general.notificationPreview` and
 /// `accounts.<id>.notify` in the settings blob (on unless turned off).
 fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<NoticeContent> {
-    let on = |v: Option<&serde_json::Value>| v.and_then(serde_json::Value::as_bool).unwrap_or(true);
-    let account = settings.get("accounts").and_then(|a| a.get(account_id)).and_then(|a| a.get("notify"));
-    if !on(settings.pointer("/general/notifyNewMail")) || !on(account) {
+    let on = settings.pointer("/general/notifyNewMail").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    if !on || !account_notifies(settings, account_id) {
         return None;
     }
     Some(match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
@@ -990,9 +997,15 @@ fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<Noti
     })
 }
 
+/// `accounts.<id>.notify` in the settings blob (on unless turned off).
+fn account_notifies(settings: &serde_json::Value, account_id: &str) -> bool {
+    let account = settings.get("accounts").and_then(|a| a.get(account_id));
+    account.and_then(|a| a.get("notify")).and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
 #[cfg(test)]
 mod notice_tests {
-    use super::{notice_content, NoticeContent};
+    use super::{account_notifies, notice_content, NoticeContent};
     use serde_json::json;
 
     #[test]
@@ -1006,6 +1019,11 @@ mod notice_tests {
         assert_eq!(notice_content(&blob, "a"), None, "turned off for this account");
         assert_eq!(notice_content(&blob, "b"), Some(NoticeContent::Count));
         assert_eq!(notice_content(&blob, "c"), Some(NoticeContent::Count), "accounts without settings");
+
+        // The tray dot follows the account's switch, not the notifications'.
+        let off = json!({ "general": { "notifyNewMail": false }, "accounts": { "a": { "notify": false } } });
+        assert!(!account_notifies(&off, "a"));
+        assert!(account_notifies(&off, "b"));
     }
 }
 

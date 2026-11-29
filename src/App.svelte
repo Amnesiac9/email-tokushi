@@ -17,10 +17,12 @@
     api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
   });
 
-  // Unread dot on the tray icon.
+  // Dot on the tray icon (the backend sees new mail arrive and the window come to the front).
   $effect(() => {
-    const count = settingsStore.general.trayUnread ? folderStore.notifyUnread : 0;
-    api.setTrayUnread(count).catch(e => console.error('Failed to update the tray icon:', e));
+    const { trayUnread, trayDot } = settingsStore.general;
+    api
+      .setTrayUnread(folderStore.notifyUnread, trayUnread ? trayDot : 'off')
+      .catch(e => console.error('Failed to update the tray icon:', e));
   });
 
   /** Ctrl+Q quits, even when closing the window only hides it in the tray. */

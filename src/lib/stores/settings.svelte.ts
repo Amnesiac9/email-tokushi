@@ -28,8 +28,13 @@ export interface GeneralSettings {
    */
   notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
-  /** A dot on the tray icon while Inboxes (of accounts that notify) have unread mail. */
+  /** A dot on the tray icon for unread Inbox mail (in the accounts that notify)... */
   trayUnread:            boolean;
+  /**
+   * ...that arrived since the window was last in front ('new'), or any of it
+   * ('unread').  The backend tracks arrivals and the window (`tray.rs`).
+   */
+  trayDot:               'new' | 'unread';
   compactList:           boolean;
   /** Group the list by conversation (replies in Sent included). */
   conversationView:      boolean;
@@ -95,7 +100,8 @@ const DEFAULTS: StorageShape = {
     notifyNewMail:        true,
     notificationPreview:  'full',
     trayUnread:           true,
-    compactList:          false,
+    trayDot:              'new',
+    compactList:         false,
     conversationView:     true,
     unifiedExcluded:      [],
     replyFullPane:        true,
