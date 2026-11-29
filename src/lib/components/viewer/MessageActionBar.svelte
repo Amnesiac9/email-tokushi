@@ -3,7 +3,8 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import TagPopover from '$lib/components/message-list/TagPopover.svelte';
   import { VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
-  import { actionLabel, reportItems, runAction } from '$lib/messageActions';
+  import { actionLabel, inJunk, reportItems, runAction } from '$lib/messageActions';
+  import { messageStore } from '$lib/stores/messages.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
@@ -43,6 +44,11 @@
       return;
     }
     if (id === 'report') {
+      // In Junk there's one choice, so the button is it.
+      if (inJunk(message)) {
+        messageStore.report([message.id], 'not_junk');
+        return;
+      }
       const anchor = button ?? moreBtn;
       if (anchor) menuAt(anchor, reportItems([message.id]));
       return;
@@ -88,7 +94,7 @@
       aria-label={label}
       onclick={(e) => run(action.id, e.currentTarget)}
     >
-      <Icon name={action.id === 'reply' && replyDraft ? 'draft' : action.icon} size={13} />
+      <Icon name={action.id === 'reply' && replyDraft ? 'draft' : action.id === 'report' && inJunk(message) ? 'inbox' : action.icon} size={13} />
       {#if action.wide}<span>{label}</span>{/if}
     </button>
   {/each}

@@ -35,6 +35,7 @@ export function actionLabel(id: ViewerActionId, m: MessageSummary): string {
     case 'markUnread': return m.is_read ? 'Mark unread' : 'Mark read';
     case 'flag':       return flags.flagState === 'flagged' ? 'Unflag' : 'Flag';
     case 'pin':        return flags.isPinned ? 'Unpin' : 'Pin';
+    case 'report':     return inJunk(m) ? 'Not junk' : 'Report';
     default:           return VIEWER_ACTIONS.find(a => a.id === id)?.label ?? id;
   }
 }
