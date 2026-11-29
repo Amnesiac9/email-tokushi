@@ -8,6 +8,8 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
+use crate::calendar::sync::CalendarManager;
+use crate::calendar::{Calendar, CalendarEvent, CalendarProvider, CalendarStatus};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
 use crate::provider::{
@@ -28,6 +30,11 @@ const KEEP_OLDER: chrono::Duration = chrono::Duration::days(1);
 /// concrete provider crates and credential sources).
 pub trait ProviderFactory: Send + Sync {
     fn create(&self, account: &Account) -> anyhow::Result<Arc<dyn MailProvider>>;
+
+    /// The account's calendars: by default whatever its mail provider serves.
+    fn calendar(&self, _account: &Account, mail: &Arc<dyn MailProvider>) -> Option<Arc<dyn CalendarProvider>> {
+        mail.calendar()
+    }
 }
 
 pub struct MailService {
@@ -37,6 +44,7 @@ pub struct MailService {
     factory:   Arc<dyn ProviderFactory>,
     providers: RwLock<HashMap<String, Arc<dyn MailProvider>>>,
     sync:      SyncManager,
+    calendar_sync: CalendarManager,
     /// Serialises server draft uploads, so quick successive saves of one
     /// draft update a single server copy instead of creating several.
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
@@ -113,6 +121,7 @@ impl MailService {
         factory: Arc<dyn ProviderFactory>,
     ) -> Self {
         let sync = SyncManager::new(store.clone(), events.clone());
+        let calendar_sync = CalendarManager::new(store.clone(), events.clone());
         Self {
             store,
             events,
@@ -120,6 +129,7 @@ impl MailService {
             factory,
             providers: RwLock::new(HashMap::new()),
             sync,
+            calendar_sync,
             draft_uploads: Arc::default(),
             read_jobs: Arc::default(),
         }
@@ -151,10 +161,15 @@ impl MailService {
 
     async fn start_account(&self, account: &Account) -> ApiResult<()> {
         let provider = self.factory.create(account)?;
+        let calendar = self.factory.calendar(account, &provider);
         if let Some(old) = self.providers.write().await.insert(account.id.clone(), provider.clone()) {
             old.close().await;
         }
         self.sync.start(&account.id, provider).await;
+        match calendar {
+            Some(calendar) => self.calendar_sync.start(&account.id, calendar).await,
+            None => self.calendar_sync.stop(&account.id).await,
+        }
         Ok(())
     }
 
@@ -270,6 +285,7 @@ impl MailService {
 
     pub async fn remove_account(&self, account_id: &str) -> ApiResult<()> {
         self.sync.stop(account_id).await;
+        self.calendar_sync.stop(account_id).await;
         if let Some(p) = self.providers.write().await.remove(account_id) {
             p.close().await;
         }
@@ -302,6 +318,50 @@ impl MailService {
 
     pub fn sync_status(&self, account_id: &str) -> SyncStatus {
         self.sync.status(account_id)
+    }
+
+    // ── Calendar ─────────────────────────────────────────────────────────────
+
+    /// Every account's cached calendars.
+    pub async fn calendars(&self) -> ApiResult<Vec<Calendar>> {
+        Ok(self.store.calendars(None).await?)
+    }
+
+    /// Cached events overlapping `[from, to)` (RFC 3339), in every calendar.
+    pub async fn calendar_events(&self, from: &str, to: &str) -> ApiResult<Vec<CalendarEvent>> {
+        let parse = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|t| t.to_utc())
+                .map_err(|_| ApiError::invalid(format!("Not a date and time: {s}")))
+        };
+        let (from, to) = (parse(from)?, parse(to)?);
+        if to <= from {
+            return Ok(Vec::new());
+        }
+        Ok(self.store.events_between(from, to).await?)
+    }
+
+    /// Sync one account's calendars now, or every account's.
+    pub async fn sync_calendars(&self, account_id: Option<&str>) -> ApiResult<()> {
+        let ids = match account_id {
+            Some(id) => vec![id.to_string()],
+            None => self.store.accounts().await?.into_iter().map(|a| a.id).collect(),
+        };
+        for id in ids {
+            self.calendar_sync.trigger(&id).await;
+        }
+        Ok(())
+    }
+
+    /// Calendar sync state of the accounts that have calendars.
+    pub async fn calendar_statuses(&self) -> ApiResult<Vec<CalendarStatus>> {
+        let mut statuses = Vec::new();
+        for account in self.store.accounts().await? {
+            if self.calendar_sync.has_calendar(&account.id).await {
+                statuses.push(self.calendar_sync.status(&account.id));
+            }
+        }
+        Ok(statuses)
     }
 
     // ── Folders and messages ─────────────────────────────────────────────────

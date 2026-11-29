@@ -427,4 +427,9 @@ pub trait MailProvider: Send + Sync {
 
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}
+
+    /// The account's calendars, when this provider also serves them (Graph).
+    fn calendar(&self) -> Option<std::sync::Arc<dyn crate::calendar::CalendarProvider>> {
+        None
+    }
 }

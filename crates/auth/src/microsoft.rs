@@ -30,13 +30,16 @@ const OIDC_SCOPES: &str = "offline_access openid profile email";
 /// Graph access requested at sign-in.  MailboxSettings covers the category
 /// list (tag names and colours).
 const GRAPH_SCOPES: &str = "offline_access https://graph.microsoft.com/Mail.ReadWrite \
-    https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite";
+    https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/MailboxSettings.ReadWrite \
+    https://graph.microsoft.com/Calendars.ReadWrite";
 
 /// Scope sets earlier versions asked for, newest first.  A refresh asking for
 /// more than the user consented to is refused, so step down until one works;
 /// the missing features then report an auth error until the user signs in
 /// again.
-const OLDER_GRAPH_SCOPES: [&str; 2] = [
+const OLDER_GRAPH_SCOPES: [&str; 3] = [
+    "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send \
+     https://graph.microsoft.com/MailboxSettings.ReadWrite",
     "offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send",
     "offline_access https://graph.microsoft.com/Mail.ReadWrite",
 ];

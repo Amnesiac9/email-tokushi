@@ -1,6 +1,7 @@
 //! SQLite persistence.  All SQL lives in this module.
 
 mod accounts;
+mod calendars;
 mod drafts;
 mod folders;
 mod messages;
@@ -14,6 +15,7 @@ use anyhow::Result;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
+pub use calendars::utc_text;
 pub use messages::{CachedMessage, PrunedFolder};
 
 #[derive(Clone)]

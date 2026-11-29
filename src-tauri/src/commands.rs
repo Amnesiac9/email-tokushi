@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
+use tokushi_core::calendar::{Calendar, CalendarEvent, CalendarStatus};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
@@ -376,6 +377,36 @@ pub async fn undo_delete(state: State<'_, AppState>, deleted: DeletedMessage) ->
 #[specta::specta]
 pub async fn clear_message_cache(state: State<'_, AppState>, account_id: String) -> Res<()> {
     state.service.clear_body_cache(&account_id).await
+}
+
+// ── Calendar ─────────────────────────────────────────────────────────────────
+
+/// Every account's calendars.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_calendars(state: State<'_, AppState>) -> Res<Vec<Calendar>> {
+    state.service.calendars().await
+}
+
+/// Cached events overlapping `[from, to)` (RFC 3339) in every calendar.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_calendar_events(state: State<'_, AppState>, from: String, to: String) -> Res<Vec<CalendarEvent>> {
+    state.service.calendar_events(&from, &to).await
+}
+
+/// Sync one account's calendars now, or every account's.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_calendars(state: State<'_, AppState>, account_id: Option<String>) -> Res<()> {
+    state.service.sync_calendars(account_id.as_deref()).await
+}
+
+/// Calendar sync state of each account that has calendars.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_calendar_statuses(state: State<'_, AppState>) -> Res<Vec<CalendarStatus>> {
+    state.service.calendar_statuses().await
 }
 
 // ── Drafts and sending ───────────────────────────────────────────────────────

@@ -126,6 +126,14 @@ export const commands = {
 	listTagDefinitions: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<TagDefinition[]>("list_tag_definitions", { accountId }, options),
 	/**  Add a tag to the account's server-side tag list (best effort). */
 	createTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_tag_definition", { accountId, tag }, options),
+	/**  Every account's calendars. */
+	listCalendars: (options?: InvokeOptions) => __TAURI_INVOKE<Calendar[]>("list_calendars", undefined, options),
+	/**  Cached events overlapping `[from, to)` (RFC 3339) in every calendar. */
+	listCalendarEvents: (from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent[]>("list_calendar_events", { from, to }, options),
+	/**  Sync one account's calendars now, or every account's. */
+	syncCalendars: (accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("sync_calendars", { accountId }, options),
+	/**  Calendar sync state of each account that has calendars. */
+	getCalendarStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<CalendarStatus[]>("get_calendar_statuses", undefined, options),
 	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
@@ -181,12 +189,78 @@ export type ApiError = {
 	message: string,
 };
 
+export type Attendee = {
+	name: string,
+	address: string,
+	kind: AttendeeKind,
+	response: ResponseStatus,
+};
+
+export type AttendeeKind = "required" | "optional" | 
+/**  A room or equipment. */
+"resource";
+
 /**  How the account authenticates. */
 export type AuthKind = 
 /**  Microsoft OAuth 2.0 (browser sign-in). */
 "microsoft" | 
 /**  Username + password (or app password), stored in the system keyring. */
 "password";
+
+/**  A calendar of an account, as cached. */
+export type Calendar = {
+	account_id: string,
+	/**  The provider's calendar id. */
+	id: string,
+	name: string,
+	/**  `#rrggbb` set on the server; `None` lets the UI pick one. */
+	color: string | null,
+	can_edit: boolean,
+	/**  The account's main calendar (new events go here). */
+	is_default: boolean,
+	/**  Whose calendar it is (someone else's for a calendar shared with you). */
+	owner: EventPerson | null,
+};
+
+/**  A cached event, as the UI gets it. */
+export type CalendarEvent = {
+	/**  Local id. */
+	id: number,
+	account_id: string,
+	calendar_id: string,
+	series_id: string | null,
+	kind: EventKind,
+	title: string,
+	location: string,
+	/**  RFC 3339 UTC.  All-day events: midnight UTC of the first day. */
+	start: string,
+	/**  RFC 3339 UTC, exclusive.  All-day events: midnight UTC after the last day. */
+	end: string,
+	all_day: boolean,
+	time_zone: string | null,
+	show_as: ShowAs,
+	sensitivity: Sensitivity,
+	categories: string[],
+	organizer: EventPerson | null,
+	is_organizer: boolean,
+	attendees: Attendee[],
+	my_response: ResponseStatus,
+	reminder_minutes: number | null,
+	online_url: string | null,
+	is_cancelled: boolean,
+	preview: string,
+	has_attachments: boolean,
+};
+
+/**  Calendar sync state of one account. */
+export type CalendarStatus = {
+	account_id: string,
+	syncing: boolean,
+	/**  Why the last sync failed (`kind` `auth`: sign in again). */
+	error: ApiError | null,
+	/**  RFC 3339 UTC. */
+	last_synced_at: string | null,
+};
 
 export type CoreEvent = 
 /**  An account's sync state, current folder, or progress changed. */
@@ -209,7 +283,11 @@ export type CoreEvent =
  *  Unread mail just arrived in an account's Inbox (not mail downloaded by
  *  a first sync, a back-fill or "Load older"), for notifications.
  */
-{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] };
+{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] } | 
+/**  An account's calendar sync started, finished or failed. */
+{ type: "calendar_status"; status: CalendarStatus } | 
+/**  An account's cached calendars or events changed. */
+{ type: "calendar_changed"; account_id: string };
 
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message
@@ -283,6 +361,19 @@ export type Endpoint = {
 };
 
 export type ErrorKind = "auth" | "network" | "not_found" | "invalid" | "other";
+
+export type EventKind = "single" | 
+/**  One occurrence of a recurring series. */
+"occurrence" | 
+/**  An occurrence changed on its own. */
+"exception" | 
+/**  The series itself (its recurrence rule). */
+"series_master";
+
+export type EventPerson = {
+	name: string,
+	address: string,
+};
 
 /**
  *  A mailbox folder.  `id` is the provider's identifier (IMAP: mailbox path;
@@ -477,11 +568,18 @@ export type ReportKind =
 /**  A good message the filter caught: moved to the Inbox. */
 "not_junk";
 
+/**  An attendee's (or your own) answer to an invitation. */
+export type ResponseStatus = 
+/**  Not a meeting, or nothing known. */
+"none" | "organizer" | "accepted" | "tentative" | "declined" | "not_responded";
+
 export type Security = 
 /**  Implicit TLS (IMAP 993, SMTP 465). */
 "tls" | 
 /**  Plain connection upgraded with STARTTLS (IMAP 143, SMTP 587). */
 "start_tls";
+
+export type Sensitivity = "normal" | "personal" | "private" | "confidential";
 
 export type ServerConfig = {
 	imap: Endpoint,
@@ -490,6 +588,11 @@ export type ServerConfig = {
 	username: string,
 	auth: AuthKind,
 };
+
+/**  How the time shows in free / busy. */
+export type ShowAs = "free" | "tentative" | "busy" | 
+/**  Out of office. */
+"away" | "working_elsewhere" | "unknown";
 
 /**
  *  How far back to keep mail locally.  Older mail is not downloaded and is
