@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::calendar::CalendarStatus;
+use crate::calendar::{CalendarStatus, ReminderNotice};
 use crate::types::{FolderIdChange, SyncStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -40,6 +40,8 @@ pub enum CoreEvent {
     CalendarStatus { status: CalendarStatus },
     /// An account's cached calendars or events changed.
     CalendarChanged { account_id: String },
+    /// Event reminders came due (each once).
+    Reminders { reminders: Vec<ReminderNotice> },
 }
 
 /// A message announced by [`CoreEvent::NewMail`].

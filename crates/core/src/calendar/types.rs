@@ -178,6 +178,20 @@ pub struct CalendarEvent {
     pub has_attachments:  bool,
 }
 
+/// A reminder that came due (for a notification).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReminderNotice {
+    pub event_id:   i64,
+    pub account_id: String,
+    pub title:      String,
+    /// RFC 3339 UTC (all-day: midnight UTC of the date).
+    pub start:      String,
+    pub end:        String,
+    pub all_day:    bool,
+    pub location:   String,
+    pub online_url: Option<String>,
+}
+
 /// Calendar sync state of one account.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct CalendarStatus {

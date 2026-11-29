@@ -28,6 +28,11 @@ export interface GeneralSettings {
    */
   notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
+  /**
+   * Desktop notifications for event reminders.  The backend reads it from
+   * the saved `settings` pref (`calendar::reminders`).
+   */
+  eventReminders:        boolean;
   /** A dot on the tray icon for unread Inbox mail (in the accounts that notify)... */
   trayUnread:            boolean;
   /**
@@ -101,6 +106,7 @@ const DEFAULTS: StorageShape = {
     autoSaveInterval:     30,
     notifyNewMail:        true,
     notificationPreview:  'full',
+    eventReminders:       true,
     trayUnread:           true,
     trayDot:              'new',
     compactList:         false,

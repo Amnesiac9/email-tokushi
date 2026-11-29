@@ -148,8 +148,9 @@ impl MailService {
         &self.secrets
     }
 
-    /// Start background sync for every account.
+    /// Start background sync for every account, and event reminders.
     pub async fn start(&self) {
+        tokio::spawn(crate::calendar::reminders::run(self.store.clone(), self.events.clone()));
         let accounts = match self.store.accounts().await {
             Ok(a) => a,
             Err(e) => {

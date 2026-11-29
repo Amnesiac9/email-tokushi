@@ -298,7 +298,9 @@ export type CoreEvent =
 /**  An account's calendar sync started, finished or failed. */
 { type: "calendar_status"; status: CalendarStatus } | 
 /**  An account's cached calendars or events changed. */
-{ type: "calendar_changed"; account_id: string };
+{ type: "calendar_changed"; account_id: string } | 
+/**  Event reminders came due (each once). */
+{ type: "reminders"; reminders: ReminderNotice[] };
 
 export type DayOfWeek = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 
@@ -568,12 +570,18 @@ export type NewPasswordAccount = {
 
 /**
  *  What a clicked notification shows: an account's folder, and the message
- *  when the notification was about one.
+ *  when the notification was about one; or, for a reminder, the calendar on
+ *  the day of `event_start`.
  */
 export type OpenRequest = {
 	account_id: string,
 	folder_id: string,
 	message_id: number | null,
+	/**
+	 *  A reminder's event start (RFC 3339, or `YYYY-MM-DD` for an all-day
+	 *  event): show the calendar there.
+	 */
+	event_start?: string | null,
 };
 
 /**  A message to send. */
@@ -629,6 +637,19 @@ export type Recurrence = {
 	until: string | null,
 	/**  Or: how many times it occurs. */
 	count: number | null,
+};
+
+/**  A reminder that came due (for a notification). */
+export type ReminderNotice = {
+	event_id: number,
+	account_id: string,
+	title: string,
+	/**  RFC 3339 UTC (all-day: midnight UTC of the date). */
+	start: string,
+	end: string,
+	all_day: boolean,
+	location: string,
+	online_url: string | null,
 };
 
 /**  How a message is reported to the mail server's filter. */

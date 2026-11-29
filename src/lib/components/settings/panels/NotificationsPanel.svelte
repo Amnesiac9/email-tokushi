@@ -131,6 +131,26 @@
       </div>
     </div>
   </section>
+
+  <section class="setting-group">
+    <h3 class="group-title">Calendar</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Event reminders</span>
+        <span class="setting-desc">Show a notification when an event's reminder is due (events in your own calendars).</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.eventReminders}
+            onchange={(e) => settingsStore.setGeneral({ eventReminders: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
+      </div>
+    </div>
+  </section>
 </div>
 
 <style>

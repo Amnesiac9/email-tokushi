@@ -46,9 +46,16 @@
     });
   });
 
-  /** A clicked notification: its folder (All Inboxes stays if it's there), then the message. */
-  async function openFromNotification({ account_id, folder_id, message_id }: OpenRequest) {
+  /** A clicked notification: its folder (All Inboxes stays if it's there), then the message; a reminder: its day. */
+  async function openFromNotification({ account_id, folder_id, message_id, event_start }: OpenRequest) {
     uiStore.closeSettings();
+    if (event_start) {
+      uiStore.setMode('calendar');
+      calendarStore.opened();
+      const [y, m, d] = event_start.split('-').map(Number);
+      calendarStore.goTo(event_start.length === 10 ? new Date(y, m - 1, d) : new Date(event_start));
+      return;
+    }
     uiStore.setMode('mail');
     if (messageStore.shows(account_id, folder_id)) await messageStore.refresh(account_id, folder_id);
     else await openFolder(account_id, folder_id);

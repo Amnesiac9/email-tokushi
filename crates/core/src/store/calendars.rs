@@ -319,6 +319,69 @@ impl Store {
         Ok(())
     }
 
+    /// Events with a reminder that could be due around `now`: in your own
+    /// (writable) calendars, not cancelled or declined, not over, starting
+    /// within the longest reminder (a week and a day).  Each with its
+    /// calendar and remote id.
+    pub async fn reminder_candidates(&self, now: DateTime<Utc>) -> Result<Vec<(CalendarEvent, String)>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            event:     EventRow,
+            remote_id: String,
+        }
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {}, e.remote_id FROM calendar_events e
+             JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id
+             WHERE c.can_edit = 1 AND e.reminder_minutes IS NOT NULL AND e.is_cancelled = 0
+               AND e.my_response <> 'declined' AND e.kind <> 'series_master'
+               AND e.end_at > ?1 AND e.start_at < ?2",
+            EVENT_COLUMNS.split(',').map(|c| format!("e.{}", c.trim())).collect::<Vec<_>>().join(", ")
+        ))
+        // Floating all-day events run up to a day past their UTC end.
+        .bind(utc_text(now - chrono::Duration::hours(14)))
+        .bind(utc_text(now + chrono::Duration::days(8)))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| (CalendarEvent::from(r.event), r.remote_id)).collect())
+    }
+
+    pub async fn reminder_shown(&self, account_id: &str, calendar_id: &str, remote_id: &str, start: &str) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM reminders_shown WHERE account_id = ? AND calendar_id = ? AND remote_id = ? AND start_at = ?",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(remote_id)
+        .bind(start)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn mark_reminder_shown(&self, account_id: &str, calendar_id: &str, remote_id: &str, start: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO reminders_shown (account_id, calendar_id, remote_id, start_at, shown_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(account_id)
+        .bind(calendar_id)
+        .bind(remote_id)
+        .bind(start)
+        .bind(super::now_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget reminders of events that started more than a week ago.
+    pub async fn prune_reminders_shown(&self, now: DateTime<Utc>) -> Result<()> {
+        sqlx::query("DELETE FROM reminders_shown WHERE start_at < ?")
+            .bind(utc_text(now - chrono::Duration::days(7)))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Cached events overlapping `[from, to)` (RFC 3339 UTC), every calendar,
     /// by start time.  A zero-length event counts when it starts inside.
     pub async fn events_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<CalendarEvent>> {
