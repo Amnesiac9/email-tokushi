@@ -9,12 +9,17 @@ name: Release
 # for it.  Installed copies see the update once the draft is published.
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (the key file's contents) and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD (unset if the key has none).
+#
+# The release notes (what the app's "What's new" opens) are the description
+# of the pull request that merged the tagged commit into main (the dev → main
+# release PR), then a line about which download to pick.
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   build:
@@ -56,6 +61,27 @@ jobs:
       - name: Third-party notices
         run: python scripts/third_party_notices.py
 
+      - name: Release notes
+        id: notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changes=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.base.ref == "main")][0].body // ""')
+          if [ -z "$changes" ]; then
+            echo "::warning::No pull request into main merged $GITHUB_SHA, so the release has no list of changes"
+          fi
+          delimiter="NOTES_$RANDOM$RANDOM"
+          {
+            echo "body<<$delimiter"
+            if [ -n "$changes" ]; then
+              printf '%s\n\n' "$changes"
+            fi
+            echo "**Downloads:** Linux: .deb for Debian/Ubuntu, .rpm for Fedora/openSUSE, AppImage for anything else. Windows: the -setup.exe installs for your user only (no admin); the .msi installs machine-wide."
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -68,6 +94,6 @@ jobs:
           updaterJsonPreferNsis: true
           tagName: ${{ github.ref_name }}
           releaseName: Tokushi ${{ github.ref_name }}
-          releaseBody: "Linux: .deb for Debian/Ubuntu, .rpm for Fedora/openSUSE, AppImage for anything else. Windows: the -setup.exe installs for your user only (no admin); the .msi installs machine-wide."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
