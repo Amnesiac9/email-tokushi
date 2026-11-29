@@ -21,8 +21,20 @@ export interface GeneralSettings {
   defaultFormat:         'html' | 'plaintext';
   replyFormat:           'same' | 'html';
   autoSaveInterval:      number;   // seconds
-  notificationsEnabled:  boolean;
+  /**
+   * Desktop notifications for new Inbox mail (accounts can opt out).  The
+   * backend reads this and the next key from the saved `settings` pref
+   * (`MailService::new_mail_notice`).
+   */
+  notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
+  /** A dot on the tray icon for unread Inbox mail (in the accounts that notify)... */
+  trayUnread:            boolean;
+  /**
+   * ...that arrived since the window was last in front ('new'), or any of it
+   * ('unread').  The backend tracks arrivals and the window (`tray.rs`).
+   */
+  trayDot:               'new' | 'unread';
   compactList:           boolean;
   /** Group the list by conversation (replies in Sent included). */
   conversationView:      boolean;
@@ -65,9 +77,11 @@ export interface AccountSettings {
    * (`MailService::phishing_report_address`).
    */
   phishingReportTo: string;
+  /** New mail here shows notifications and counts toward the tray dot (backend reads it too). */
+  notify: boolean;
 }
 
-const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '' };
+const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '', notify: true };
 
 interface StorageShape {
   defaultAccountId: string | null;
@@ -83,9 +97,11 @@ const DEFAULTS: StorageShape = {
     defaultFormat:        'html',
     replyFormat:          'same',
     autoSaveInterval:     30,
-    notificationsEnabled: false,
+    notifyNewMail:        true,
     notificationPreview:  'full',
-    compactList:          false,
+    trayUnread:           true,
+    trayDot:              'new',
+    compactList:         false,
     conversationView:     true,
     unifiedExcluded:      [],
     replyFullPane:        true,
@@ -113,6 +129,8 @@ function load(): StorageShape {
   // Brass was briefly called Graphite.
   if ((general.colorTheme as string) === 'graphite') general.colorTheme = 'brass';
   if (!THEMES.some(t => t.id === general.colorTheme)) general.colorTheme = DEFAULT_THEME;
+  // Placeholder from before notifications worked (off by default; never read).
+  delete (general as Partial<{ notificationsEnabled: boolean }>).notificationsEnabled;
   return {
     defaultAccountId: stored?.defaultAccountId ?? null,
     general,

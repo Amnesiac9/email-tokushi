@@ -11,6 +11,7 @@
   import { syncStore } from '$lib/stores/sync.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { undoStore } from '$lib/stores/undo.svelte';
+  import { markReadStore } from '$lib/stores/markRead.svelte';
   import { clock } from '$lib/stores/clock.svelte';
   import { groupMessages, type MessageGroup } from '$lib/messageList';
   import type { ListFilter } from '$lib/stores/messages.svelte';
@@ -378,6 +379,27 @@
     <button type="button" aria-label="Dismiss" onclick={() => (undoStore.error = null)}>×</button>
   </div>
 {/if}
+<!-- Mark all as read still going on the server (long on Outlook). -->
+{#each markReadStore.shown as job (`${job.accountId}/${job.folderId}`)}
+  <div
+    class="task-bar"
+    role="status"
+    title={accountStore.accounts.find(a => a.id === job.accountId)?.email}
+  >
+    <div class="task-row">
+      <span class="task-text">
+        {job.stopping ? 'Stopping' : 'Marking'} {markReadStore.folderName(job.accountId, job.folderId)} as read
+        {#if job.total > 0}
+          <span class="task-count">{job.done.toLocaleString()} of {job.total.toLocaleString()}</span>
+        {:else}
+          <span class="task-count">counting…</span>
+        {/if}
+      </span>
+      <button type="button" class="task-stop" disabled={job.stopping} onclick={() => markReadStore.stop(job)}>Stop</button>
+    </div>
+    <div class="task-track"><div class="task-fill" style:width="{job.total ? (100 * job.done) / job.total : 0}%"></div></div>
+  </div>
+{/each}
 
 <!-- Mail from beyond the sync window, downloaded on request. -->
 {#snippet serverOlder()}
@@ -861,6 +883,59 @@
   }
 
   .action-error span { flex: 1; }
+
+  .task-bar {
+    margin: 6px 8px 0;
+    padding: 6px 10px 7px;
+    border-radius: 6px;
+    background: var(--bg-overlay);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .task-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .task-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-count {
+    margin-left: 4px;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-stop {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+  }
+  .task-stop:disabled { color: var(--text-tertiary); cursor: default; }
+
+  .task-track {
+    height: 3px;
+    margin-top: 5px;
+    border-radius: 2px;
+    background: var(--border-subtle);
+    overflow: hidden;
+  }
+
+  .task-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 200ms;
+  }
 
   .action-error button {
     background: none;

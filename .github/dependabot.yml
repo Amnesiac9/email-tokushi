@@ -1,0 +1,13 @@
+# Workflow actions are pinned to commit hashes, so a moved tag can't change
+# what runs (release.yml holds the updater signing key). Dependabot proposes
+# new versions as one weekly PR into dev.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

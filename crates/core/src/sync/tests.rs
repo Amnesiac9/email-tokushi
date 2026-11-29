@@ -34,7 +34,7 @@ struct FakeProvider {
 }
 
 fn folder(id: &str, special: Option<&str>) -> Folder {
-    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into), unread_count: None, total_count: None }
+    Folder { id: id.into(), name: id.into(), delimiter: Some("/".into()), special_use: special.map(Into::into), unread_count: None, total_count: None, system: false }
 }
 
 fn msg(i: u32) -> RemoteMessage {
@@ -59,7 +59,7 @@ fn msg(i: u32) -> RemoteMessage {
 impl MailProvider for FakeProvider {
     async fn verify(&self) -> Result<()> { Ok(()) }
 
-    async fn mark_folder_read(&self, _folder_id: &str) -> Result<()> { Ok(()) }
+    async fn mark_folder_read(&self, _folder_id: &str, _job: &dyn crate::provider::JobProgress) -> Result<()> { Ok(()) }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
         Ok(vec![folder("INBOX", Some("Inbox")), folder("Archive", None)])
@@ -187,12 +187,12 @@ fn queued_triggers_are_coalesced() {
 }
 
 #[test]
-fn inbox_checks_only_for_frequent_modes() {
+fn inbox_checks_between_full_cycles() {
     use super::engine::inbox_check;
     let min = |m: u64| Duration::from_secs(m * 60);
     assert_eq!(inbox_check(Some(min(1)), min(30)), Some(min(1)));
     assert_eq!(inbox_check(Some(min(1)), min(10)), Some(min(1)));
-    assert_eq!(inbox_check(Some(min(1)), min(60)), None, "user chose hourly");
+    assert_eq!(inbox_check(Some(min(1)), min(24 * 60)), Some(min(1)), "daily still checks the Inbox");
     assert_eq!(inbox_check(Some(min(1)), Duration::from_secs(30)), None, "\"instant\" already polls faster");
     assert_eq!(inbox_check(None, min(30)), None);
 }
@@ -276,4 +276,60 @@ async fn pushed_inbox_changes_sync_the_inbox() {
     assert_eq!(provider.inbox_syncs.load(Ordering::SeqCst), 2);
 
     manager.stop("a").await;
+}
+
+#[tokio::test]
+async fn only_new_unread_recent_inbox_mail_is_announced() {
+    use super::sink::StoreSink;
+    use super::status::StatusBoard;
+
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+        })
+        .await
+        .unwrap();
+    let events = Arc::new(Recorder::default());
+    let sink = |folder: &str, inbox: bool| {
+        StoreSink::new(store.clone(), events.clone(), StatusBoard::default(), "a", folder, inbox)
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let recent = |i: u32, read: bool| {
+        let mut m = msg(i);
+        m.date = now.clone();
+        m.flags.read = read;
+        m
+    };
+
+    let mut inbox = sink("INBOX", true);
+    // A first download (or back-fill) is never news.
+    inbox.upsert(vec![recent(1, false)]).await.unwrap();
+    let mut old = recent(4, false);
+    old.date = "2020-01-01T00:00:00+00:00".into();
+    // Already cached, new, already read, long ago.
+    inbox.upsert_arrivals(vec![recent(1, false), recent(2, false), recent(3, true), old]).await.unwrap();
+    // A retried batch: cached by now.
+    inbox.upsert_arrivals(vec![recent(2, false)]).await.unwrap();
+    // Other folders stay quiet.
+    sink("Archive", false).upsert_arrivals(vec![recent(9, false)]).await.unwrap();
+
+    let announced: Vec<(String, Vec<String>)> = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::NewMail { folder_id, messages, .. } => {
+                Some((folder_id.clone(), messages.iter().map(|m| m.subject.clone()).collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [("INBOX".to_string(), vec!["m2".to_string()])]);
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 4, "everything is stored either way");
 }

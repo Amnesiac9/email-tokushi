@@ -4,9 +4,13 @@
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { folderMenu } from '$lib/menus';
   import { openFolder } from './openFolder';
+  import { parentPath } from '$lib/folderActions';
   import type { Folder } from '$lib/api';
 
-  /** All of an account's folders: its favorites first (as in Favorites), then the rest. */
+  /**
+   * All of an account's folders: its favorites first (as in Favorites), then
+   * the rest.  Subfolders show the folder they're in after their name.
+   */
   let { accountId }: { accountId: string } = $props();
 
   const favorites = $derived(folderStore.getFavorites(accountId));
@@ -70,6 +74,8 @@
     {/if}
     <FolderItem
       {folder}
+      subtext={folder.system ? undefined : (parentPath(folder) ?? undefined)}
+      title={parentPath(folder) ? folder.name : undefined}
       color={folderStore.getColor(accountId, folder.id)}
       active={folderStore.isActive(accountId, folder.id)}
       isFavorite={favorite}

@@ -7,6 +7,7 @@ mod demo;
 mod files;
 mod loopback;
 mod events;
+mod notify;
 mod oauth;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod providers;
@@ -47,6 +48,11 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             list_messages,
             list_conversation,
             mark_folder_read,
+            stop_mark_folder_read,
+            create_folder,
+            rename_folder,
+            move_folder,
+            delete_folder,
             get_reply_quote,
             add_draft_attachment,
             remove_draft_attachment,
@@ -83,11 +89,15 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             create_tag_definition,
             set_window_behavior,
             window_support,
+            set_window_theme,
+            set_tray_unread,
             quit_app,
         ])
         .typ::<CoreEvent>()
         .typ::<ApiError>()
+        .typ::<notify::OpenRequest>()
         .constant("CORE_EVENT", events::CORE_EVENT)
+        .constant("OPEN_EVENT", notify::OPEN_EVENT)
         // Local message ids are SQLite rowids; they stay far below 2^53.
         .dangerously_cast_bigints_to_number()
         // One TS type per Rust type (no separate _Serialize/_Deserialize shapes).

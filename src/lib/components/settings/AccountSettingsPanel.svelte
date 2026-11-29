@@ -366,10 +366,10 @@
 
       <div class="setting-row">
         <div class="setting-info">
-          <span class="setting-label">Check for new mail</span>
+          <span class="setting-label">Check all folders</span>
           <span class="setting-desc">
             {#if account?.provider === 'outlook'}
-              How often to check for new messages in the background.
+              New Inbox mail shows up within a minute (unless this is Never); this sets how often everything else is checked.
             {:else}
               New Inbox mail shows up right away (unless this is Never); this sets how often everything else is checked.
             {/if}

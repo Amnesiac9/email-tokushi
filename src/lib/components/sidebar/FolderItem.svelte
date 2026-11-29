@@ -44,10 +44,12 @@
   } = $props();
 
   const label = $derived(folder.name.split(folder.delimiter ?? '/').pop() ?? folder.name);
-  /** Unread badge (not for Sent / Drafts, where "unread" means nothing). */
-  const unread = $derived(
-    folder.special_use === 'Sent' || folder.special_use === 'Drafts' ? 0 : (folder.unread_count ?? 0)
-  );
+  /**
+   * Unread badge: not for Sent / Drafts, where "unread" means nothing, nor
+   * Trash / Junk, where mail keeps its unread state but needn't be read.
+   */
+  const NO_BADGE = ['Sent', 'Drafts', 'Trash', 'Junk'];
+  const unread = $derived(NO_BADGE.includes(folder.special_use ?? '') ? 0 : (folder.unread_count ?? 0));
   const iconName = $derived(icon ?? folderIcon(folder.special_use, label));
 </script>
 

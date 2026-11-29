@@ -138,21 +138,21 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
             let criteria = window.criteria().unwrap_or_else(|| "ALL".into());
             let uids = search(session, &criteria).await?;
             let max = uids.iter().copied().max().unwrap_or(0);
-            fetch_into(session, uids, keywords, sink).await?;
+            fetch_into(session, uids, keywords, Batch::Cached, sink).await?;
             max.max(uid_next.unwrap_or(1).saturating_sub(1))
         }
         Some(c) => {
             // ── Back-fill if the window grew ─────────────────────────────────
             if let Some(criteria) = backfill_criteria(c.window.unwrap_or(window), window) {
                 let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u <= c.last_uid).collect();
-                fetch_into(session, uids, keywords, sink).await?;
+                fetch_into(session, uids, keywords, Batch::Cached, sink).await?;
             }
 
             // ── Re-fetch cached metadata after a parser upgrade ──────────────
             if c.meta_version < META_VERSION {
                 let cached: Vec<u32> = sink.cached_flags().await?.into_iter().filter_map(|(id, _)| id.parse().ok()).collect();
                 tracing::info!(folder = %folder_id, messages = cached.len(), "refreshing cached message metadata");
-                fetch_into(session, cached, keywords, sink).await?;
+                fetch_into(session, cached, keywords, Batch::Cached, sink).await?;
             }
 
             // ── New mail ─────────────────────────────────────────────────────
@@ -165,7 +165,7 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
                 // `n:*` matches the newest message even when its UID < n.
                 let uids: Vec<u32> = search(session, &criteria).await?.into_iter().filter(|u| *u > c.last_uid).collect();
                 last_uid = uids.iter().copied().max().unwrap_or(last_uid);
-                fetch_into(session, uids, keywords, sink).await?;
+                fetch_into(session, uids, keywords, Batch::Arrivals, sink).await?;
             }
             last_uid = last_uid.max(uid_next.unwrap_or(1).saturating_sub(1));
 
@@ -199,7 +199,21 @@ async fn search(session: &mut ImapSession, criteria: &str) -> Result<Vec<u32>> {
 }
 
 /// Fetch metadata newest-first in batches, handing each batch to the sink.
-async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, keywords: bool, sink: &mut dyn SyncSink) -> Result<()> {
+/// What a download is: mail above the last UID seen (may just have arrived),
+/// or anything else (first download, back-fill, metadata refresh).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Batch {
+    Arrivals,
+    Cached,
+}
+
+async fn fetch_into(
+    session: &mut ImapSession,
+    mut uids: Vec<u32>,
+    keywords: bool,
+    batch: Batch,
+    sink: &mut dyn SyncSink,
+) -> Result<()> {
     if uids.is_empty() {
         return Ok(());
     }
@@ -210,7 +224,10 @@ async fn fetch_into(session: &mut ImapSession, mut uids: Vec<u32>, keywords: boo
     for chunk in uids.chunks(BATCH) {
         let messages = fetch_meta(session, &compress_uids(chunk.iter().copied()), keywords).await?;
         done += chunk.len() as u32;
-        sink.upsert(messages).await?;
+        match batch {
+            Batch::Arrivals => sink.upsert_arrivals(messages).await?,
+            Batch::Cached => sink.upsert(messages).await?,
+        }
         sink.progress(done, Some(total));
     }
     Ok(())

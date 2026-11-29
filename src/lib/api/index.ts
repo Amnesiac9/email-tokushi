@@ -5,7 +5,7 @@
 // WebSocket) with the same shape.
 
 import { listen } from '@tauri-apps/api/event';
-import { commands, CORE_EVENT, type ApiError, type CoreEvent, type ErrorKind } from './bindings';
+import { commands, CORE_EVENT, OPEN_EVENT, type ApiError, type CoreEvent, type ErrorKind, type OpenRequest } from './bindings';
 
 export type * from './bindings';
 
@@ -44,6 +44,8 @@ type Commands = typeof commands;
 export type MailBackend = Commands & {
   /** Subscribe to core events; resolves to an unsubscribe function. */
   onEvent(cb: (event: CoreEvent) => void): Promise<() => void>;
+  /** A notification was clicked: show this message (or folder). */
+  onOpen(cb: (request: OpenRequest) => void): Promise<() => void>;
 };
 
 function wrap<F extends (...args: never[]) => Promise<unknown>>(fn: F): F {
@@ -63,4 +65,5 @@ const wrapped = Object.fromEntries(
 export const api: MailBackend = {
   ...wrapped,
   onEvent: (cb) => listen<CoreEvent>(CORE_EVENT, (e) => cb(e.payload)),
+  onOpen: (cb) => listen<OpenRequest>(OPEN_EVENT, (e) => cb(e.payload)),
 };

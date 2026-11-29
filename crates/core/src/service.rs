@@ -2,6 +2,7 @@
 //! to one method here.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
@@ -9,13 +10,15 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
-use crate::provider::{format_addresses, parse_addresses, FileAttachment, FlagChange, MailProvider, MessageRef, OutgoingMessage};
+use crate::provider::{
+    format_addresses, parse_addresses, FileAttachment, FlagChange, JobProgress, MailProvider, MessageRef, OutgoingMessage,
+};
 use crate::secrets::{password_key, tokens_key, SecretStore};
 use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -37,6 +40,69 @@ pub struct MailService {
     /// Serialises server draft uploads, so quick successive saves of one
     /// draft update a single server copy instead of creating several.
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
+    /// Folders being marked read on the server.
+    read_jobs: ReadJobs,
+}
+
+/// (account, folder) → its Mark all as read job.
+type ReadJobs = Arc<std::sync::Mutex<HashMap<(String, String), Arc<ReadJob>>>>;
+
+/// Mark all as read running on the server: reports progress as events (a
+/// few a second at most) and carries the user's Stop.
+struct ReadJob {
+    events:     Arc<dyn EventSink>,
+    account_id: String,
+    folder_id:  String,
+    stop:       AtomicBool,
+    /// Last `(done, total)` reported, and when an event last went out.
+    state:      std::sync::Mutex<(u32, u32, Option<std::time::Instant>)>,
+}
+
+impl ReadJob {
+    const EVENT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    fn new(events: Arc<dyn EventSink>, account_id: &str, folder_id: &str) -> Self {
+        Self {
+            events,
+            account_id: account_id.to_string(),
+            folder_id: folder_id.to_string(),
+            stop: AtomicBool::new(false),
+            state: Default::default(),
+        }
+    }
+
+    fn emit(&self, done: u32, total: u32, finished: bool, error: Option<String>) {
+        self.events.emit(CoreEvent::MarkReadProgress {
+            account_id: self.account_id.clone(),
+            folder_id: self.folder_id.clone(),
+            done,
+            total,
+            finished,
+            stopped: finished && self.stopped(),
+            error,
+        });
+    }
+
+    fn finish(&self, error: Option<String>) {
+        let (done, total, _) = *self.state.lock().unwrap();
+        self.emit(done, total, true, error);
+    }
+}
+
+impl JobProgress for ReadJob {
+    fn report(&self, done: u32, total: u32) {
+        let mut state = self.state.lock().unwrap();
+        let due = state.2.is_none_or(|at| at.elapsed() >= Self::EVENT_EVERY);
+        *state = (done, total, if due { Some(std::time::Instant::now()) } else { state.2 });
+        drop(state);
+        if due {
+            self.emit(done, total, false, None);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 impl MailService {
@@ -55,6 +121,7 @@ impl MailService {
             providers: RwLock::new(HashMap::new()),
             sync,
             draft_uploads: Arc::default(),
+            read_jobs: Arc::default(),
         }
     }
 
@@ -305,7 +372,7 @@ impl MailService {
             if !folders.contains(&folder_id) || self.store.has_remote(account_id, &folder_id, &msg.remote_id).await? {
                 continue;
             }
-            added += self.store.upsert_remote(account_id, &folder_id, &[msg]).await?;
+            added += self.store.upsert_remote(account_id, &folder_id, &[msg]).await?.len() as u32;
         }
         Ok(Some(added))
     }
@@ -404,7 +471,7 @@ impl MailService {
             return Ok(0);
         }
         let ids: Vec<String> = older.iter().map(|m| m.remote_id.clone()).collect();
-        let added = self.store.upsert_remote(account_id, folder_id, &older).await?;
+        let added = self.store.upsert_remote(account_id, folder_id, &older).await?.len() as u32;
         let until = (chrono::Utc::now() + KEEP_OLDER).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         self.store.keep_until(account_id, folder_id, &ids, &until).await?;
         self.folder_changed(account_id, folder_id);
@@ -460,15 +527,158 @@ impl MailService {
         Ok(())
     }
 
+    // ── Folder management ────────────────────────────────────────────────────
+
+    // Each holds the account's folder lock from reading the cached list to
+    // caching the new one, so a sync can't cache a list from before.
+
+    /// Create a folder under `parent_id` (top level when `None`).  Returns its id.
+    pub async fn create_folder(&self, account_id: &str, parent_id: Option<&str>, name: &str) -> ApiResult<String> {
+        let name = folder_name(name)?;
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let parent = parent_id.map(|id| find_folder(&folders, id)).transpose()?;
+        check_unique(&folders, parent.map(|p| p.name.as_str()), &name, None)?;
+        let provider = self.provider(account_id).await?;
+        let id = provider.create_folder(parent_id, &name).await?;
+        self.refresh_folders(account_id, &provider, Vec::new()).await;
+        Ok(id)
+    }
+
+    /// Give a folder a new name.  Returns the cached folders whose ids
+    /// changed with it (IMAP: it and its subfolders), already moved in the cache.
+    pub async fn rename_folder(&self, account_id: &str, folder_id: &str, name: &str) -> ApiResult<Vec<FolderIdChange>> {
+        let name = folder_name(name)?;
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        if leaf_name(folder) == name {
+            return Ok(Vec::new());
+        }
+        check_unique(&folders, parent_path(folder), &name, Some(folder_id))?;
+        let provider = self.provider(account_id).await?;
+        let new_id = provider.rename_folder(folder_id, &name).await?;
+        Ok(self.renamed(account_id, &provider, &folders, folder, &new_id).await)
+    }
+
+    /// Move a folder (with its subfolders and mail) under `parent_id` (top
+    /// level when `None`).  Returns the cached folders whose ids changed.
+    pub async fn move_folder(&self, account_id: &str, folder_id: &str, parent_id: Option<&str>) -> ApiResult<Vec<FolderIdChange>> {
+        let _lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        let parent = parent_id.map(|id| find_folder(&folders, id)).transpose()?;
+        if parent.is_some_and(|p| p.id == folder.id || is_within(p, folder)) {
+            return Err(ApiError::invalid("A folder can't go inside itself"));
+        }
+        let to = parent.map(|p| p.name.as_str());
+        if to == parent_path(folder) {
+            return Ok(Vec::new());
+        }
+        check_unique(&folders, to, leaf_name(folder), Some(folder_id))?;
+        let provider = self.provider(account_id).await?;
+        let new_id = provider.move_folder(folder_id, parent_id).await?;
+        Ok(self.renamed(account_id, &provider, &folders, folder, &new_id).await)
+    }
+
+    /// Delete a folder with its subfolders: into Trash where the account
+    /// can (see [`MailProvider::delete_folder`]), for good when it's in
+    /// Trash already (or there is none).
+    pub async fn delete_folder(&self, account_id: &str, folder_id: &str) -> ApiResult<()> {
+        let lock = self.store.lock_folders(account_id).await;
+        let folders = self.store.folders(account_id).await?;
+        let folder = editable(&folders, folder_id)?;
+        let trash = folders.iter().find(|f| f.system && f.special_use.as_deref() == Some("Trash"));
+        let trash_id = trash.filter(|t| !is_within(folder, t)).map(|t| t.id.clone());
+        let provider = self.provider(account_id).await?;
+        provider.delete_folder(folder_id, trash_id.as_deref()).await?;
+        self.refresh_folders(account_id, &provider, Vec::new()).await;
+        drop(lock);
+        if let Some(trash_id) = trash_id {
+            self.sync.trigger(account_id, Trigger::Folder(trash_id)).await;
+        }
+        Ok(())
+    }
+
+    /// After the server renamed or moved `folder` (now `new_id`): move its
+    /// cache along and re-read the list.  The change is made, so failing
+    /// here only costs a fresh download.
+    async fn renamed(
+        &self,
+        account_id: &str,
+        provider: &Arc<dyn MailProvider>,
+        folders: &[Folder],
+        folder: &Folder,
+        new_id: &str,
+    ) -> Vec<FolderIdChange> {
+        let changes = id_changes(folders, folder, new_id);
+        if let Err(e) = self.store.remap_folder_ids(account_id, &changes).await {
+            tracing::warn!(error = %format!("{e:#}"), "couldn't move the renamed folder's cache");
+        }
+        self.refresh_folders(account_id, provider, changes.clone()).await;
+        changes
+    }
+
+    /// Re-read the folder list after changing it and tell the UI (with the
+    /// ids that changed).  The change is made, so a failure here only
+    /// leaves the list to the next sync.
+    async fn refresh_folders(&self, account_id: &str, provider: &Arc<dyn MailProvider>, renamed: Vec<FolderIdChange>) {
+        let refreshed = match provider.list_folders().await {
+            Ok(list) => self.store.replace_folders(account_id, &list).await.map(drop),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = refreshed {
+            tracing::warn!(error = %format!("{e:#}"), "couldn't re-read the folder list");
+            self.sync.trigger(account_id, Trigger::All).await;
+        }
+        self.events.emit(CoreEvent::FoldersChanged { account_id: account_id.to_string(), renamed });
+    }
+
     /// Mark everything in a folder read: the cache (and its unread badge)
-    /// at once, then the server.
+    /// at once, then the server in the background, which can take long
+    /// (Outlook sets each message on its own).  Progress and the outcome
+    /// arrive as [`CoreEvent::MarkReadProgress`]; [`Self::stop_mark_folder_read`]
+    /// ends it early.  A folder already being marked isn't started again.
     pub async fn mark_folder_read(&self, account_id: &str, folder_id: &str) -> ApiResult<()> {
         self.store.mark_folder_read(account_id, folder_id).await?;
         self.store.set_folder_unread(account_id, folder_id, 0).await?;
         self.folder_changed(account_id, folder_id);
         let provider = self.provider(account_id).await?;
-        provider.mark_folder_read(folder_id).await?;
+
+        let key = (account_id.to_string(), folder_id.to_string());
+        let job = Arc::new(ReadJob::new(self.events.clone(), account_id, folder_id));
+        {
+            let mut jobs = self.read_jobs.lock().unwrap();
+            if jobs.contains_key(&key) {
+                return Ok(());
+            }
+            jobs.insert(key.clone(), job.clone());
+        }
+        job.report(0, 0);
+        let (store, jobs) = (self.store.clone(), self.read_jobs.clone());
+        tokio::spawn(async move {
+            let result = provider.mark_folder_read(&key.1, job.as_ref()).await;
+            jobs.lock().unwrap().remove(&key);
+            if result.is_ok() && !job.stopped() {
+                // The server's count is 0 now too (until the next sync says otherwise).
+                if let Err(e) = store.set_folder_unread(&key.0, &key.1, 0).await {
+                    tracing::debug!(error = %e, "couldn't reset the folder's unread count");
+                }
+            }
+            if let Err(e) = &result {
+                tracing::warn!(folder = %key.1, error = %format!("{e:#}"), "mark all as read failed");
+            }
+            job.finish(result.err().map(|e| ApiError::from(e).message));
+        });
         Ok(())
+    }
+
+    /// Stop marking a folder read (what's done stays done).
+    pub fn stop_mark_folder_read(&self, account_id: &str, folder_id: &str) {
+        let key = (account_id.to_string(), folder_id.to_string());
+        if let Some(job) = self.read_jobs.lock().unwrap().get(&key) {
+            job.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Move to Trash, or delete permanently when already in Trash (or there is
@@ -564,6 +774,21 @@ impl MailService {
 
     /// Settings → account → Phishing reports: the address (or addresses)
     /// phishing reports are also forwarded to.
+    /// How new mail in `account_id` is announced (Settings → Notifications),
+    /// or `None` when it isn't: turned off everywhere or for this account.
+    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<NoticeContent>> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        Ok(notice_content(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+    }
+
+    /// Whether new mail in `account_id` counts toward the tray icon's dot
+    /// (Settings → Notifications → Accounts), whether or not notifications
+    /// are shown.
+    pub async fn account_notifies(&self, account_id: &str) -> ApiResult<bool> {
+        let settings = self.store.pref(PREF_SETTINGS).await?;
+        Ok(account_notifies(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+    }
+
     async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
         let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
@@ -954,6 +1179,157 @@ fn eml_name(subject: &str) -> String {
     match short.trim() {
         "" => "message.eml".into(),
         name => format!("{name}.eml"),
+    }
+}
+
+// ── Folder paths (display names, split on the delimiter) ─────────────────────
+
+/// `(parent path, own name)`.
+fn split_path(f: &Folder) -> (Option<&str>, &str) {
+    match f.delimiter.as_deref().filter(|d| !d.is_empty()).and_then(|d| f.name.rsplit_once(d)) {
+        Some((parent, leaf)) => (Some(parent), leaf),
+        None => (None, f.name.as_str()),
+    }
+}
+
+fn leaf_name(f: &Folder) -> &str {
+    split_path(f).1
+}
+
+fn parent_path(f: &Folder) -> Option<&str> {
+    split_path(f).0
+}
+
+/// `inner` is somewhere below `outer`.
+fn is_within(inner: &Folder, outer: &Folder) -> bool {
+    outer.delimiter.as_deref().filter(|d| !d.is_empty()).is_some_and(|d| {
+        inner.name.strip_prefix(outer.name.as_str()).is_some_and(|rest| rest.starts_with(d))
+    })
+}
+
+fn find_folder<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
+    folders
+        .iter()
+        .find(|f| f.id == id)
+        .ok_or_else(|| ApiError::not_found("The folder wasn't found. It may have been deleted."))
+}
+
+/// A folder the user may rename, move or delete: not a built-in one, nor
+/// one with a built-in folder inside (e.g. a server's `Old/Trash`).
+fn editable<'a>(folders: &'a [Folder], id: &str) -> ApiResult<&'a Folder> {
+    let folder = find_folder(folders, id)?;
+    if folder.system {
+        return Err(ApiError::invalid(format!(
+            "{} is a built-in folder, so it can't be renamed, moved or deleted",
+            leaf_name(folder)
+        )));
+    }
+    if let Some(inside) = folders.iter().find(|f| f.system && is_within(f, folder)) {
+        return Err(ApiError::invalid(format!(
+            "{} holds the built-in folder {}, so it can't be renamed, moved or deleted",
+            leaf_name(folder),
+            leaf_name(inside)
+        )));
+    }
+    Ok(folder)
+}
+
+/// A folder name as typed: trimmed, not empty, one line.
+fn folder_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::invalid("Type a name for the folder"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::invalid("Folder names can't contain line breaks or tabs"));
+    }
+    if name.chars().count() > 200 {
+        return Err(ApiError::invalid("That name is too long"));
+    }
+    Ok(name.to_string())
+}
+
+/// Refuse a name another folder in the same place already has (in any case).
+fn check_unique(folders: &[Folder], parent: Option<&str>, name: &str, except: Option<&str>) -> ApiResult<()> {
+    let lower = name.to_lowercase();
+    let taken = folders
+        .iter()
+        .any(|f| Some(f.id.as_str()) != except && parent_path(f) == parent && leaf_name(f).to_lowercase() == lower);
+    if taken {
+        return Err(ApiError::invalid(format!("There's already a folder called \"{name}\" there")));
+    }
+    Ok(())
+}
+
+/// The cached folders whose ids change when `folder` gets `new_id`: it and,
+/// where ids are paths (IMAP), everything below it.
+fn id_changes(folders: &[Folder], folder: &Folder, new_id: &str) -> Vec<FolderIdChange> {
+    if new_id == folder.id {
+        return Vec::new();
+    }
+    let delimiter = folder.delimiter.as_deref().unwrap_or_default();
+    folders
+        .iter()
+        .filter_map(|f| {
+            let rest = f.id.strip_prefix(folder.id.as_str())?;
+            let below = !delimiter.is_empty() && rest.starts_with(delimiter);
+            (rest.is_empty() || below).then(|| FolderIdChange { from: f.id.clone(), to: format!("{new_id}{rest}") })
+        })
+        .collect()
+}
+
+/// What a new-mail notification shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeContent {
+    /// Sender, subject and preview.
+    Full,
+    /// Sender and subject.
+    Subject,
+    /// Only that mail arrived, and how much.
+    Count,
+}
+
+/// `general.notifyNewMail`, `general.notificationPreview` and
+/// `accounts.<id>.notify` in the settings blob (on unless turned off).
+fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<NoticeContent> {
+    let on = settings.pointer("/general/notifyNewMail").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    if !on || !account_notifies(settings, account_id) {
+        return None;
+    }
+    Some(match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
+        Some("subject") => NoticeContent::Subject,
+        Some("count") => NoticeContent::Count,
+        _ => NoticeContent::Full,
+    })
+}
+
+/// `accounts.<id>.notify` in the settings blob (on unless turned off).
+fn account_notifies(settings: &serde_json::Value, account_id: &str) -> bool {
+    let account = settings.get("accounts").and_then(|a| a.get(account_id));
+    account.and_then(|a| a.get("notify")).and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::{account_notifies, notice_content, NoticeContent};
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_settings_blob() {
+        assert_eq!(notice_content(&json!({}), "a"), Some(NoticeContent::Full), "on by default");
+        assert_eq!(notice_content(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
+        let blob = json!({
+            "general": { "notificationPreview": "count" },
+            "accounts": { "a": { "notify": false }, "b": { "signature": "" } },
+        });
+        assert_eq!(notice_content(&blob, "a"), None, "turned off for this account");
+        assert_eq!(notice_content(&blob, "b"), Some(NoticeContent::Count));
+        assert_eq!(notice_content(&blob, "c"), Some(NoticeContent::Count), "accounts without settings");
+
+        // The tray dot follows the account's switch, not the notifications'.
+        let off = json!({ "general": { "notifyNewMail": false }, "accounts": { "a": { "notify": false } } });
+        assert!(!account_notifies(&off, "a"));
+        assert!(account_notifies(&off, "b"));
     }
 }
 

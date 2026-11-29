@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
 use super::Store;
-use crate::types::Folder;
+use crate::types::{Folder, FolderIdChange};
 
 impl Store {
     pub async fn folders(&self, account_id: &str) -> Result<Vec<Folder>> {
@@ -18,7 +18,7 @@ impl Store {
         .bind(account_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
+        let mut folders: Vec<Folder> = rows
             .into_iter()
             .map(|(id, name, delimiter, special_use, local, server, base, total)| {
                 let unread = match (server, base) {
@@ -32,9 +32,12 @@ impl Store {
                     special_use,
                     unread_count: Some(unread as u32),
                     total_count: total.map(|t| t.clamp(0, u32::MAX as i64) as u32),
+                    system: false,
                 }
             })
-            .collect())
+            .collect();
+        mark_system(&mut folders);
+        Ok(folders)
     }
 
     /// Record the server's unread count for a folder just synced; returns
@@ -70,8 +73,13 @@ impl Store {
         Ok(done.rows_affected() > 0)
     }
 
+    /// The account's folder for a special use (one of several: see `mark_system`).
     pub async fn folder_by_special_use(&self, account_id: &str, special_use: &str) -> Result<Option<Folder>> {
-        Ok(self.folders(account_id).await?.into_iter().find(|f| f.special_use.as_deref() == Some(special_use)))
+        Ok(self
+            .folders(account_id)
+            .await?
+            .into_iter()
+            .find(|f| f.system && f.special_use.as_deref() == Some(special_use)))
     }
 
     /// Make the cached folder list match the server's.  Folders that vanished
@@ -119,8 +127,44 @@ impl Store {
                 sqlx::query(sql).bind(account_id).bind(&gone.id).execute(&mut *tx).await?;
             }
         }
+        // Mail a sync wrote under a folder's old id while it was being
+        // renamed has no folder left; drop it (it syncs under the new id).
+        for sql in [
+            "DELETE FROM messages    WHERE account_id = ?1 AND folder_id NOT IN (SELECT id FROM folders WHERE account_id = ?1)",
+            "DELETE FROM folder_sync WHERE account_id = ?1 AND folder_id NOT IN (SELECT id FROM folders WHERE account_id = ?1)",
+        ] {
+            sqlx::query(sql).bind(account_id).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(changed)
+    }
+
+    /// Give cached folders new ids (an IMAP folder renamed or moved, with
+    /// its subfolders), keeping their mail, sync cursors and drafts.
+    /// Anything cached under a new id already (stale) is dropped first.
+    pub async fn remap_folder_ids(&self, account_id: &str, changes: &[FolderIdChange]) -> Result<()> {
+        let mut tx = self.write_tx().await?;
+        for c in changes {
+            for sql in [
+                "DELETE FROM folders     WHERE account_id = ? AND id = ?",
+                "DELETE FROM messages    WHERE account_id = ? AND folder_id = ?",
+                "DELETE FROM folder_sync WHERE account_id = ? AND folder_id = ?",
+            ] {
+                sqlx::query(sql).bind(account_id).bind(&c.to).execute(&mut *tx).await?;
+            }
+        }
+        for c in changes {
+            for sql in [
+                "UPDATE folders     SET id = ?3        WHERE account_id = ?1 AND id = ?2",
+                "UPDATE messages    SET folder_id = ?3 WHERE account_id = ?1 AND folder_id = ?2",
+                "UPDATE folder_sync SET folder_id = ?3 WHERE account_id = ?1 AND folder_id = ?2",
+                "UPDATE drafts      SET folder_id = ?3 WHERE account_id = ?1 AND folder_id = ?2",
+            ] {
+                sqlx::query(sql).bind(account_id).bind(&c.from).bind(&c.to).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     // ── Sync cursor ──────────────────────────────────────────────────────────
@@ -165,5 +209,35 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
         Ok(v)
+    }
+}
+
+/// Gmail's container for its system labels (`[Google Mail]` in some countries).
+fn is_gmail_container(name: &str, delimiter: Option<&str>) -> bool {
+    ["[Gmail]", "[Google Mail]"].iter().any(|c| {
+        name == *c || delimiter.is_some_and(|d| name.strip_prefix(c).is_some_and(|rest| rest.starts_with(d)))
+    })
+}
+
+/// Flag built-in folders: the Inbox, the folder the app uses for each
+/// special use (the least nested, then the first by name; another folder
+/// with that use, such as a user's `Projects/Archive`, stays editable),
+/// and Gmail's `[Gmail]` with everything in it.  `folders` is sorted by name.
+fn mark_system(folders: &mut [Folder]) {
+    let depth = |f: &Folder| f.delimiter.as_deref().filter(|d| !d.is_empty()).map_or(0, |d| f.name.matches(d).count());
+    let mut chosen: HashMap<&str, usize> = HashMap::new();
+    for (i, f) in folders.iter().enumerate() {
+        if let Some(special) = f.special_use.as_deref() {
+            let best = chosen.entry(special).or_insert(i);
+            if depth(f) < depth(&folders[*best]) {
+                *best = i;
+            }
+        }
+    }
+    let chosen: HashSet<usize> = chosen.into_values().collect();
+    for (i, f) in folders.iter_mut().enumerate() {
+        f.system = chosen.contains(&i)
+            || f.id.eq_ignore_ascii_case("inbox")
+            || is_gmail_container(&f.name, f.delimiter.as_deref());
     }
 }

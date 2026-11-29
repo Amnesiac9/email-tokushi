@@ -67,6 +67,13 @@ function prepareHtmlForSending(html: string): string {
     if (isEmpty || onlyBr) p.innerHTML = '&nbsp;';
   });
 
+  // A line break ending a paragraph (Shift+Enter, then nothing) shows as an
+  // empty line in the editor, but mail clients don't draw a trailing <br>:
+  // a non-breaking space after it keeps the line.
+  doc.querySelectorAll('br').forEach(br => {
+    if (endsBlock(br)) br.after('\u00a0');
+  });
+
   // Wrap content in a div with the app's default font stack. Reading the CSS
   // variable means the fallback matches what the user sees in the editor.
   // Any element-level font-family set by the user still overrides this.
@@ -79,6 +86,19 @@ function prepareHtmlForSending(html: string): string {
 
   // Colours that read for light- and dark-mode recipients alike.
   return normalizeEmailColors(doc.body.innerHTML);
+}
+
+const BLOCKS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY']);
+
+/** Nothing visible follows `node` before the end of its block. */
+function endsBlock(node: Node): boolean {
+  for (let n: Node = node; ; n = n.parentNode!) {
+    for (let s = n.nextSibling; s; s = s.nextSibling) {
+      if (s.nodeType !== Node.TEXT_NODE || /[^ \t\r\n]/.test(s.textContent ?? '')) return false;
+    }
+    const parent = n.parentElement;
+    if (!parent || BLOCKS.has(parent.tagName)) return true;
+  }
 }
 
 /** Plain text (e.g. a mailto: body) as editor paragraphs. */
@@ -181,10 +201,10 @@ class DraftStore {
     return s.signatureMode === 'all' || (s.signatureMode === 'new' && kind === 'new') ? s.signature : '';
   }
 
-  /** Body a draft starts with: a line to write on, then the signature. */
+  /** Body a draft starts with: a line to write on, a blank line, then the signature. */
   private startBody(accountId: string, kind: DraftKind): string {
     const sig = this.signatureFor(accountId, kind);
-    return sig ? `<p></p>${sig}` : '';
+    return sig ? `<p></p><p></p>${sig}` : '';
   }
 
   /**
@@ -201,7 +221,7 @@ class DraftStore {
     let next = body;
     if (oldSig && body.endsWith(oldSig)) next = body.slice(0, body.length - oldSig.length) + newSig;
     else if (oldSig && body.includes(oldSig)) next = body.replace(oldSig, newSig);
-    else if (!oldSig && newSig) next = `${body}${newSig}`;
+    else if (!oldSig && newSig) next = `${body}<p></p>${newSig}`;
     draft.accountId = accountId;
     if (next !== body) {
       draft.bodyHtml = next;

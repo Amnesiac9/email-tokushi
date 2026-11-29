@@ -7,8 +7,8 @@ use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
-    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderRef, MessageAttachment, MessageBody, MessageQuery,
-    MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
@@ -179,11 +179,63 @@ pub async fn get_reply_quote(state: State<'_, AppState>, message_id: i64) -> Res
     state.service.reply_quote(message_id).await
 }
 
-/// Mark every message in a folder read (cache and server).
+/// Mark every message in a folder read: the cache now, the server in the
+/// background (`mark_read_progress` events).
 #[tauri::command]
 #[specta::specta]
 pub async fn mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
     state.service.mark_folder_read(&account_id, &folder_id).await
+}
+
+/// Stop marking a folder read on the server (what's done stays done).
+#[tauri::command]
+#[specta::specta]
+pub fn stop_mark_folder_read(state: State<'_, AppState>, account_id: String, folder_id: String) {
+    state.service.stop_mark_folder_read(&account_id, &folder_id);
+}
+
+/// Create a folder under `parent_id` (top level when null); returns its id.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    parent_id: Option<String>,
+    name: String,
+) -> Res<String> {
+    state.service.create_folder(&account_id, parent_id.as_deref(), &name).await
+}
+
+/// Rename a folder; returns the folders whose ids changed with it (IMAP).
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    name: String,
+) -> Res<Vec<FolderIdChange>> {
+    state.service.rename_folder(&account_id, &folder_id, &name).await
+}
+
+/// Move a folder under `parent_id` (top level when null); returns the
+/// folders whose ids changed with it (IMAP).
+#[tauri::command]
+#[specta::specta]
+pub async fn move_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_id: String,
+    parent_id: Option<String>,
+) -> Res<Vec<FolderIdChange>> {
+    state.service.move_folder(&account_id, &folder_id, parent_id.as_deref()).await
+}
+
+/// Delete a folder with its subfolders (into Trash where the account can).
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_folder(state: State<'_, AppState>, account_id: String, folder_id: String) -> Res<()> {
+    state.service.delete_folder(&account_id, &folder_id).await
 }
 
 /// Every cached message of a conversation (Sent included), newest first.
@@ -423,6 +475,35 @@ pub fn set_window_behavior(behavior: State<'_, tray::WindowBehavior>, close_to_t
 #[specta::specta]
 pub fn window_support(app: AppHandle) -> tray::WindowSupport {
     tray::support(&app)
+}
+
+/// Match the native title bar to Tokushi's light / dark mode (`None`: follow
+/// the system).  Windows only: on Linux, tao would set GTK's dark preference
+/// for the whole app, which WebKitGTK then reports as the system's
+/// `prefers-color-scheme` (what the System mode follows).
+#[tauri::command]
+#[specta::specta]
+pub fn set_window_theme(app: AppHandle, dark: Option<bool>) {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        if let Some(w) = app.get_webview_window("main") {
+            let theme = dark.map(|d| if d { tauri::Theme::Dark } else { tauri::Theme::Light });
+            if let Err(e) = w.set_theme(theme) {
+                tracing::warn!(error = %e, "couldn't set the title bar theme");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, dark);
+}
+
+/// Unread Inbox mail in the accounts that notify, and when the tray icon
+/// has a dot for it.  The count shows in the tooltip (not with `Off`).
+#[tauri::command]
+#[specta::specta]
+pub fn set_tray_unread(app: AppHandle, count: u32, dot: tray::TrayDot) {
+    tray::set_unread(&app, count, dot);
 }
 
 /// Quit, even when closing the window would only hide it.

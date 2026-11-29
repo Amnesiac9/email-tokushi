@@ -46,3 +46,10 @@ uuid               = { workspace = true }
 default = ["custom-protocol"]
 demo = ["dep:tokushi-demo"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"  # desktop notifications; already linked through tao
+
+[target."cfg(windows)".dependencies]
+tauri-winrt-notification = "0.7"
+windows-registry         = "0.5"  # registers dev builds for notifications; already linked through deep-link
