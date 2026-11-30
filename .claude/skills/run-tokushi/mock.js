@@ -1,0 +1,327 @@
+// Stands in for the Tauri bridge (window.__TAURI_INTERNALS__) so the Svelte
+// frontend runs in a plain browser.  Injected before the app loads by
+// driver.mjs.  Fictional, demo-like data dated around today.
+//
+// URL flags (driver --query):  ?rail       icon bar instead of the title switcher
+//                               ?autherror  calendar permission missing (Sign in again)
+//                               ?empty      no accounts at all
+//
+// window.__emit(payload) sends a core event to the page, e.g. a reminder:
+//   __emit({ type: 'reminders', reminders: [{ event_id: 1, account_id: 'work', title: 'Standup',
+//     start: new Date(Date.now() + 5 * 60e3).toISOString(), end: ..., all_day: false, location: '', online_url: null }] })
+//
+// Commands without a handler return [] (list_* / load_*) or null.  When a
+// screen needs a real shape, add a handler below; names are the snake_case
+// command names in src/lib/api/bindings.ts.
+(() => {
+  const params = new URLSearchParams(location.search);
+  const callbacks = new Map();
+  let nextId = 1;
+
+  // ── Dates ──────────────────────────────────────────────────────────────
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+  // Monday of the week on screen (en-US weeks start on Sunday, so on a
+  // Sunday that's tomorrow).
+  const monday = addD(today, today.getDay() === 0 ? 1 : 1 - today.getDay());
+  const wd = n => addD(monday, n);
+  const iso = d => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const at = (d, h, m = 0) => { const x = new Date(d); x.setHours(h, m, 0, 0); return iso(x); };
+  const ago = minutes => iso(new Date(Date.now() - minutes * 60_000));
+  const p2 = n => String(n).padStart(2, '0');
+  const floating = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T00:00:00Z`;
+
+  // ── People and accounts ────────────────────────────────────────────────
+  const ME = { name: 'Alex Rivera', address: 'alex@kumostudio.example' };
+  const MINA = { name: 'Mina Okada', address: 'mina@kumostudio.example' };
+  const JUN = { name: 'Jun Sato', address: 'jun@kumostudio.example' };
+  const PRIYA = { name: 'Priya Nair', address: 'priya@kumostudio.example' };
+  const DANA = { name: 'Dana Whitfield', address: 'dana@harborandpine.example' };
+  const KIM = { name: 'Kim Laurent', address: 'kim@atelier-laurent.example' };
+  const ZOHO = { name: 'Alex Rivera', address: 'alex@riveradesign.example' };
+
+  const cfg = { imap: { host: 'imap.example', port: 993, security: 'tls' }, smtp: { host: 'smtp.example', port: 465, security: 'tls' }, username: '', auth: 'password' };
+  const acct = (id, email, provider, config, extra = {}) =>
+    ({ id, email, display_name: ME.name, provider, config, label: null, use_mail: true, use_calendar: true, ...extra });
+  const accounts = params.has('empty') ? [] : [
+    acct('work', ME.address, 'outlook', { ...cfg, auth: 'microsoft' }),
+    acct('home', 'alex@hoshi.example', 'gmail', cfg, { use_calendar: false }),
+    acct('zoho', ZOHO.address, 'zoho', { ...cfg, calendar_url: null }),
+    // A Microsoft account with the Zoho address, for its Teams calendar only.
+    acct('teams', ZOHO.address, 'outlook', { ...cfg, auth: 'microsoft' }, { label: 'Teams', use_mail: false }),
+  ];
+  const folders = [
+    { id: 'inbox', name: 'Inbox', delimiter: '/', special_use: 'Inbox', unread_count: 2, total_count: null, system: true },
+    { id: 'drafts', name: 'Drafts', delimiter: '/', special_use: 'Drafts', unread_count: 0, total_count: 0, system: true },
+    { id: 'sent', name: 'Sent', delimiter: '/', special_use: 'Sent', unread_count: 0, total_count: 0, system: true },
+    { id: 'archive', name: 'Archive', delimiter: '/', special_use: 'Archive', unread_count: 0, total_count: 0, system: true },
+    { id: 'trash', name: 'Deleted Items', delimiter: '/', special_use: 'Trash', unread_count: 0, total_count: 0, system: true },
+    { id: 'clients', name: 'Clients', delimiter: '/', special_use: null, unread_count: 0, total_count: 0, system: false },
+  ];
+
+  // ── Mail ───────────────────────────────────────────────────────────────
+  let msgId = 1;
+  const msg = (account_id, from, subject, minutesAgo, preview, extra = {}) => ({
+    id: msgId++, account_id, folder_id: 'inbox', subject, from_name: from.name, from_address: from.address,
+    date: ago(minutesAgo), is_read: true, is_flagged: false, is_pinned: false, is_completed: false,
+    has_attachments: false, preview, internet_message_id: null, tags: [], conversation_id: null,
+    thread_count: 1, to_addresses: `${ME.name} <${ME.address}>`, cc_addresses: '', ...extra,
+  });
+  const messages = [
+    msg('work', DANA, 'Logo shortlist for Wednesday', 25, 'Hi Alex, attached are the three directions we liked most. Could you bring printed proofs?', { is_read: false, has_attachments: true, tags: ['Client'] }),
+    msg('work', MINA, 'Offsite plan: Hakone', 95, 'Train leaves at 8:10 from Shinjuku. Rooms are booked; dinner is at the ryokan.', { is_read: false, is_pinned: true }),
+    msg('work', MINA, 'Invitation: Q1 budget', 40, 'Let\u2019s go through the Q1 budget together before it goes to the partners.', { is_read: false }),
+    msg('work', JUN, 'Re: Sprint retro agenda', 60 * 5, 'Added two items about the release checklist. Feel free to reorder.'),
+    msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
+    msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
+    msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
+    msg('home', { name: 'Kai Rivera', address: 'kai@family.example' }, 'Dinner on Sunday', 60 * 30, 'Mum says 6 pm. Bring dessert?'),
+    // An emailed invitation (iCalendar), not in the Zoho calendar yet.
+    msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
+  ];
+  const body = m => `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
+
+  // ── Calendar ───────────────────────────────────────────────────────────
+  let evId = 1;
+  const ev = (cal, title, start, end, extra = {}) => ({
+    id: evId++, account_id: 'work', calendar_id: cal, series_id: null, kind: 'single', title, location: '',
+    start, end, all_day: false, time_zone: null, show_as: 'busy', sensitivity: 'normal', categories: [],
+    organizer: ME, is_organizer: true, attendees: [], my_response: 'none', reminder_minutes: 15,
+    online_url: null, is_cancelled: false, preview: '', has_attachments: false, ...extra,
+  });
+  const events = [];
+  for (let w = -2; w < 6; w++) for (let i = 0; i < 5; i++) {
+    const d = wd(w * 7 + i);
+    events.push(ev('cal', 'Daily standup', at(d, 9, 30), at(d, 9, 45), {
+      series_id: 'standup', kind: 'occurrence', online_url: 'https://teams.microsoft.com/l/meetup-join/demo',
+      is_organizer: false, my_response: 'accepted', organizer: MINA,
+      attendees: [
+        { ...MINA, kind: 'required', response: 'accepted' },
+        { ...JUN, kind: 'required', response: 'tentative' },
+        { ...PRIYA, kind: 'optional', response: 'not_responded' },
+        { name: 'Room 4', address: 'room4@kumostudio.example', kind: 'resource', response: 'none' },
+      ],
+      preview: 'Yesterday, today, blockers. Keep it to fifteen minutes.',
+    }));
+  }
+  events.push(
+    ev('cal', 'Lunch with Priya', at(wd(2), 12, 30), at(wd(2), 13, 30), { location: 'Bento & Co.' }),
+    ev('cal', 'Brand workshop: Harbor & Pine', at(wd(2), 13), at(wd(2), 14, 30), {
+      location: 'Harbor & Pine office, 4th floor', categories: ['Client'], is_organizer: false, my_response: 'accepted',
+      organizer: DANA, preview: 'Agenda: mood boards, type pairings, and the logo shortlist. Bring the printed proofs.',
+    }),
+    ev('cal', 'Design review', at(wd(1), 14), at(wd(1), 15), { location: 'Studio 2', series_id: 'review', kind: 'occurrence' }),
+    ev('cal', 'Focus time', at(wd(1), 9, 45), at(wd(1), 12), { reminder_minutes: null }),
+    ev('cal', 'Print vendor sync', at(wd(3), 15), at(wd(3), 15, 30), { is_cancelled: true }),
+    ev('cal', 'Sprint retro', at(wd(4), 16), at(wd(4), 17), { my_response: 'tentative', show_as: 'tentative', is_organizer: false, organizer: JUN }),
+    ev('cal', 'Q1 budget', at(wd(3), 10), at(wd(3), 11), {
+      my_response: 'not_responded', is_organizer: false, organizer: MINA, categories: ['Finance'], show_as: 'tentative',
+      attendees: [{ ...MINA, kind: 'required', response: 'organizer' }, { ...ME, kind: 'required', response: 'not_responded' },
+        { ...PRIYA, kind: 'optional', response: 'accepted' }],
+    }),
+    ev('cal', 'Harbor & Pine check-in', at(wd(3), 11), at(wd(3), 11, 30), { online_url: 'https://teams.microsoft.com/l/meetup-join/harbor' }),
+    ev('cal', 'Late call with Tokyo', at(wd(3), 22, 30), at(wd(4), 0, 30)),
+    ev('cal', 'Quarterly planning', floating(wd(7)), floating(wd(8)), { all_day: true, reminder_minutes: null }),
+    ev('cal', 'Team offsite: Hakone', floating(wd(2)), floating(wd(5)), { all_day: true, show_as: 'away', location: 'Hakone', reminder_minutes: null }),
+    ev('team', 'Jun: day off', floating(wd(4)), floating(wd(5)), { all_day: true, show_as: 'free', reminder_minutes: null, organizer: MINA }),
+    ev('team', 'Release 2.4', floating(wd(10)), floating(wd(11)), { all_day: true, show_as: 'free', reminder_minutes: null, organizer: MINA }),
+    ev('personal', 'Yoga', at(wd(2), 18, 30), at(wd(2), 19, 30), { show_as: 'free' }),
+    ev('personal', 'Dentist', at(wd(1), 8), at(wd(1), 8, 45), { sensitivity: 'private' }),
+  );
+  // Zoho (CalDAV): calendar ids are collection paths.
+  const ZMAIN = '/caldav/7c1e9a/events/';
+  const ZFAMILY = '/caldav/5b20d4/events/';
+  const zev = (cal, title, start, end, extra = {}) => ev(cal, title, start, end, { account_id: 'zoho', organizer: null, ...extra });
+  events.push(
+    zev(ZMAIN, 'Invoice run', at(wd(0), 16), at(wd(0), 16, 30), { reminder_minutes: 30 }),
+    zev(ZMAIN, 'Studio photos', at(wd(4), 10), at(wd(4), 12), { location: 'Riverside studio' }),
+    zev(ZFAMILY, 'Kai: football', at(wd(5), 9), at(wd(5), 10, 30), { show_as: 'free' }),
+    zev(ZFAMILY, 'Grandma visiting', floating(wd(5)), floating(wd(7)), { all_day: true, show_as: 'free', reminder_minutes: null }),
+  );
+  events.push(
+    ev('tcal', 'Client call (Teams)', at(wd(1), 11), at(wd(1), 11, 30), {
+      account_id: 'teams', online_url: 'https://teams.microsoft.com/l/meetup-join/client',
+      attendees: [{ ...KIM, kind: 'required', response: 'accepted' }], my_response: 'organizer',
+    }),
+    ev('tcal', 'Supplier sync', at(wd(3), 14), at(wd(3), 14, 45), {
+      account_id: 'teams', online_url: 'https://teams.microsoft.com/l/meetup-join/supplier', organizer: DANA, is_organizer: false, my_response: 'accepted',
+    }),
+  );
+  // The emailed invitation, as the email describes it.
+  const portfolio = () => ({
+    ...ev('', 'Portfolio review', at(wd(4), 14), at(wd(4), 15), {
+      account_id: 'zoho', organizer: KIM, is_organizer: false, my_response: 'not_responded', location: 'Atelier Laurent',
+      attendees: [{ ...ZOHO, kind: 'required', response: 'not_responded' }, { name: 'Sam Ortiz', address: 'sam@atelier-laurent.example', kind: 'optional', response: 'accepted' }],
+      preview: 'Let\u2019s walk through the new portfolio pieces.',
+    }),
+    id: 0,
+  });
+  const calendars = [
+    { account_id: 'work', id: 'cal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ME, online_meetings: true },
+    { account_id: 'work', id: 'team', name: 'Kumo team', color: '#36a39d', can_edit: false, is_default: false, owner: MINA, online_meetings: false },
+    { account_id: 'work', id: 'personal', name: 'Personal', color: '#d6679c', can_edit: true, is_default: false, owner: ME, online_meetings: false },
+    { account_id: 'zoho', id: ZMAIN, name: 'My Calendar', color: '#8e6fd8', can_edit: true, is_default: true, owner: null, online_meetings: false },
+    { account_id: 'zoho', id: ZFAMILY, name: 'Family', color: '#e3a03b', can_edit: true, is_default: false, owner: null, online_meetings: false },
+    { account_id: 'teams', id: 'tcal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ZOHO, online_meetings: true },
+  ];
+  const authError = params.has('autherror');
+
+  // ── Preferences (Settings) ─────────────────────────────────────────────
+  const general = {};
+  if (params.has('rail')) general.modeSwitcher = 'rail';
+  const prefs = Object.keys(general).length ? { settings: { general } } : {};
+
+  const tagDefs = [{ name: 'Client', color: '#d4694e' }, { name: 'Finance', color: '#4f9a62' }, { name: 'Design', color: '#4f8ad6' }];
+
+  const handlers = {
+    get_all_prefs: () => prefs,
+    list_message_tags: () => messages.filter(m => m.tags.length).map(m => ({ message_id: m.id, tags: m.tags })),
+    list_accounts: () => accounts,
+    account_presets: () => [
+      ['outlook', 'Outlook / Microsoft 365', 'microsoft', null],
+      ['gmail', 'Gmail', 'password', 'Use an app password (needs 2-Step Verification on your Google account).'],
+      ['zoho', 'Zoho Mail', 'password', 'Use an app-specific password if two-factor authentication is on.'],
+      ['imap', 'Other (IMAP)', 'password', null],
+    ].map(([provider, label, auth, help]) => ({ provider, label, config: { ...cfg, auth, calendar_url: null }, help, help_url: null })),
+    get_sync_status: ({ accountId }) => ({ account_id: accountId, state: 'idle', folder_id: null, progress: null, error: null, last_synced_at: ago(2) }),
+    get_sync_settings: ({ accountId }) => ({ account_id: accountId, sync_lookback: '3_months', sync_mode: '30_min' }),
+    list_folders: () => folders,
+    list_tag_definitions: () => tagDefs,
+    list_messages: ({ accountId, folderId }) => messages.filter(m => m.account_id === accountId && m.folder_id === folderId),
+    list_unified_messages: ({ folders: refs }) =>
+      messages.filter(m => refs.some(r => r.account_id === m.account_id && r.folder_id === m.folder_id)),
+    list_conversation: ({ accountId, conversationId }) => messages.filter(m => m.account_id === accountId && m.conversation_id === conversationId),
+    get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
+    get_message_images: () => ({}),
+    window_support: () => ({ tray: true, minimize_events: true }),
+    list_calendars: () => (authError ? [] : calendars),
+    list_calendar_events: ({ from, to }) => events.filter(e => e.start < to && e.end > from),
+    get_event_details: ({ eventId }) => {
+      const e = events.find(x => x.id === eventId);
+      const weekly = { frequency: 'weekly', interval: 1, days_of_week: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+        day_of_month: null, week_of_month: null, month: null, until: null, count: null };
+      return {
+        body_html: e?.preview ? `<p>${e.preview}</p>` : '',
+        recurrence: e?.series_id === 'standup' ? weekly
+          : e?.series_id === 'review' ? { ...weekly, days_of_week: ['tuesday'] } : null,
+        series_start: e?.series_id ? e.start : null,
+        series_end: e?.series_id ? e.end : null,
+      };
+    },
+    // Edits change the mock's events (dates as sent: all-day ones are YYYY-MM-DD).
+    create_event: ({ accountId, input }) => {
+      const day = s => (s.length === 10 ? `${s}T00:00:00Z` : s);
+      const e = ev(input.calendar_id, input.title, day(input.start), day(input.end), {
+        account_id: accountId, all_day: input.all_day, location: input.location, show_as: input.show_as,
+        sensitivity: input.sensitivity, categories: input.categories, reminder_minutes: input.reminder_minutes,
+        attendees: (input.attendees ?? []).map(a => ({ ...a, response: 'none' })),
+        my_response: input.attendees?.length ? 'organizer' : 'none',
+        online_url: input.online_meeting ? 'https://teams.microsoft.com/l/meetup-join/new' : null,
+      });
+      events.push(e);
+      return e;
+    },
+    update_event: ({ eventId, input }) => {
+      const e = events.find(x => x.id === eventId);
+      const day = s => (s.length === 10 ? `${s}T00:00:00Z` : s);
+      if (e) Object.assign(e, {
+        calendar_id: input.calendar_id, title: input.title, location: input.location, start: day(input.start),
+        end: day(input.end), all_day: input.all_day, show_as: input.show_as, sensitivity: input.sensitivity,
+        categories: input.categories, reminder_minutes: input.reminder_minutes,
+      });
+      return null;
+    },
+    respond_to_event: ({ eventId, rsvp }) => {
+      const e = events.find(x => x.id === eventId);
+      if (!e) return null;
+      if (rsvp.response === 'decline') events.splice(events.indexOf(e), 1);
+      else Object.assign(e, { my_response: rsvp.response === 'accept' ? 'accepted' : 'tentative', show_as: rsvp.response === 'accept' ? 'busy' : 'tentative' });
+      return null;
+    },
+    get_free_busy: ({ addresses, start, end }) => addresses.map(address => ({
+      address,
+      error: address.endsWith('.example') || address.includes('@') ? null : 'No free/busy information',
+      busy: events.filter(e => !e.all_day && e.start < end && e.end > start && e.show_as !== 'free'
+        && (address === ME.address || e.organizer?.address === address || e.attendees.some(a => a.address === address)))
+        .map(e => ({ start: e.start, end: e.end, status: e.show_as === 'tentative' ? 'tentative' : 'busy' })),
+    })),
+    suggest_people: ({ query }) => [MINA, JUN, PRIYA, DANA, { name: 'Lena Fischer', address: 'lena@kumostudio.example' }]
+      .filter(p => (p.name + p.address).toLowerCase().includes(query.toLowerCase())),
+    get_meeting_invite: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      if (!m?.subject.startsWith('Invitation:')) return null;
+      if (m.account_id === 'zoho') {
+        const added = events.find(e => e.account_id === 'zoho' && e.title === 'Portfolio review');
+        return { kind: 'request', event: added ?? portfolio(), series: false, in_calendar: !!added };
+      }
+      const e = events.find(x => x.title === 'Q1 budget') ?? null;
+      return { kind: 'request', event: e, series: false, in_calendar: !!e };
+    },
+    respond_to_invite: ({ rsvp }) => {
+      if (rsvp.response !== 'decline') {
+        const e = { ...portfolio(), id: evId++, calendar_id: ZMAIN, my_response: rsvp.response === 'accept' ? 'accepted' : 'tentative' };
+        events.push(e);
+        setTimeout(() => window.__emit({ type: 'calendar_changed', account_id: 'zoho' }), 50);
+      }
+      return null;
+    },
+    set_account_options: ({ accountId, options }) => {
+      const a = accounts.find(x => x.id === accountId);
+      Object.assign(a, options);
+      for (let i = calendars.length - 1; i >= 0; i--) if (!a.use_calendar && calendars[i].account_id === accountId) calendars.splice(i, 1);
+      return a;
+    },
+    set_calendar_url: ({ accountId, url }) => {
+      const a = accounts.find(x => x.id === accountId);
+      if (a) a.config.calendar_url = url;
+      return null;
+    },
+    delete_event: ({ eventId, scope }) => {
+      const e = events.find(x => x.id === eventId);
+      for (let i = events.length - 1; i >= 0; i--) {
+        const x = events[i];
+        if (x.id === eventId || (scope === 'series' && e?.series_id && x.series_id === e.series_id)) events.splice(i, 1);
+      }
+      return null;
+    },
+    get_calendar_statuses: () => [{
+      account_id: 'work', syncing: false, last_synced_at: ago(1),
+      error: authError ? { kind: 'auth', message: 'Access is denied. (Sign in again to grant Tokushi access.)' } : null,
+    }, {
+      account_id: 'zoho', syncing: false, last_synced_at: ago(3),
+      error: authError ? { kind: 'auth', message: "calendar.zoho.com didn't accept the password for its calendars" } : null,
+    }, { account_id: 'teams', syncing: false, last_synced_at: ago(2), error: null }],
+    create_calendar: ({ accountId, name }) => {
+      const c = { account_id: accountId, id: `cal-${nextId++}`, name, color: null, can_edit: true, is_default: false, owner: ME };
+      calendars.push(c);
+      return c;
+    },
+    rename_calendar: ({ calendarId, name }) => { const c = calendars.find(x => x.id === calendarId); if (c) c.name = name; return null; },
+    delete_calendar: ({ calendarId }) => {
+      calendars.splice(calendars.findIndex(x => x.id === calendarId), 1);
+      return null;
+    },
+    'plugin:event|listen': ({ event, handler }) => { listeners.push({ event, handler }); return nextId++; },
+  };
+  const listeners = [];
+  window.__emit = (payload) => {
+    for (const l of listeners.filter(l => l.event === 'core://event')) callbacks.get(l.handler)?.({ event: l.event, id: 0, payload });
+  };
+
+  window.__calls = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      window.__calls.push(cmd);
+      const h = handlers[cmd];
+      if (h) return h(args || {});
+      if (cmd.startsWith('list_') || cmd.startsWith('load_')) return [];
+      return null;
+    },
+    transformCallback: (cb) => { const i = nextId++; callbacks.set(i, cb); return i; },
+    unregisterCallback: (i) => callbacks.delete(i),
+    convertFileSrc: (s) => s,
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+})();

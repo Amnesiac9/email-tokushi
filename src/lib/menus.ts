@@ -71,7 +71,7 @@ export function folderMenu(accountId: string, folder: Folder, { inFavorites = fa
     { kind: 'separator' },
     {
       kind: 'colors',
-      label: 'Colour',
+      label: 'Color',
       value: folderStore.getColor(accountId, folder.id),
       colors: FOLDER_COLORS,
       pick: (color) => folderStore.setColor(accountId, folder.id, color),
@@ -122,11 +122,12 @@ export function unifiedMenu(): MenuItem[] {
 
 export function accountMenu(accountId: string): MenuItem[] {
   const account = accountStore.accounts.find(a => a.id === accountId);
-  const i = accountStore.accounts.findIndex(a => a.id === accountId);
+  const shown = accountStore.mailAccounts;
+  const i = shown.findIndex(a => a.id === accountId);
   const excluded = settingsStore.general.unifiedExcluded;
   const inUnified = !excluded.includes(accountId);
   return [
-    { kind: 'header', label: account?.email ?? '' },
+    { kind: 'header', label: accountStore.name(account) },
     {
       label: 'Sync now',
       icon: 'refresh',
@@ -139,7 +140,7 @@ export function accountMenu(accountId: string): MenuItem[] {
       action: () => folderStore.toggleMoreExpanded(accountId),
     },
     { label: 'New folder…', icon: 'folderPlus', action: () => folderDialog.open('create', accountId, null) },
-    ...(accountStore.accounts.length > 1
+    ...(shown.length > 1
       ? [{
           label: 'Show in All Inboxes',
           checked: inUnified,
@@ -150,12 +151,12 @@ export function accountMenu(accountId: string): MenuItem[] {
         }]
       : []),
     { kind: 'separator' },
-    { label: 'Move up', icon: 'arrowUp', disabled: i <= 0, action: () => accountStore.move(accountId, -1) },
+    { label: 'Move up', icon: 'arrowUp', disabled: i <= 0, action: () => accountStore.move(accountId, -1, shown) },
     {
       label: 'Move down',
       icon: 'arrowDown',
-      disabled: i === -1 || i >= accountStore.accounts.length - 1,
-      action: () => accountStore.move(accountId, 1),
+      disabled: i === -1 || i >= shown.length - 1,
+      action: () => accountStore.move(accountId, 1, shown),
     },
     { kind: 'separator' },
     {

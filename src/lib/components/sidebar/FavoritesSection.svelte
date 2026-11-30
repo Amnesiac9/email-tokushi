@@ -28,7 +28,7 @@
   }));
 
   /** All Inboxes, when there's more than one account to combine. */
-  const showUnified = $derived(accountStore.accounts.length > 1 && folderStore.unifiedAccounts.length > 0);
+  const showUnified = $derived(accountStore.mailAccounts.length > 1 && folderStore.unifiedAccounts.length > 0);
   const unifiedFolder: Folder = $derived({
     id: UNIFIED_FOLDER,
     name: 'All Inboxes',
@@ -149,7 +149,7 @@
       folder={unifiedFolder}
       icon="inboxes"
       oncontextmenu={(e) => contextMenu.open(e, unifiedMenu())}
-      title="Inboxes of {folderStore.unifiedAccounts.map(a => a.email).join(', ')}"
+      title="Inboxes of {folderStore.unifiedAccounts.map(a => accountStore.name(a)).join(', ')}"
       active={folderStore.unified}
       draggable={false}
       onclick={openUnified}

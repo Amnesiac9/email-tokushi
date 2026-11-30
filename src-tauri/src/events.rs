@@ -1,5 +1,5 @@
-//! Forwards core events to the webview on one channel (and new mail to the
-//! desktop's notifications).
+//! Forwards core events to the webview on one channel (and new mail and
+//! reminders to the desktop's notifications).
 
 use tauri::{AppHandle, Emitter};
 use tokushi_core::events::{CoreEvent, EventSink};
@@ -14,8 +14,12 @@ impl EventSink for TauriEvents {
         if let Err(e) = self.0.emit(CORE_EVENT, &event) {
             tracing::warn!(error = %e, "failed to emit event");
         }
-        if let CoreEvent::NewMail { account_id, folder_id, messages } = event {
-            crate::notify::new_mail(&self.0, account_id, folder_id, messages);
+        match event {
+            CoreEvent::NewMail { account_id, folder_id, messages } => {
+                crate::notify::new_mail(&self.0, account_id, folder_id, messages);
+            }
+            CoreEvent::Reminders { reminders } => crate::notify::reminders(&self.0, reminders),
+            _ => {}
         }
     }
 }

@@ -1,9 +1,11 @@
-//! Desktop notifications for new mail (Settings → Notifications).  Clicking
-//! one brings the window back on that message.
+//! Desktop notifications for new mail and event reminders (Settings →
+//! Notifications).  Clicking one brings the window back on that message,
+//! or on the event's day in the calendar.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, Manager};
+use tokushi_core::calendar::ReminderNotice;
 use tokushi_core::events::NewMessage;
 use tokushi_core::service::NoticeContent;
 
@@ -13,12 +15,84 @@ use crate::{tray, AppState};
 pub const OPEN_EVENT: &str = "app://open";
 
 /// What a clicked notification shows: an account's folder, and the message
-/// when the notification was about one.
+/// when the notification was about one; or, for a reminder, the calendar on
+/// the day of `event_start`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct OpenRequest {
-    pub account_id: String,
-    pub folder_id:  String,
-    pub message_id: Option<i64>,
+    pub account_id:  String,
+    pub folder_id:   String,
+    pub message_id:  Option<i64>,
+    /// A reminder's event start (RFC 3339, or `YYYY-MM-DD` for an all-day
+    /// event): show the calendar there.
+    #[serde(default)]
+    pub event_start: Option<String>,
+}
+
+/// Show reminders that came due (always, even with the window in front:
+/// they're about now).
+pub fn reminders(app: &AppHandle, reminders: Vec<ReminderNotice>) {
+    let Some(first) = reminders.first() else { return };
+    let notice = reminder_notice(&reminders, chrono::Utc::now());
+    let request = OpenRequest {
+        account_id:  first.account_id.clone(),
+        folder_id:   String::new(),
+        message_id:  None,
+        // All-day events float: their date, not an instant.
+        event_start: Some(if first.all_day { first.start.chars().take(10).collect() } else { first.start.clone() }),
+    };
+    show(app, notice, request);
+}
+
+/// "In 15 minutes", "Now", "Started 5 minutes ago", "Today" (all day).
+fn when(r: &ReminderNotice, now: chrono::DateTime<chrono::Utc>) -> String {
+    if r.all_day {
+        let today = chrono::Local::now().date_naive();
+        return match r.start.get(..10).and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+            Some(d) if d == today => "Today".into(),
+            Some(d) if d == today.succ_opt().unwrap_or(today) => "Tomorrow".into(),
+            Some(d) => d.format("%A").to_string(),
+            None => "All day".into(),
+        };
+    }
+    let Ok(start) = chrono::DateTime::parse_from_rfc3339(&r.start) else { return String::new() };
+    let minutes = ((start.to_utc() - now).num_seconds() as f64 / 60.0).round() as i64;
+    let span = |m: i64| match m {
+        1 => "1 minute".to_string(),
+        m if m < 60 => format!("{m} minutes"),
+        m if m % 60 == 0 && m / 60 == 1 => "1 hour".to_string(),
+        m if m % 60 == 0 && m < 1440 => format!("{} hours", m / 60),
+        m if m < 1440 => format!("{} h {} min", m / 60, m % 60),
+        m if m / 1440 == 1 => "1 day".to_string(),
+        m => format!("{} days", m / 1440),
+    };
+    match minutes {
+        m if m > 0 => format!("In {}", span(m)),
+        0 => "Now".into(),
+        m => format!("Started {} ago", span(-m)),
+    }
+}
+
+fn reminder_notice(reminders: &[ReminderNotice], now: chrono::DateTime<chrono::Utc>) -> Notice {
+    let title = |r: &ReminderNotice| match one_line(&r.title) {
+        t if t.is_empty() => "(No title)".to_string(),
+        t => t,
+    };
+    match reminders {
+        [r] => {
+            let mut body = when(r, now);
+            let location = one_line(&r.location);
+            if !location.is_empty() {
+                body = format!("{body} · {}", shorten(&location, PREVIEW_CHARS));
+            } else if r.online_url.is_some() {
+                body = format!("{body} · Online meeting");
+            }
+            Notice { title: title(r), body }
+        }
+        _ => Notice {
+            title: format!("{} reminders", reminders.len()),
+            body:  reminders.iter().map(|r| format!("{} ({})", title(r), when(r, now))).collect::<Vec<_>>().join("\n"),
+        },
+    }
 }
 
 /// Announce mail that just arrived, as the settings say, and tell the tray
@@ -51,7 +125,7 @@ pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages
         };
         let notice = Notice::new(content, &account, &messages);
         let message_id = (messages.len() == 1).then(|| messages[0].id);
-        show(&app, notice, OpenRequest { account_id, folder_id, message_id });
+        show(&app, notice, OpenRequest { account_id, folder_id, message_id, event_start: None });
     });
 }
 
@@ -345,6 +419,32 @@ mod tests {
 
     fn notice(title: &str, body: &str) -> Notice {
         Notice { title: title.into(), body: body.into() }
+    }
+
+    fn reminder(title: &str, start: &str, location: &str) -> ReminderNotice {
+        ReminderNotice {
+            event_id:   1,
+            account_id: "a".into(),
+            title:      title.into(),
+            start:      start.into(),
+            end:        start.into(),
+            all_day:    false,
+            location:   location.into(),
+            online_url: None,
+        }
+    }
+
+    #[test]
+    fn reminders_say_when() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T09:45:00Z").unwrap().to_utc();
+        let one = [reminder("Standup", "2026-12-01T10:00:00Z", "Room 4")];
+        assert_eq!(reminder_notice(&one, now), notice("Standup", "In 15 minutes · Room 4"));
+        let late = [reminder(" ", "2026-12-01T09:40:00Z", "")];
+        assert_eq!(reminder_notice(&late, now), notice("(No title)", "Started 5 minutes ago"));
+        let hour = [reminder("Review", "2026-12-01T10:45:00Z", "")];
+        assert_eq!(reminder_notice(&hour, now), notice("Review", "In 1 hour"));
+        let two = [reminder("A", "2026-12-01T09:45:00Z", ""), reminder("B", "2026-12-01T11:15:00Z", "")];
+        assert_eq!(reminder_notice(&two, now), notice("2 reminders", "A (Now)\nB (In 1 h 30 min)"));
     }
 
     #[test]

@@ -2,6 +2,16 @@
   import { settingsStore, type AppTheme, type EmailTheme } from '$lib/stores/settings.svelte';
   import { THEMES, themeOption } from '$lib/themes';
 
+  const switchers: { value: 'title' | 'rail'; label: string }[] = [
+    { value: 'title', label: 'Sidebar title' },
+    { value: 'rail',  label: 'Icon bar' },
+  ];
+  const accountIcons: { value: 'logos' | 'letters' | 'none'; label: string }[] = [
+    { value: 'logos',   label: 'Logos' },
+    { value: 'letters', label: 'Letters' },
+    { value: 'none',    label: 'None' },
+  ];
+
   const modes: { value: AppTheme; label: string }[] = [
     { value: 'system', label: 'System' },
     { value: 'light',  label: 'Light' },
@@ -72,6 +82,48 @@
           <option value="light">Light</option>
           <option value="dark">Dark</option>
         </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="setting-group">
+    <h3 class="group-title">Layout</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Mail and Calendar switch</span>
+        <span class="setting-desc">Switch with the sidebar's title, or with icons down the left edge. Ctrl+1 and Ctrl+2 work either way.</span>
+      </div>
+      <div class="setting-control">
+        <div class="segmented" role="radiogroup" aria-label="Mail and Calendar switch">
+          {#each switchers as s (s.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={settingsStore.general.modeSwitcher === s.value}
+              class:active={settingsStore.general.modeSwitcher === s.value}
+              onclick={() => settingsStore.setGeneral({ modeSwitcher: s.value })}
+            >{s.label}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Account icons</span>
+        <span class="setting-desc">Next to each account in the sidebars and Settings: the provider's logo, the first letter of its name, or none.</span>
+      </div>
+      <div class="setting-control">
+        <div class="segmented" role="radiogroup" aria-label="Account icons">
+          {#each accountIcons as s (s.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={settingsStore.general.accountIcons === s.value}
+              class:active={settingsStore.general.accountIcons === s.value}
+              onclick={() => settingsStore.setGeneral({ accountIcons: s.value })}
+            >{s.label}</button>
+          {/each}
+        </div>
       </div>
     </div>
   </section>

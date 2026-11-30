@@ -17,10 +17,10 @@
 
   let dialogEl = $state<HTMLDivElement | null>(null);
 
-  // Focus the dialog panel when it opens; restore focus on close.
+  // Focus the dialog when it opens (its `autofocus` field if it has one).
   $effect(() => {
     if (open && dialogEl) {
-      dialogEl.focus();
+      (dialogEl.querySelector<HTMLElement>('[autofocus]') ?? dialogEl).focus();
     }
   });
 

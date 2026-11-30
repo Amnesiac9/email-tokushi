@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::calendar::{CalendarStatus, ReminderNotice};
 use crate::types::{FolderIdChange, SyncStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -35,6 +36,12 @@ pub enum CoreEvent {
     /// Unread mail just arrived in an account's Inbox (not mail downloaded by
     /// a first sync, a back-fill or "Load older"), for notifications.
     NewMail { account_id: String, folder_id: String, messages: Vec<NewMessage> },
+    /// An account's calendar sync started, finished or failed.
+    CalendarStatus { status: CalendarStatus },
+    /// An account's cached calendars or events changed.
+    CalendarChanged { account_id: String },
+    /// Event reminders came due (each once).
+    Reminders { reminders: Vec<ReminderNotice> },
 }
 
 /// A message announced by [`CoreEvent::NewMail`].

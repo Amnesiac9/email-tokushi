@@ -55,30 +55,44 @@ pub fn build_message(msg: &OutgoingMessage) -> Result<Message> {
         let references = msg.references.clone().unwrap_or_else(|| id.clone());
         builder = builder.in_reply_to(id.clone()).references(references);
     }
-    let files: Vec<SinglePart> = msg.attachments.iter().map(file_part).collect();
-    let message = match &msg.body_html {
+    let mut files: Vec<SinglePart> = msg.attachments.iter().map(file_part).collect();
+    // A meeting message: a text/calendar alternative (what mail apps act
+    // on) and the same as an .ics file (for the rest).
+    let calendar = msg.calendar.as_ref().map(|c| {
+        let content_type = ContentType::parse(&format!("text/calendar; charset=UTF-8; method={}", c.method))
+            .unwrap_or_else(|_| ContentType::parse("text/calendar; charset=UTF-8").expect("valid"));
+        files.push(
+            Attachment::new("invite.ics".into())
+                .body(c.ics.clone(), ContentType::parse("application/ics").expect("valid")),
+        );
+        SinglePart::builder().header(content_type).body(c.ics.clone())
+    });
+    let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
+    let alternative = match &msg.body_html {
         Some(html) => {
-            let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
             let html = SinglePart::builder().header(ContentType::TEXT_HTML).body(html.clone());
             let images = inline_parts(msg);
             let alternative = if images.is_empty() {
-                MultiPart::alternative().singlepart(text).singlepart(html)
+                MultiPart::alternative().singlepart(text.clone()).singlepart(html)
             } else {
                 // HTML plus the images it shows through `cid:`.
                 let related = images.into_iter().fold(MultiPart::related().singlepart(html), |m, p| m.singlepart(p));
-                MultiPart::alternative().singlepart(text).multipart(related)
+                MultiPart::alternative().singlepart(text.clone()).multipart(related)
             };
-            if files.is_empty() {
-                builder.multipart(alternative)?
-            } else {
-                builder.multipart(files.into_iter().fold(MultiPart::mixed().multipart(alternative), |m, f| m.singlepart(f)))?
-            }
+            Some(match calendar {
+                Some(c) => alternative.singlepart(c),
+                None => alternative,
+            })
         }
-        None if files.is_empty() => builder.header(ContentType::TEXT_PLAIN).body(msg.body_text.clone())?,
-        None => {
-            let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body_text.clone());
-            builder.multipart(files.into_iter().fold(MultiPart::mixed().singlepart(text), |m, f| m.singlepart(f)))?
+        None => calendar.map(|c| MultiPart::alternative().singlepart(text.clone()).singlepart(c)),
+    };
+    let message = match (alternative, files.is_empty()) {
+        (Some(alternative), true) => builder.multipart(alternative)?,
+        (Some(alternative), false) => {
+            builder.multipart(files.into_iter().fold(MultiPart::mixed().multipart(alternative), |m, f| m.singlepart(f)))?
         }
+        (None, true) => builder.header(ContentType::TEXT_PLAIN).body(msg.body_text.clone())?,
+        (None, false) => builder.multipart(files.into_iter().fold(MultiPart::mixed().singlepart(text), |m, f| m.singlepart(f)))?,
     };
     Ok(message)
 }
@@ -175,6 +189,24 @@ mod tests {
             in_reply_to: Some("<abc@example.com>".into()),
             ..OutgoingMessage::default()
         }
+    }
+
+    #[test]
+    fn meeting_messages_carry_a_calendar_part_and_file() {
+        let mut msg = outgoing();
+        msg.calendar = Some(tokushi_core::provider::CalendarPart {
+            method: "REQUEST".into(),
+            ics: "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n".into(),
+        });
+        let raw = String::from_utf8(build_message(&msg).unwrap().formatted()).unwrap();
+        assert!(raw.contains("multipart/mixed"));
+        assert!(raw.to_lowercase().contains("text/calendar; charset=utf-8; method=request"), "{raw}");
+        assert!(raw.contains("application/ics"));
+        assert!(raw.contains("invite.ics"));
+        // Plain text only: still an alternative with the calendar.
+        msg.body_html = None;
+        let raw = String::from_utf8(build_message(&msg).unwrap().formatted()).unwrap();
+        assert!(raw.contains("multipart/alternative") && raw.contains("method=REQUEST"));
     }
 
     #[test]

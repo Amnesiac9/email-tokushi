@@ -6,11 +6,17 @@
     onSelect,
     onclose,
     anchorEl,
+    label = 'Text color picker',
+    removeLabel = 'Remove color',
   }: {
     currentColor: string | null;
     onSelect:     (color: string | null) => void;
     onclose:      () => void;
     anchorEl:     HTMLElement;
+    /** The picker's accessible name. */
+    label?:       string;
+    /** The button that clears the color. */
+    removeLabel?: string;
   } = $props();
 
   // ── Color conversions ───────────────────────────────────────────────────────
@@ -203,7 +209,7 @@
   style:top="{pos.top}px"
   style:left="{pos.left}px"
   role="dialog"
-  aria-label="Text color picker"
+  aria-label={label}
 >
   <!-- ── Remove color ── -->
   <button
@@ -216,7 +222,7 @@
       <line x1="18" y1="6" x2="6" y2="18"/>
       <line x1="6" y1="6" x2="18" y2="18"/>
     </svg>
-    Remove color
+    {removeLabel}
   </button>
 
   <div class="sep"></div>

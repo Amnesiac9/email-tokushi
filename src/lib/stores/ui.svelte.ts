@@ -8,6 +8,9 @@ interface ListPrefs {
   collapsedGroups: string[];
 }
 
+/** Mail or Calendar (the switcher in the sidebar header, Ctrl+1 / Ctrl+2). */
+export type AppMode = 'mail' | 'calendar';
+
 export type SettingsNav =
   | { type: 'general'; category: 'reading' | 'composing' | 'notifications' | 'appearance' | 'window' | 'accounts' | 'updates' }
   | { type: 'account'; accountId: string };
@@ -36,12 +39,17 @@ class UIStore {
     }
   }
 
-  sidebarWidth = $state(220);
+  /** The mail sidebar starts as wide as the calendar's (CalendarPage, 240px). */
+  sidebarWidth = $state(240);
   listWidth = $state(320);
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);
 
+  mode = $state<AppMode>('mail');
+
   settingsOpen = $state(false);
+  /** The Add account dialog is open. */
+  addingAccount = $state(false);
   settingsNav  = $state<SettingsNav>({ type: 'general', category: 'reading' });
 
   resizeSidebar(delta: number) {
@@ -60,6 +68,10 @@ class UIStore {
     this.listCollapsed = !this.listCollapsed;
   }
 
+  setMode(mode: AppMode) {
+    this.mode = mode;
+  }
+
   openSettings(nav?: SettingsNav) {
     if (nav) this.settingsNav = nav;
     this.settingsOpen = true;
@@ -67,6 +79,14 @@ class UIStore {
 
   closeSettings() {
     this.settingsOpen = false;
+  }
+
+  openAddAccount() {
+    this.addingAccount = true;
+  }
+
+  closeAddAccount() {
+    this.addingAccount = false;
   }
 
   navigateSettings(nav: SettingsNav) {

@@ -2,7 +2,7 @@
 
 # Tokushi
 
-A desktop email client for Linux and Windows. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox.
+A desktop email and calendar client for Linux and Windows. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox, and the calendars of Microsoft 365, Zoho and other CalDAV servers.
 
 Built with Tauri 2, Svelte 5 and Rust.
 
@@ -35,6 +35,7 @@ Screenshots are of `npm run demo` (fictional accounts). The theme animation is b
 - New Inbox mail arrives instantly on IMAP accounts (IDLE).
 - Safe email display: scripts are stripped and remote images are blocked until you allow them. Links whose text names a different site trigger a warning.
 - Undo for deletes and read changes, a tray icon, and light and dark themes.
+- The calendars of all your Microsoft 365, Zoho and CalDAV accounts in one view (Day, Work week, Week, Month): create and edit events and repeating series, drag to move or resize, invite people and answer invitations, with reminders as desktop notifications.
 
 Mail is cached locally in SQLite. Passwords and tokens are kept in the system keyring.
 
@@ -77,7 +78,7 @@ Passwords and tokens go in the system keyring: on Linux a Secret Service keyring
 ## Accounts
 
 - **Outlook / Microsoft 365:** sign in through your browser.
-- **Gmail and Zoho:** use an app password. Google requires 2-Step Verification before it will issue one.
+- **Gmail and Zoho:** use an app password. Google requires 2-Step Verification before it will issue one. Zoho calendars use the same password; Gmail calendars need Sign in with Google, which is coming in a later release.
 - **Other IMAP/SMTP:** enter the server settings under Advanced.
 
 ## Development

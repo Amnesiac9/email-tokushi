@@ -116,7 +116,7 @@ class FolderStore {
 
   /** Accounts in All Inboxes, in account order. */
   unifiedAccounts = $derived(
-    accountStore.accounts.filter(a => !settingsStore.general.unifiedExcluded.includes(a.id))
+    accountStore.mailAccounts.filter(a => !settingsStore.general.unifiedExcluded.includes(a.id))
   );
 
   /** The Inboxes All Inboxes combines (accounts whose folders are known). */
@@ -133,7 +133,7 @@ class FolderStore {
 
   /** Unread Inbox mail in the accounts that notify (the tray dot). */
   notifyUnread = $derived(
-    accountStore.accounts
+    accountStore.mailAccounts
       .filter(a => settingsStore.getAccountSettings(a.id).notify)
       .reduce((n, a) => n + (this.findSpecial(a.id, 'Inbox')?.unread_count ?? 0), 0)
   );
@@ -245,7 +245,7 @@ class FolderStore {
    * places favorites the saved order doesn't have yet).
    */
   favoriteKeys = $derived.by((): string[] => {
-    const accounts = accountStore.accounts.map(a => a.id);
+    const accounts = accountStore.mailAccounts.map(a => a.id);
     const current = accounts.flatMap(id => this._getPrefs(id).favorites.map(f => favoriteKey(id, f)));
     return mergeFavoriteOrder(this._favoriteOrder, current, accounts);
   });

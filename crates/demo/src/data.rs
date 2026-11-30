@@ -220,6 +220,12 @@ fn work() -> MailboxData {
 <p>Thanks!<br>Mina</p>"#)
             .unread().tags(&["Design"]).to(ME_WORK).file("homepage-round-two.png", "image/png", image()).done(),
 
+        mail("inbox", "w16", MINA, "Invitation: Q1 budget", ago(40), r#"
+<p>Hi Alex,</p>
+<p>Let&rsquo;s go through the Q1 budget together before it goes to the partners. I&rsquo;ve put an hour in next week; tell me if the time doesn&rsquo;t work.</p>
+<p>Mina</p>"#)
+            .unread().to(ME_WORK).done(),
+
         mail("inbox", "w2", THEO, "Re: Friday planning", ago(70), r#"
 <p>Works for me. Let&rsquo;s keep Friday morning for the client walkthrough and move the team lunch to 12:30.</p>
 <p>I&rsquo;ll book the big room and send the invite.</p>

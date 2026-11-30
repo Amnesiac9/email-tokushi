@@ -205,6 +205,9 @@ async fn setup_with_events(
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
