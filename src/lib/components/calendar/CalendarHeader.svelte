@@ -19,8 +19,8 @@
 <header class="cal-header">
   <button
     class="icon-btn"
-    title={calendarStore.sidebarCollapsed ? 'Show calendars' : 'Hide calendars'}
-    aria-label={calendarStore.sidebarCollapsed ? 'Show calendars' : 'Hide calendars'}
+    title={calendarStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+    aria-label={calendarStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
     onclick={() => (calendarStore.sidebarCollapsed = !calendarStore.sidebarCollapsed)}
   >
     <Icon name="panelLeft" size={15} />

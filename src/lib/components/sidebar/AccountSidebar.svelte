@@ -126,15 +126,6 @@
         <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
       </svg>
     </button>
-    <button
-      class="icon-btn"
-      title="Collapse sidebar"
-      onclick={() => uiStore.toggleSidebar()}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M15 18l-6-6 6-6"/>
-      </svg>
-    </button>
   </div>
 </div>
 

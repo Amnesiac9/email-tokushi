@@ -265,6 +265,16 @@
 <svelte:window onkeydown={onKeydown} onpointerdown={onWindowPointerDown} />
 
 <div class="message-list-header">
+  <!-- As in the calendar's header: hide / show the sidebar. -->
+  <button
+    type="button"
+    class="panel-btn"
+    title={uiStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+    aria-label={uiStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+    onclick={() => uiStore.toggleSidebar()}
+  >
+    <Icon name="panelLeft" size={15} />
+  </button>
   <span class="list-title">{messageStore.searching ? 'Search results' : folderStore.activeFolderName}</span>
   {#if !messageStore.searching && shownFolders.length > 0}
     <button
@@ -664,6 +674,28 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+
+  /* Where the calendar header has it (12px in, 30px square). */
+  .panel-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    margin-left: -2px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .panel-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
   }
 
   .sync-btn {
