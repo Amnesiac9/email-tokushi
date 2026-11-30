@@ -137,7 +137,12 @@ impl MailProvider for ImapProvider {
             body:          parsed.body,
             inline_images: parsed.inline_images,
             attachments:   Some(file_list(&parsed.files)),
+            calendar:      parsed.calendar,
         })
+    }
+
+    async fn calendar_part(&self, msg: &MessageRef) -> Result<Option<String>> {
+        Ok(parse_message(&self.download(msg).await?)?.calendar)
     }
 
     async fn fetch_attachments(&self, msg: &MessageRef) -> Result<Vec<tokushi_core::provider::FileAttachment>> {

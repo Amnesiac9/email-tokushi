@@ -71,6 +71,10 @@ pub struct ServerConfig {
     /// Login name; usually the email address.
     pub username: String,
     pub auth: AuthKind,
+    /// Where the account's calendars are (CalDAV; one or more URLs, a
+    /// server or single calendars).  `None`: found automatically.
+    #[serde(default)]
+    pub calendar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -123,7 +127,7 @@ pub fn preset_config(kind: ProviderKind) -> ServerConfig {
             AuthKind::Password,
         ),
     };
-    ServerConfig { imap, smtp, username: String::new(), auth }
+    ServerConfig { imap, smtp, username: String::new(), auth, calendar_url: None }
 }
 
 pub fn presets() -> Vec<AccountPreset> {

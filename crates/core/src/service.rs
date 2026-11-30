@@ -10,8 +10,8 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::calendar::sync::{sync_calendar_into_store, CalendarManager};
 use crate::calendar::{
-    Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind, EventPerson,
-    FreeBusy, Invitee, MeetingInvite, RsvpInput, SyncWindow,
+    BusySlot, Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind,
+    EventPerson, FreeBusy, InviteKind, Invitee, MeetingInvite, ResponseStatus, RsvpInput, ShowAs, SyncWindow,
 };
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
@@ -695,7 +695,54 @@ impl MailService {
                 .map_err(|_| ApiError::invalid(format!("Not a date and time: {s}")))
         };
         let provider = self.calendar_provider(account_id).await?;
-        Ok(provider.free_busy(&addresses, parse(start)?, parse(end)?).await?)
+        let (start, end) = (parse(start)?, parse(end)?);
+        let mut found = provider.free_busy(&addresses, start, end).await?;
+        let account = self.account(account_id).await?;
+        for address in &addresses {
+            if found.iter().any(|f| f.address.eq_ignore_ascii_case(address)) {
+                continue;
+            }
+            if address.eq_ignore_ascii_case(&account.email) {
+                // Yours: from the cache.
+                let busy = self
+                    .store
+                    .events_between(start, end)
+                    .await?
+                    .into_iter()
+                    .filter(|e| e.account_id == account.id && !e.is_cancelled && e.show_as != ShowAs::Free)
+                    .filter(|e| e.my_response != ResponseStatus::Declined)
+                    .map(|e| BusySlot { start: e.start, end: e.end, status: e.show_as })
+                    .collect();
+                found.push(FreeBusy { address: address.clone(), busy, error: None });
+            } else {
+                found.push(FreeBusy {
+                    address: address.clone(),
+                    busy: Vec::new(),
+                    error: Some("Free/busy isn't available".into()),
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// Where an account's calendars are (CalDAV); `None` finds them
+    /// automatically.  The calendars are looked for again.
+    pub async fn set_calendar_url(&self, account_id: &str, url: Option<String>) -> ApiResult<()> {
+        let mut account = self.account(account_id).await?;
+        account.config.calendar_url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        self.store.set_account_config(account_id, &account.config).await?;
+        let mail = self.provider(account_id).await?;
+        match self.factory.calendar(&account, &mail) {
+            Some(calendar) => {
+                self.calendar_providers.write().await.insert(account.id.clone(), calendar.clone());
+                self.calendar_sync.start(&account.id, calendar).await;
+            }
+            None => {
+                self.calendar_providers.write().await.remove(&account.id);
+                self.calendar_sync.stop(&account.id).await;
+            }
+        }
+        Ok(())
     }
 
     /// People to invite: from your mail, and the server's directory / contacts.
@@ -722,15 +769,13 @@ impl MailService {
 
     /// What a meeting email is about, with the meeting in your calendar.
     pub async fn meeting_invite(&self, message_id: i64) -> ApiResult<Option<MeetingInvite>> {
-        let msg = self
-            .store
-            .message(message_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("Message not found"))?;
+        let msg = self.cached(message_id).await?;
         let account_id = msg.summary.account_id.clone();
         let provider = self.provider(&account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
-        let Some(invite) = provider.meeting_invite(&mref).await? else { return Ok(None) };
+        let Some(invite) = provider.meeting_invite(&mref).await? else {
+            return self.email_invite(&msg).await;
+        };
         let mut series = false;
         let mut event = None;
         if let Some(event_id) = &invite.event_id {
@@ -743,7 +788,79 @@ impl MailService {
                 self.calendar_sync.trigger(&account_id).await;
             }
         }
-        Ok(Some(MeetingInvite { kind: invite.kind, event, series }))
+        let in_calendar = event.is_some();
+        Ok(Some(MeetingInvite { kind: invite.kind, event, series, in_calendar }))
+    }
+
+    /// The meeting message an email carries (iCalendar), when it has one.
+    async fn invite_data(&self, msg: &CachedMessage) -> ApiResult<Option<String>> {
+        let id = msg.summary.id;
+        if let Some(data) = self.store.calendar_data(id).await? {
+            return Ok(Some(data).filter(|d| !d.trim().is_empty()));
+        }
+        // Cached before these were recorded: look again, but only at likely ones.
+        let subject = msg.summary.subject.to_ascii_lowercase();
+        const WORDS: &[&str] = &["invitation", "accepted", "declined", "tentative", "canceled", "cancelled", "updated", "new time proposed"];
+        if !msg.summary.has_attachments && !WORDS.iter().any(|w| subject.contains(w)) {
+            return Ok(None);
+        }
+        let provider = self.provider(&msg.summary.account_id).await?;
+        let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
+        let data = provider.calendar_part(&mref).await?.unwrap_or_default();
+        self.store.set_calendar_data(id, &data).await?;
+        Ok(Some(data).filter(|d| !d.trim().is_empty()))
+    }
+
+    /// A meeting email with an iCalendar part (IMAP accounts).
+    async fn email_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
+        use crate::calendar::ical;
+        let Some(data) = self.invite_data(msg).await? else { return Ok(None) };
+        let account = self.account(&msg.summary.account_id).await?;
+        let me = ical::Identity::new(&account.display_name, &account.email);
+        let Some(parsed) = ical::parse_invite(&data, &me) else { return Ok(None) };
+        let key = if parsed.occurrence.is_some() { parsed.event.remote_id.as_str() } else { parsed.uid.as_str() };
+        let events = self.store.events_by_remote(&account.id, key).await?;
+        let now = crate::store::utc_text(chrono::Utc::now());
+        let found = events.iter().find(|e| e.end > now).or(events.last()).cloned();
+        let series = parsed.series || events.iter().any(|e| e.series_id.as_deref() == Some(parsed.uid.as_str()));
+        // Someone answered your meeting: record it (servers that schedule do it themselves).
+        if let (InviteKind::Response, Some(e)) = (parsed.kind, &found) {
+            if e.is_organizer {
+                if let Ok(calendar) = self.calendar_provider(&account.id).await {
+                    match calendar.apply_reply(&e.calendar_id, &data).await {
+                        Ok(true) => {
+                            let _ = self.resync_calendar(&account.id, &e.calendar_id).await;
+                        }
+                        Ok(false) => {}
+                        Err(err) => tracing::debug!(error = %format!("{err:#}"), "couldn't record the answer"),
+                    }
+                }
+            }
+        }
+        let in_calendar = found.is_some();
+        let event = found.unwrap_or_else(|| transient_event(&account.id, parsed.event.clone()));
+        if !in_calendar && parsed.kind == InviteKind::Request {
+            // It may already be on the server, not yet synced.
+            self.calendar_sync.trigger(&account.id).await;
+        }
+        Ok(Some(MeetingInvite { kind: parsed.kind, event: Some(event), series, in_calendar }))
+    }
+
+    /// Answer an invitation that isn't in your calendar yet: it goes into
+    /// the account's main calendar (unless declined) and the organizer is told.
+    pub async fn respond_to_invite(&self, message_id: i64, rsvp: RsvpInput) -> ApiResult<()> {
+        let msg = self.cached(message_id).await?;
+        let account_id = msg.summary.account_id.clone();
+        let data = self.invite_data(&msg).await?.ok_or_else(|| ApiError::invalid("This email has no invitation"))?;
+        let provider = self.calendar_provider(&account_id).await?;
+        let calendars = self.store.calendars(Some(&account_id)).await?;
+        let calendar = calendars
+            .iter()
+            .find(|c| c.is_default && c.can_edit)
+            .or_else(|| calendars.iter().find(|c| c.can_edit))
+            .ok_or_else(|| ApiError::invalid("This account has no calendar to put it in"))?;
+        provider.add_invitation(&calendar.id, &data, &rsvp).await?;
+        self.resync_calendar(&account_id, &calendar.id).await
     }
 
     /// Bring a reminder back in `minutes`.
@@ -921,6 +1038,7 @@ impl MailService {
         match provider.fetch_body(&mref).await {
             Ok(fetched) => {
                 self.store.cache_body(id, &fetched.body, &fetched.inline_images).await?;
+                self.store.set_calendar_data(id, fetched.calendar.as_deref().unwrap_or("")).await?;
                 let mut changed = false;
                 if let Some(files) = &fetched.attachments {
                     changed |= self.store.set_attachments(id, files).await?;
@@ -1885,6 +2003,35 @@ mod tests;
 
 /// Editing a whole series from one occurrence: the series' first occurrence
 /// moves by as much as this one did, and takes the new length.
+/// An event from an email (not in a calendar) shown like a cached one.
+fn transient_event(account_id: &str, e: crate::calendar::RemoteEvent) -> CalendarEvent {
+    CalendarEvent {
+        id: 0,
+        account_id: account_id.to_string(),
+        calendar_id: String::new(),
+        series_id: e.series_id,
+        kind: e.kind,
+        title: e.title,
+        location: e.location,
+        start: crate::store::utc_text(e.start),
+        end: crate::store::utc_text(e.end),
+        all_day: e.all_day,
+        time_zone: e.time_zone,
+        show_as: e.show_as,
+        sensitivity: e.sensitivity,
+        categories: e.categories,
+        organizer: e.organizer,
+        is_organizer: e.is_organizer,
+        attendees: e.attendees,
+        my_response: e.my_response,
+        reminder_minutes: e.reminder_minutes,
+        online_url: e.online_url,
+        is_cancelled: e.is_cancelled,
+        preview: e.preview,
+        has_attachments: e.has_attachments,
+    }
+}
+
 fn shift_to_series(occurrence: &CalendarEvent, input: &mut EventInput, series_start: chrono::DateTime<chrono::Utc>) -> ApiResult<()> {
     use chrono::{DateTime, Duration, NaiveDate, Utc};
     let instant = |s: &str| {

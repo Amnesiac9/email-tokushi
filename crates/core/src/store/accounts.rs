@@ -57,6 +57,15 @@ impl Store {
         Ok(row.map(account_from_row))
     }
 
+    pub async fn set_account_config(&self, id: &str, config: &ServerConfig) -> Result<()> {
+        sqlx::query("UPDATE accounts SET config = ? WHERE id = ?")
+            .bind(serde_json::to_string(config)?)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn delete_account(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM accounts WHERE id = ?").bind(id).execute(&self.pool).await?;
         Ok(())

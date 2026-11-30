@@ -219,6 +219,38 @@ pub struct ParsedMessage {
     pub inline_images: std::collections::HashMap<String, String>,
     /// Attached files, in [`parse_attachments`] order.
     pub files:         Vec<FileAttachment>,
+    /// A meeting message (iCalendar with a `METHOD`).
+    pub calendar:      Option<String>,
+}
+
+/// The meeting message in a message: a `text/calendar` part, else an
+/// attached `.ics`, when it's an iTIP message (has a `METHOD`).
+fn calendar_part(mail: &mailparse::ParsedMail) -> Option<String> {
+    fn find(part: &mailparse::ParsedMail, attached: bool) -> Option<String> {
+        let ct = part.ctype.mimetype.to_ascii_lowercase();
+        if ct.starts_with("multipart/") {
+            return part.subparts.iter().find_map(|p| find(p, attached));
+        }
+        let name = part
+            .get_content_disposition()
+            .params
+            .get("filename")
+            .or_else(|| part.ctype.params.get("name"))
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        let matches = if attached {
+            ct == "application/ics" || name.ends_with(".ics")
+        } else {
+            ct == "text/calendar"
+        };
+        if !matches {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&part.get_body_raw().ok()?).into_owned();
+        let is_itip = text.lines().any(|l| l.trim_end().to_ascii_uppercase().starts_with("METHOD:"));
+        is_itip.then_some(text)
+    }
+    find(mail, false).or_else(|| find(mail, true))
 }
 
 /// Parse downloaded MIME bytes into the body, inline images and files.
@@ -236,8 +268,9 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedMessage> {
     collect_cid_images_recursive(&parsed, &mut inline_images);
     let mut files = Vec::new();
     collect_attachments(&parsed, &mut files);
+    let calendar = calendar_part(&parsed);
 
-    Ok(ParsedMessage { body: MessageBody { html, text }, inline_images, files })
+    Ok(ParsedMessage { body: MessageBody { html, text }, inline_images, files, calendar })
 }
 
 /// The files without their data; ids are positions in `files`.
@@ -681,6 +714,17 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!((files[0].name.as_str(), files[0].content_type.as_str()), ("q.pdf", "application/pdf"));
         assert_eq!(files[0].data, b"%PDF-");
+    }
+
+    #[test]
+    fn finds_meeting_messages() {
+        let invite = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nHi\r\n--a\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nQkVHSU46VkNBTEVOREFSDQpNRVRIT0Q6UkVRVUVTVA0KRU5EOlZDQUxFTkRBUg0K\r\n--a--\r\n--m\r\nContent-Type: application/ics; name=\"invite.ics\"\r\nContent-Disposition: attachment; filename=\"invite.ics\"\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n--m--\r\n";
+        let parsed = parse_message(invite).unwrap();
+        assert_eq!(parsed.calendar.as_deref(), Some("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n"));
+        assert_eq!(parsed.body.text.as_deref().map(str::trim), Some("Hi"));
+        // An attached calendar file without a METHOD isn't a meeting message.
+        let file = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nSee attached\r\n--m\r\nContent-Type: text/calendar; name=\"holidays.ics\"\r\nContent-Disposition: attachment; filename=\"holidays.ics\"\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n--m--\r\n";
+        assert!(parse_message(file).unwrap().calendar.is_none());
     }
 
     #[test]
