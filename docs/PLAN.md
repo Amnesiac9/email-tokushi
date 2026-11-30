@@ -362,9 +362,11 @@ Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
   email text around them.  `CalendarProvider` gains `add_invitation` and
   `apply_reply`; `OutgoingMessage.calendar` (a `text/calendar; method=`
   alternative plus `invite.ics`, built by the SMTP code).
-- **`crates/caldav`**: `Dav` (reqwest, Basic auth from the account's
-  password, redirects followed by hand so the method and body survive,
-  HTTPS never downgraded), quick-xml multistatus.  Discovery: the start
+- **`crates/caldav`**: `Dav` (reqwest, Basic auth with the account's
+  password, sent only to a host that asks for it (401) and only over HTTPS
+  or to this computer, so guessed addresses don't get it; redirects
+  followed by hand so the method and body survive, HTTPS never
+  downgraded), quick-xml multistatus.  Discovery: the start
   URLs (account setting, else Zoho's or well-known ones), principal →
   `calendar-home-set` → calendars (VEVENT-capable, privileges, Apple
   colour, ctag / sync-token); calendar URLs given one by one work too.
@@ -406,8 +408,8 @@ Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
   add / rename / delete calendars; Zoho's CalDAV can't add calendars, so
   it's hidden there.
 - **Not done**: the sync-collection REPORT (the token only says whether to
-  list again), DNS SRV discovery, `RANGE=THISANDFUTURE` exceptions,
-  `VTODO`s.  Zoho itself is untried: whether its well-known URL lists every
+  list again), DNS SRV discovery, Digest auth (Baïkal's default; Basic
+  works), `RANGE=THISANDFUTURE` exceptions, `VTODO`s.  Zoho itself is untried: whether its well-known URL lists every
   calendar (one report says it no longer does; per-calendar URLs then go in
   the setting), whether it honours `SCHEDULE-AGENT=CLIENT`, and its
   time-range queries.

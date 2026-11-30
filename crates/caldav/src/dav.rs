@@ -15,12 +15,26 @@ use url::Url;
 use crate::xml::{self, Element, DAV};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 5;
 
 pub struct Dav {
     http:        reqwest::Client,
     username:    String,
     credentials: Arc<dyn CredentialSource>,
+    /// Hosts that asked for the password (it's sent to them up front from
+    /// then on).  Others get it only when they ask, so guessing addresses
+    /// (the mail domain's `.well-known`) doesn't hand it to a web host.
+    asked:       std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// Where the password may go: HTTPS, or this computer.
+fn may_send_password(url: &Url) -> bool {
+    url.scheme() == "https" || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
+fn host_key(url: &Url) -> String {
+    format!("{}://{}:{}", url.scheme(), url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or(0))
 }
 
 /// An HTTP reply.
@@ -131,9 +145,10 @@ impl Dav {
             .user_agent(concat!("Tokushi/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .expect("HTTP client");
-        Self { http, username: username.to_string(), credentials }
+        Self { http, username: username.to_string(), credentials, asked: Default::default() }
     }
 
     async fn auth_header(&self) -> Result<HeaderValue> {
@@ -160,10 +175,14 @@ impl Dav {
         allow: &[u16],
     ) -> Result<Reply> {
         let method = Method::from_bytes(method.as_bytes()).map_err(|e| anyhow!("bad method: {e}"))?;
-        let auth = self.auth_header().await?;
         let mut url = url.clone();
-        for _ in 0..=MAX_REDIRECTS {
-            let mut req = self.http.request(method.clone(), url.clone()).header(AUTHORIZATION, auth.clone());
+        let mut hops = 0;
+        loop {
+            let with_password = self.asked.lock().unwrap().contains(&host_key(&url));
+            let mut req = self.http.request(method.clone(), url.clone());
+            if with_password {
+                req = req.header(AUTHORIZATION, self.auth_header().await?);
+            }
             for (name, value) in headers {
                 req = req.header(*name, value);
             }
@@ -172,7 +191,21 @@ impl Dav {
             }
             let resp = req.send().await.map_err(|e| network(&url, e))?;
             let status = resp.status();
+            if status == StatusCode::UNAUTHORIZED && !with_password {
+                // Asked for the password: send it (only where it's safe to).
+                if !may_send_password(&url) {
+                    return Err(anyhow!(MailError::Invalid(format!(
+                        "{url} asks for the password without HTTPS; use an https:// calendar address"
+                    ))));
+                }
+                self.asked.lock().unwrap().insert(host_key(&url));
+                continue;
+            }
             if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(anyhow!(MailError::Network(format!("{url}: too many redirects"))));
+                }
                 let next = resp
                     .headers()
                     .get(LOCATION)
@@ -196,7 +229,6 @@ impl Dav {
             }
             return Ok(Reply { headers, body, url });
         }
-        Err(anyhow!(MailError::Network(format!("{url}: too many redirects"))))
     }
 
     /// `PROPFIND` (`depth` 0 or 1) for some properties (`<D:prop>` content).
