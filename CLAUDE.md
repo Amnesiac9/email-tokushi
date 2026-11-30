@@ -24,8 +24,10 @@ next phase's task list. Update its status table when a phase lands.
 
 ## Notes
 
-- App data: `~/.local/share/com.tokushi.mail/tokushi.db`; tokens and passwords
-  in the system keyring under the service `tokushi-mail`.
+- App data: `~/.local/share/com.tokushi.mail/tokushi.db` (folder `0700`, database
+  `0600`); debug builds use `com.tokushi.mail.dev` so they never share a database
+  with an installed release. Tokens and passwords in the system keyring under the
+  service `tokushi-mail`.
 - Branch off `dev` for each feature and open a PR into `dev` (squash-merged).
   `dev` reaches `main` through a PR merged with a merge commit; `main` only takes
   PRs with passing checks (CI runs only on PRs into `main`).
