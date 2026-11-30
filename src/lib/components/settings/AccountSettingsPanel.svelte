@@ -18,7 +18,7 @@
   import { syncStore } from '$lib/stores/sync.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
-  import ProviderIcon from '$lib/components/ui/ProviderIcon.svelte';
+  import AccountIcon from '$lib/components/ui/AccountIcon.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -331,7 +331,7 @@
 <div class="panel">
   {#if account}
     <div class="acct-heading">
-      <ProviderIcon provider={account.provider} size={40} />
+      <AccountIcon {account} size={40} />
       <div>
         <h2 class="panel-title" style="margin-bottom:2px">{accountStore.name(account)}</h2>
         <span class="acct-sub">{account.label ? `${account.email} · ` : ''}{KINDS[account.provider]}</span>
@@ -361,7 +361,11 @@
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Use for mail</span>
-          <span class="setting-desc">Turned off, its mail isn't synced or shown, and what was downloaded is removed from this computer.</span>
+          <span class="setting-desc">
+            {account.provider === 'outlook' && !account.use_mail
+              ? 'Signed in for its calendar only: after turning mail on, use Sign in again (below) to give Tokushi mail access.'
+              : "Turned off, its mail isn't synced or shown, and what was downloaded is removed from this computer."}
+          </span>
         </div>
         <div class="setting-control">
           <label class="settings-toggle">

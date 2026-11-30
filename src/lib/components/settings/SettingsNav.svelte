@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ProviderIcon from '../ui/ProviderIcon.svelte';
+  import AccountIcon from '../ui/AccountIcon.svelte';
   import { uiStore, type SettingsNav } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
 
@@ -56,7 +56,7 @@
           onclick={() => go({ type: 'account', accountId: account.id })}
           title={account.email}
         >
-          <ProviderIcon provider={account.provider} size={18} />
+          <AccountIcon {account} size={18} />
           <span class="acct-label">{accountStore.name(account)}</span>
         </button>
       {/each}

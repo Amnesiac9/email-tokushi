@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ProviderIcon from '../ui/ProviderIcon.svelte';
+  import AccountIcon from '../ui/AccountIcon.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
@@ -174,7 +174,7 @@
           onclick={() => toggleAccount(account.id)}
           title={account.email}
         >
-          <ProviderIcon provider={account.provider} />
+          <AccountIcon {account} />
           <span class="acct-email">{accountStore.name(account)}</span>
           <svg
             width="10" height="10" viewBox="0 0 24 24" fill="none"
@@ -253,7 +253,6 @@
 
 <style>
   /* ── Reordering accounts ── */
-  .account-section + .account-section { padding-top: 6px; }
   .account-section.acct-dragging { opacity: 0.4; }
   .account-section.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
   .account-section.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
@@ -310,33 +309,30 @@
     flex: 1;
     overflow-y: auto;
     overflow-x: hidden;
-    /* Same as the calendar's account list. */
-    padding: 6px 6px 16px;
+    padding: 6px 0 4px;
   }
 
   /* ── Individual account section ── */
   .account-header-row {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 0 4px 2px 0;
+    padding-right: 4px;
   }
 
   .account-header {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     flex: 1;
     min-width: 0;
-    height: 28px;
-    padding: 0 6px;
+    padding: 4px 4px 4px 8px;
     border: none;
     background: transparent;
     cursor: pointer;
     text-align: left;
     color: var(--text-primary);
     font-family: var(--font-sans);
-    border-radius: 6px;
+    border-radius: 5px;
     transition: background 80ms;
   }
   .account-header:hover { background: var(--bg-overlay); }
@@ -428,7 +424,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: var(--weight-medium);
   }
 

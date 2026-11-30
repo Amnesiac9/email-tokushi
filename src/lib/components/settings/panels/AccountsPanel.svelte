@@ -2,7 +2,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import ProviderIcon from '$lib/components/ui/ProviderIcon.svelte';
+  import AccountIcon from '$lib/components/ui/AccountIcon.svelte';
 
   function setInUnified(accountId: string, included: boolean) {
     const excluded = settingsStore.general.unifiedExcluded.filter(id => id !== accountId);
@@ -65,7 +65,7 @@
       {#each accountStore.accounts as account, i (account.id)}
         <div class="setting-row account-link-row">
           <div class="setting-info">
-            <ProviderIcon provider={account.provider} size={18} />
+            <AccountIcon {account} size={18} />
             <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="order-btns">

@@ -39,7 +39,8 @@ class UIStore {
     }
   }
 
-  sidebarWidth = $state(220);
+  /** The mail sidebar starts as wide as the calendar's (CalendarPage, 240px). */
+  sidebarWidth = $state(240);
   listWidth = $state(320);
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);

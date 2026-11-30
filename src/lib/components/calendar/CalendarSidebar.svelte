@@ -3,7 +3,7 @@
   import MiniMonth from './MiniMonth.svelte';
   import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import Icon from '../ui/Icon.svelte';
-  import ProviderIcon from '../ui/ProviderIcon.svelte';
+  import AccountIcon from '../ui/AccountIcon.svelte';
   import { api, errorMessage, type Account, type Calendar } from '$lib/api';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { calendarStore, CALENDAR_COLORS } from '$lib/stores/calendar.svelte';
@@ -103,6 +103,31 @@
 
 <div class="cal-side-head">
   <ModeSwitcher />
+  <!-- As in the mail sidebar: new (an event here), and collapse. -->
+  <div class="head-actions">
+    <button
+      class="head-btn"
+      title="New event"
+      aria-label="New event"
+      disabled={eventEditor.writable().length === 0}
+      onclick={() => eventEditor.openNew()}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+      </svg>
+    </button>
+    <button
+      class="head-btn"
+      title="Collapse sidebar"
+      aria-label="Collapse sidebar"
+      onclick={() => (calendarStore.sidebarCollapsed = true)}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M15 18l-6-6 6-6"/>
+      </svg>
+    </button>
+  </div>
 </div>
 
 <div class="cal-side-top">
@@ -131,7 +156,7 @@
           aria-expanded={open}
           onclick={() => calendarStore.toggleCollapsed(account.id)}
         >
-          <ProviderIcon provider={account.provider} />
+          <AccountIcon {account} />
           <span class="acct-email">{accountStore.name(account)}</span>
           <span class="acct-chevron" class:closed={!open}><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
         </button>
@@ -215,6 +240,7 @@
   .cal-side-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     height: 48px;
     padding: 0 6px 0 12px;
     flex-shrink: 0;
@@ -254,15 +280,44 @@
     cursor: default;
   }
 
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .head-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: background 80ms, color 80ms;
+  }
+
+  .head-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+  }
+
+  .head-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
   .cal-list {
     flex: 1;
     overflow-y: auto;
-    padding: 6px 6px 16px;
+    /* Same as the mail sidebar's account list. */
+    padding: 6px 0 16px;
   }
 
-  .acct + .acct {
-    padding-top: 6px;
-  }
 
   .acct-head {
     display: flex;
@@ -276,15 +331,14 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 28px;
-    padding: 0 6px;
+    gap: 7px;
+    padding: 4px 4px 4px 8px;
     border: none;
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
     color: var(--text-primary);
     font: inherit;
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     font-weight: var(--weight-medium);
     text-align: left;
     cursor: pointer;

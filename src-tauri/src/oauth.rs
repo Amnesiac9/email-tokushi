@@ -36,7 +36,12 @@ struct Authorized {
 }
 
 /// Open the browser and wait for the authorization code.
-async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft::Prompt) -> Result<Authorized, ApiError> {
+async fn authorize(
+    app: &AppHandle,
+    login_hint: Option<&str>,
+    prompt: microsoft::Prompt,
+    access: microsoft::Access,
+) -> Result<Authorized, ApiError> {
     let pkce = pkce::generate();
     let nonce = pkce::state("ms:");
     let open = |url: &str| {
@@ -49,7 +54,7 @@ async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft:
     let (code, redirect_uri) = match Loopback::bind().await {
         Ok(server) => {
             let redirect_uri = server.redirect_uri();
-            open(&microsoft::authorize_url(&pkce.challenge, &nonce, &redirect_uri, login_hint, prompt))?;
+            open(&microsoft::authorize_url(&pkce.challenge, &nonce, &redirect_uri, login_hint, prompt, access))?;
             let result = tokio::time::timeout(SIGN_IN_TIMEOUT, server.wait(&nonce)).await.map_err(timed_out)?;
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_focus();
@@ -61,7 +66,7 @@ async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft:
             let state = app.state::<AppState>();
             let (tx, rx) = oneshot::channel();
             state.flows.0.lock().await.insert(nonce.clone(), tx);
-            let url = microsoft::authorize_url(&pkce.challenge, &nonce, microsoft::REDIRECT_URI, login_hint, prompt);
+            let url = microsoft::authorize_url(&pkce.challenge, &nonce, microsoft::REDIRECT_URI, login_hint, prompt, access);
             if let Err(e) = open(&url) {
                 state.flows.0.lock().await.remove(&nonce);
                 return Err(e);
@@ -85,8 +90,10 @@ pub async fn add_microsoft_account(
     use_mail: bool,
     use_calendar: bool,
 ) -> Result<Account, ApiError> {
-    let auth = authorize(app, None, microsoft::Prompt::SelectAccount).await?;
-    let (tokens, email, display_name) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri).await?;
+    // An account used only for its calendar asks only for calendar access.
+    let access = microsoft::Access::for_account(use_mail);
+    let auth = authorize(app, None, microsoft::Prompt::SelectAccount, access).await?;
+    let (tokens, email, display_name) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri, access).await?;
 
     let state = app.state::<AppState>();
     let account = Account {
@@ -120,8 +127,9 @@ pub async fn reauthorize_microsoft(app: &AppHandle, account_id: &str) -> Result<
         .find(|a| a.id == account_id)
         .ok_or_else(|| ApiError::not_found("Account not found"))?;
 
-    let auth = authorize(app, Some(&account.email), microsoft::Prompt::Consent).await?;
-    let (tokens, email, _) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri).await?;
+    let access = microsoft::Access::for_account(account.use_mail);
+    let auth = authorize(app, Some(&account.email), microsoft::Prompt::Consent, access).await?;
+    let (tokens, email, _) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri, access).await?;
     if !email.eq_ignore_ascii_case(&account.email) {
         return Err(ApiError::invalid(format!(
             "You signed in as {email}, but this account is {}",
