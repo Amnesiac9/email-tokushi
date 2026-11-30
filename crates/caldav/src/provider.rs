@@ -349,11 +349,25 @@ impl CalDavCalendar {
             let body = format!(
                 r#"<?xml version="1.0" encoding="utf-8"?><C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/><C:calendar-data/></D:prop>{list}</C:calendar-multiget>"#
             );
-            let (responses, _) = self.dav.report(url, 1, body).await?;
-            out.extend(responses.into_iter().filter_map(|r: DavResponse| {
-                let data = r.prop(CALDAV, "calendar-data")?.text.clone();
-                Some(Resource { href: self.absolute(url, &r.href), etag: r.text(DAV, "getetag"), data })
-            }));
+            match self.dav.report(url, 1, body).await {
+                Ok((responses, _)) => out.extend(responses.into_iter().filter_map(|r: DavResponse| {
+                    let data = r.prop(CALDAV, "calendar-data")?.text.clone();
+                    Some(Resource { href: self.absolute(url, &r.href), etag: r.text(DAV, "getetag"), data })
+                })),
+                Err(e) if is_auth(&e) => return Err(e),
+                Err(e) => {
+                    // No multiget either: one at a time.
+                    tracing::debug!(error = %format!("{e:#}"), "calendar-multiget failed; fetching objects one by one");
+                    for href in chunk {
+                        let Ok(target) = url.join(href) else { continue };
+                        match self.dav.get(&target).await {
+                            Ok(reply) => out.push(Resource { href: target.to_string(), etag: reply.etag(), data: reply.body }),
+                            Err(e) if is_auth(&e) => return Err(e),
+                            Err(e) => tracing::debug!(%href, error = %format!("{e:#}"), "couldn't fetch a calendar object"),
+                        }
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -414,8 +428,17 @@ impl CalDavCalendar {
         }
     }
 
-    /// Store a changed object (if it's still the version fetched).
+    /// Store a changed object (if it's still the version fetched).  Its
+    /// meetings' emails are Tokushi's to send (see [`ical::take_scheduling`]).
     async fn save(&self, calendar_id: &str, uid: &str, obj: &Object, cal: &Component) -> Result<Option<String>> {
+        let mut cal = cal.clone();
+        let me = self.me.clone();
+        for ev in cal.children_mut("VEVENT") {
+            if ev.get("ORGANIZER").is_some() {
+                ical::take_scheduling(ev, &me);
+            }
+        }
+        let cal = &cal;
         let when = match &obj.etag {
             Some(tag) => Precondition::Version(tag),
             None => Precondition::Any,
@@ -541,6 +564,9 @@ impl CalendarProvider for CalDavCalendar {
         if let Some(people) = &input.attendees {
             ical::set_attendees(&mut ev, people, &me);
         }
+        if is_meeting(&ev) {
+            ical::take_scheduling(&mut ev, &me);
+        }
         let mut cal = ical::new_calendar();
         cal.components.push(ev);
         ensure_zone(&mut cal, tz, start.local().year());
@@ -549,7 +575,7 @@ impl CalendarProvider for CalDavCalendar {
         self.remember(calendar_id, &uid, &url, etag.clone());
         let ev = &cal.components[master_index(&cal).ok_or_else(not_found)?];
         let created = remote(&cal, ev, &uid, etag, &me)?;
-        if is_meeting(ev) && !found.auto_schedule {
+        if is_meeting(ev) {
             let msg = ical::itip_request(&cal);
             self.send_itip(&msg, &ical::attendee_addresses(ev), MeetingMail::Invitation, &created, "", &me).await?;
         }
@@ -616,7 +642,7 @@ impl CalendarProvider for CalDavCalendar {
         let etag = self.save(calendar_id, uid, &obj, &cal).await?;
         let ev = &cal.components[target];
         let updated = remote(&cal, ev, remote_id, etag, &me)?;
-        if meeting && !found.auto_schedule && organized_by(ev, &me) {
+        if meeting && organized_by(ev, &me) {
             let invited = all_attendees(&cal);
             let removed: Vec<String> =
                 invited_before.into_iter().filter(|a| !invited.iter().any(|x| x.eq_ignore_ascii_case(a))).collect();
@@ -714,7 +740,7 @@ impl CalendarProvider for CalDavCalendar {
         ical::touch(&mut cal.components[m], meeting, Utc::now());
         let etag = self.save(calendar_id, series_id, &obj, &cal).await?;
         let master = &cal.components[m];
-        if meeting && !found.auto_schedule && organized_by(master, &me) {
+        if meeting && organized_by(master, &me) {
             let updated = remote(&cal, master, series_id, etag, &me)?;
             self.send_itip(&ical::itip_request(&cal), &all_attendees(&cal), MeetingMail::Update, &updated, "", &me).await?;
         }
@@ -743,7 +769,7 @@ impl CalendarProvider for CalDavCalendar {
         let etag = self.save(calendar_id, uid, &obj, &cal).await?;
         let ev = &cal.components[target];
         let organizer = ev.get("ORGANIZER").map(Property::address).unwrap_or_default();
-        if rsvp.send && !found.auto_schedule && !organizer.is_empty() && !me.is_me(&organizer) {
+        if rsvp.send && !organizer.is_empty() && !me.is_me(&organizer) {
             let parse = |s: &Option<String>| s.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| DateValue::Utc(t.to_utc()));
             let proposed = parse(&rsvp.proposed_start).zip(parse(&rsvp.proposed_end));
             let kind = if proposed.is_some() { MeetingMail::Proposal(rsvp.response) } else { MeetingMail::Answer(rsvp.response) };
@@ -783,6 +809,7 @@ impl CalendarProvider for CalDavCalendar {
         });
         for ev in copy.children_mut("VEVENT") {
             ical::set_partstat(ev, &me, answer);
+            ical::take_scheduling(ev, &me);
         }
         match (rsvp.response, had_copy) {
             (tokushi_core::calendar::Rsvp::Decline, true) => self.dav.delete(&url, etag.as_deref()).await?,
@@ -811,9 +838,6 @@ impl CalendarProvider for CalDavCalendar {
 
     async fn apply_reply(&self, calendar_id: &str, ics: &str) -> Result<bool> {
         let found = self.discovery(false).await?;
-        if found.auto_schedule {
-            return Ok(false);
-        }
         let me = self.identity(&found);
         let Some(reply) = Component::parse(ics) else { return Ok(false) };
         if reply.get("METHOD").is_none_or(|m| !m.value.trim().eq_ignore_ascii_case("REPLY")) {
@@ -853,27 +877,33 @@ impl CalendarProvider for CalDavCalendar {
 
     async fn cancel_event(&self, calendar_id: &str, remote_id: &str, comment: &str) -> Result<()> {
         let found = self.discovery(false).await?;
-        if !found.auto_schedule {
-            let me = self.identity(&found);
-            let (uid, key) = ical::split_occurrence(remote_id);
-            let obj = self.object(calendar_id, uid).await?;
-            let zones = Zones::of(&obj.cal);
-            let target = key.and_then(|k| override_index(&obj.cal, k, &zones)).or_else(|| master_index(&obj.cal));
-            if let Some(t) = target {
-                let ev = &obj.cal.components[t];
-                let people = ical::attendee_addresses(ev);
-                if organized_by(ev, &me) && !people.is_empty() {
-                    let rid = key.and_then(|k| master_index(&obj.cal).and_then(|m| recurrence_id(&obj.cal.components[m], k, &zones)));
-                    if let Some(msg) = ical::itip_cancel(&obj.cal, rid.as_ref(), None, comment, Utc::now()) {
-                        let mut event = remote(&obj.cal, ev, remote_id, None, &me)?;
-                        if let Some(r) = &rid {
-                            // One occurrence: say when that one was.
-                            let length = event.end - event.start;
-                            event.start = zones.instant(r);
-                            event.end = event.start + length;
-                        }
-                        self.send_itip(&msg, &people, MeetingMail::Cancellation, &event, comment, &me).await?;
+        let me = self.identity(&found);
+        let (uid, key) = ical::split_occurrence(remote_id);
+        let obj = self.object(calendar_id, uid).await?;
+        let zones = Zones::of(&obj.cal);
+        let target = key.and_then(|k| override_index(&obj.cal, k, &zones)).or_else(|| master_index(&obj.cal));
+        if let Some(t) = target {
+            let ev = &obj.cal.components[t];
+            let people = ical::attendee_addresses(ev);
+            if organized_by(ev, &me) && !people.is_empty() {
+                let rid = key.and_then(|k| master_index(&obj.cal).and_then(|m| recurrence_id(&obj.cal.components[m], k, &zones)));
+                if let Some(msg) = ical::itip_cancel(&obj.cal, rid.as_ref(), None, comment, Utc::now()) {
+                    let mut event = remote(&obj.cal, ev, remote_id, None, &me)?;
+                    if let Some(r) = &rid {
+                        // One occurrence: say when that one was.
+                        let length = event.end - event.start;
+                        event.start = zones.instant(r);
+                        event.end = event.start + length;
                     }
+                    self.send_itip(&msg, &people, MeetingMail::Cancellation, &event, comment, &me).await?;
+                }
+                // A server that schedules would tell the attendees again when it's
+                // deleted, unless the meeting says its emails are Tokushi's.
+                let unmarked = obj.cal.children("VEVENT").any(|e| {
+                    e.all("ATTENDEE").any(|a| a.param("SCHEDULE-AGENT").is_none_or(|v| !v.eq_ignore_ascii_case("CLIENT")))
+                });
+                if key.is_none() && found.auto_schedule && unmarked {
+                    self.save(calendar_id, uid, &obj, &obj.cal).await?;
                 }
             }
         }
@@ -896,8 +926,15 @@ impl CalendarProvider for CalDavCalendar {
         let mut cal = ical::new_calendar();
         cal.push(Property::new("METHOD", "REQUEST"));
         cal.components.push(fb);
-        let body = self.dav.post(&outbox, "text/calendar; charset=utf-8", cal.to_ics(), &[]).await?;
-        Ok(parse_schedule_response(&body, addresses))
+        match self.dav.post(&outbox, "text/calendar; charset=utf-8", cal.to_ics(), &[]).await {
+            Ok(body) => Ok(parse_schedule_response(&body, addresses)),
+            Err(e) if is_auth(&e) => Err(e),
+            Err(e) => {
+                // Free / busy is a nicety: the scheduling assistant does without.
+                tracing::debug!(error = %format!("{e:#}"), "free/busy question failed");
+                Ok(Vec::new())
+            }
+        }
     }
 
     async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {

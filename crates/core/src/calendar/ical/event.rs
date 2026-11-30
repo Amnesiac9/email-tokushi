@@ -488,6 +488,29 @@ pub fn rsvp_partstat(rsvp: crate::calendar::Rsvp) -> &'static str {
     }
 }
 
+/// Tokushi sends this event's meeting emails itself (RFC 6638
+/// `SCHEDULE-AGENT=CLIENT`), so a server that would also send them doesn't:
+/// on the attendees when it's your meeting, else on the organizer (your
+/// answers).
+pub fn take_scheduling(ev: &mut Component, me: &Identity) {
+    let mine = ev.get("ORGANIZER").is_none_or(|o| me.is_me(&o.address()));
+    for p in ev.properties.iter_mut() {
+        let applies = if mine { p.name == "ATTENDEE" } else { p.name == "ORGANIZER" };
+        if applies {
+            p.set_param("SCHEDULE-AGENT", "CLIENT");
+        }
+    }
+}
+
+/// Without the server-side scheduling parameters (for emails).
+pub fn without_scheduling_params(ev: &mut Component) {
+    for p in ev.properties.iter_mut().filter(|p| p.name == "ATTENDEE" || p.name == "ORGANIZER") {
+        for name in ["SCHEDULE-AGENT", "SCHEDULE-STATUS", "SCHEDULE-FORCE-SEND"] {
+            p.remove_param(name);
+        }
+    }
+}
+
 /// The addresses invited to an event (not the organizer).
 pub fn attendee_addresses(ev: &Component) -> Vec<String> {
     let organizer = ev.get("ORGANIZER").map(Property::address).unwrap_or_default();

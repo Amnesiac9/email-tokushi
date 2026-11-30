@@ -95,7 +95,7 @@ src/lib/api           MailBackend: generated bindings (bindings.ts) wrapped so
 | Folders | Create, rename, move and delete folders (folder menu: New subfolder, Rename, Move to, Delete folder; account menu: New folder; one dialog, `FolderDialog.svelte`). Built-in folders (`Folder.system`: the Inbox, the least nested folder of each special use, Gmail's `[Gmail]`), and folders holding one, are locked; IMAP special folders are guessed from names only at the top level or right under the Inbox (a user's `Clients/Deleted` isn't Trash). Outlook: Graph `mailFolders` create / PATCH / `move`; delete moves the folder into Deleted Items (renamed if the name is taken there), for good from inside it. IMAP: `CREATE` / `RENAME` / `DELETE` with subscriptions kept in step; delete moves all of the mail to Trash first (Gmail: the label goes, mail stays in All Mail); folder names in modified UTF-7 (non-English names now show properly); top-level folders under `INBOX.` on servers that keep everything there. A renamed IMAP folder's cache (mail, cursor, drafts) and sidebar settings follow its new id. Subfolders show their parent after the name | ✅ Done 2026-11-28 (not yet tried against live servers) |
 | Notify | New-mail notifications: providers mark changes since the last sync (IMAP UIDs above the last seen, Graph delta rounds) with `SyncSink::upsert_arrivals`; the store reports which rows are new, and unread Inbox mail from the last day is announced as `CoreEvent::NewMail` (never for a first sync, back-fill, "Load older" or a retried batch). The shell shows it (`notify.rs`: one D-Bus connection to `org.freedesktop.Notifications` on Linux, WinRT toasts on Windows, under the bundle identifier the installers put on the Start menu shortcut, or for dev builds `<identifier>.dev` registered under `HKCU\Software\Classes\AppUserModelId` so toasts say Tokushi, not PowerShell; several messages in one notification; not while the window is focused); clicking opens the message (`app://open`). Settings → Notifications: on/off (on by default), what to show (sender + subject + preview / sender + subject / count), accounts that notify, and a red dot on the tray icon (tooltip count on Windows): for new mail (default: mail that arrived while the window wasn't in front, cleared when it comes to the front or everything is read; `tray.rs` tracks it) or for any unread Inbox mail | In progress (toasts tried on Windows) |
 | 6 | Gmail OAuth: now part of C5 (Sign in with Google). Zoho OAuth | Later (Gmail: C5) |
-| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1–C3 done 2026-11-29 (not yet tried against a live mailbox); C4 next |
+| C1–C6 | Calendar, Outlook-style, for every account (see **Calendar** for the phases) | C1–C4 done 2026-11-29 (not yet tried against a live mailbox); C5 next (needs the Google Cloud client) |
 
 The detailed record of what was delivered is in **Delivered** at the end.
 
@@ -119,8 +119,8 @@ sign-in.
 | Account | Calendars from | Auth |
 |---|---|---|
 | Outlook / Microsoft 365 | Graph `/me/calendars`, `calendarView`, `events` | Microsoft sign-in plus `Calendars.ReadWrite` (`Calendars.ReadWrite.Shared` in C6). Existing accounts sign in again once; until then the `OLDER_GRAPH_SCOPES` step-down keeps mail working and the calendar asks for sign-in |
-| Zoho | CalDAV, `https://calendar.zoho.<region>/caldav/` | the account's app password |
-| Other IMAP | CalDAV, found through `/.well-known/caldav` or DNS SRV `_caldavs._tcp` on the mail domain; URL editable in account settings; no calendar when none is found | the account's password |
+| Zoho | CalDAV, `https://calendar.zoho.<region>/.well-known/caldav` then `/caldav/` (region from the IMAP host); or each calendar's CalDAV URL (`/caldav/<id>/events/`) set on the account | the account's app password |
+| Other IMAP | CalDAV, found through `/.well-known/caldav` on the mail domain and IMAP host (and a few known hosts: iCloud, Yahoo, Fastmail, mailbox.org, Posteo); URL editable in account settings; no calendar when none is found. DNS SRV `_caldavs._tcp` isn't looked up yet | the account's password |
 | Gmail | Google Calendar API v3 | Sign in with Google (C5). Google's CalDAV and Calendar API both need OAuth; app passwords don't work for calendars |
 | Internet calendar (no account) | `.ics` URL, read-only (C6) | none |
 
@@ -212,7 +212,7 @@ sign-in.
 | C1 | Foundation, Microsoft 365 read-only: types, `CalendarProvider`, migration 023, calendar sync task and cache, Graph calendars and `calendarView`, `Calendars.ReadWrite` (sign-in-again prompt for existing accounts), Mail / Calendar switch, sidebar (mini month, calendars by account, show / hide, colours), Day / Work week / Week / Month, peek, demo calendars | ✅ Done 2026-11-29 (UI checked headless with mocked data; needs a live Microsoft 365 sign-in) |
 | C2 | Editing (Graph): quick create, full form, all-day, time zones, recurrence (create; edit this / following / series; delete an occurrence), drag to create / move / resize, reminders with notifications, categories, show as, private, delete with undo, create / rename / delete calendars, the full event (description body) | ✅ Done 2026-11-29 (headless with a mocked backend and the demo provider; needs a live Microsoft 365 try). Its leftovers ("this and following", Snooze / Dismiss, dragging in Month and the all-day strip) landed with C3 |
 | C3 | Meetings (Graph): attendees with autocomplete (addresses from mail and `/me/people`), send / update / cancel invites, RSVP with a message, propose a new time, invite bar for Graph `eventMessage`s, Teams meeting toggle and Join, scheduling assistant (`getSchedule` free / busy grid); editing and deleting meetings you were invited to (read-only until then) | ✅ Done 2026-11-29 (headless; needs a live try, and `People.Read` consent) |
-| C4 | CalDAV, Zoho first, then other IMAP accounts: `crates/caldav` (discovery, `PROPFIND` / `REPORT`, sync-collection or ctag + etag, iCalendar read / write, local recurrence expansion), editing and RSVP, iTIP invites by SMTP (`METHOD:REQUEST` / `REPLY` / `CANCEL`), invite bar for `text/calendar` parts | Next |
+| C4 | CalDAV, Zoho first, then other IMAP accounts: `crates/caldav` (discovery, `PROPFIND` / `REPORT`, sync-collection or ctag + etag, iCalendar read / write, local recurrence expansion), editing and RSVP, iTIP invites by SMTP (`METHOD:REQUEST` / `REPLY` / `CANCEL`), invite bar for `text/calendar` parts | ✅ Done 2026-11-29 (against Radicale and Xandikos in Docker, UI headless; needs a live Zoho try) |
 | C5 | Sign in with Google (replaces phase 6): Gmail mail over IMAP + SMTP XOAUTH2 (the existing IMAP provider with a Google credential source) and calendars through Google Calendar API v3 (`syncToken`, Meet links from `conferenceData`). App-password Gmail accounts keep working and can switch | Needs the Google Cloud client (below) |
 | C6 | More parity: internet calendar subscriptions and `.ics` import, My Day pane in mail, event search, split view (calendars side by side), a second time zone, holidays, calendars shared with you and sharing yours (Graph), settings (first day of week, working days and hours, time scale, default reminder and calendar), print | |
 
@@ -345,6 +345,72 @@ Not planned: Copilot, Bookings, room finder, weather, hybrid work location.
   rainbow swatch opens the color picker through `ColorPickerHost`);
   calendar lists fold per account (`calendar_prefs.collapsed`); UI says
   Color.
+
+### C4 delivered
+
+- **Core** `calendar/ical/`: iCalendar parsed into components and
+  properties that keep their raw values (other clients' properties survive
+  an edit), folded / unfolded, TEXT escaping; `DateValue` (date, floating,
+  UTC, TZID), `Zones` (IANA and Windows names, `/mozilla.org/.../Area/City`
+  paths, `X-LIC-LOCATION`, else the `VTIMEZONE`'s own rules as a custom
+  zone), `vtimezone()` (yearly rules from chrono-tz's changes, checked
+  against chrono-tz for several zones); VEVENT ↔ event (organizer /
+  attendees / your answer, `TRANSP` + `X-MICROSOFT-CDO-BUSYSTATUS`, `CLASS`,
+  alarms, join links from `CONFERENCE` / Teams / Zoom / Meet / Zoho Meeting
+  URLs, `X-ALT-DESC` HTML), `RRULE` ↔ `Recurrence` (unsupported patterns
+  read as none), iTIP `REQUEST` / `CANCEL` / `REPLY` / `COUNTER` and the
+  email text around them.  `CalendarProvider` gains `add_invitation` and
+  `apply_reply`; `OutgoingMessage.calendar` (a `text/calendar; method=`
+  alternative plus `invite.ics`, built by the SMTP code).
+- **`crates/caldav`**: `Dav` (reqwest, Basic auth from the account's
+  password, redirects followed by hand so the method and body survive,
+  HTTPS never downgraded), quick-xml multistatus.  Discovery: the start
+  URLs (account setting, else Zoho's or well-known ones), principal →
+  `calendar-home-set` → calendars (VEVENT-capable, privileges, Apple
+  colour, ctag / sync-token); calendar URLs given one by one work too.
+  Ids: a calendar is its collection path, an event its UID, an occurrence
+  `uid#<original start in UTC>` (all-day: `uid#YYYYMMDD`).  Sync: the
+  calendar's ctag / sync-token is compared with the cursor's (with the
+  window), else the window is listed (`calendar-query` with a time range;
+  fallbacks: PROPFIND + `calendar-multiget`, then GET one by one), series
+  expanded locally with `rrule` in wall-clock time (DTSTART always counts,
+  EXDATE / RDATE, own copies by RECURRENCE-ID), etag as every occurrence's
+  change key.  The cursor keeps UID → object URL and etag; edits look an
+  object up there or by a UID search.  Edits fetch the object, change it,
+  and PUT with `If-Match`: an occurrence gets its own copy, a deleted one an
+  EXDATE; a new series time or pattern drops the old exceptions, otherwise
+  text changes reach copies that matched the series.
+- **Meeting emails**: Tokushi sends them itself and marks the events
+  `SCHEDULE-AGENT=CLIENT` (attendees on your meetings, the organizer on
+  invitations), so a server that schedules (Xandikos claims to, without
+  emailing anyone) doesn't send them too: invitations and updates to the
+  attendees, cancellations to people taken off, answers and proposals to
+  the organizer.  Before deleting a meeting that isn't marked yet on such a
+  server, it's marked first.  Free / busy uses the scheduling outbox when
+  the server has one; your own busy times come from the cache, others
+  without an answer show "Free/busy isn't available".
+- **Mail side**: the IMAP parser keeps a message's `text/calendar` part (or
+  an attached `.ics` with a `METHOD`) as `messages.calendar_data`
+  (migration 026; `''` none, NULL cached before, looked for again only for
+  likely invitations).  `meeting_invite` reads it for non-Graph accounts:
+  the event in your calendar by UID, else the email's own copy
+  (`in_calendar: false`); an answer to your meeting is recorded on it.
+  `respond_to_invite` puts an emailed invitation into the account's main
+  calendar with your answer (declined: not kept) and tells the organizer.
+- **Frontend**: the invite bar works in every account (after the body has
+  loaded, for non-Outlook ones), "Not in your calendar yet" until answered;
+  Gmail invitations are shown, not answered (C5).  The sidebar shows CalDAV
+  password errors and "No calendar server found" with a link to Settings →
+  the account → Calendar (`calendar_url`, one or more CalDAV URLs;
+  `set_calendar_url` restarts the account's calendar).  IMAP accounts can
+  add / rename / delete calendars; Zoho's CalDAV can't add calendars, so
+  it's hidden there.
+- **Not done**: the sync-collection REPORT (the token only says whether to
+  list again), DNS SRV discovery, `RANGE=THISANDFUTURE` exceptions,
+  `VTODO`s.  Zoho itself is untried: whether its well-known URL lists every
+  calendar (one report says it no longer does; per-calendar URLs then go in
+  the setting), whether it honours `SCHEDULE-AGENT=CLIENT`, and its
+  time-range queries.
 
 ### Sign in with Google (C5)
 

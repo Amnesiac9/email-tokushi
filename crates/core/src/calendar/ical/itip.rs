@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 
-use super::event::{event_times, read_event, sequence, touch, Identity};
+use super::event::{event_times, read_event, sequence, touch, without_scheduling_params, Identity};
 use super::time::{DateValue, Zones};
 use super::{new_calendar, Component, Property};
 use crate::calendar::{Attendee, InviteKind, RemoteEvent, Rsvp};
@@ -106,10 +106,12 @@ fn copy_zones(from: &Component, to: &mut Component) {
     }
 }
 
-/// Events as an attendee should get them: without your alarms.
+/// Events as an attendee should get them: without your alarms or the
+/// server's scheduling parameters.
 fn without_alarms(ev: &Component) -> Component {
     let mut ev = ev.clone();
     ev.components.retain(|c| c.name != "VALARM");
+    without_scheduling_params(&mut ev);
     ev
 }
 
@@ -222,6 +224,7 @@ pub fn itip_reply(
         None => "REPLY",
     };
     ev.push(Property::new("DTSTAMP", super::time::utc_stamp(now)));
+    without_scheduling_params(&mut ev);
     let mut msg = new_calendar();
     msg.push(Property::new("METHOD", method));
     copy_zones(object, &mut msg);

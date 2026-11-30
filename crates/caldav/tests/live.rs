@@ -3,9 +3,11 @@
 //!   TOKUSHI_CALDAV_URL=http://127.0.0.1:5232/ TOKUSHI_CALDAV_USER=tester \
 //!   TOKUSHI_CALDAV_PASSWORD=pw cargo test -p tokushi-caldav --test live -- --ignored --nocapture
 //!
-//! It makes a calendar, works in it, and deletes it.  The server shouldn't
-//! send invitations itself (Radicale doesn't): the meeting emails are
-//! caught here instead of sent.
+//! It makes a calendar, works in it, and deletes it.  The meeting emails
+//! (Tokushi sends them itself) are caught here instead of sent.  Passes
+//! against Radicale (see the run-tokushi skill) and Xandikos
+//! (`docker run -p 127.0.0.1:8090:8000 ghcr.io/jelmer/xandikos --listen-address 0.0.0.0
+//! --port 8000 -d /data --defaults`, URL `http://127.0.0.1:8090/`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -244,6 +246,19 @@ async fn works_against_a_real_server() {
     assert_eq!(titles.iter().filter(|t| *t == "Daily sync").count(), 3, "{titles:?}");
     assert!(titles.contains(&"Standup (late)".to_string()));
 
+    // End the series after its second week ("this and following" does this).
+    let mut ended = read.recurrence.clone().unwrap();
+    ended.count = None;
+    ended.until = Some((base + Duration::days(7)).format("%Y-%m-%d").to_string());
+    cal.set_recurrence(&id, &uid, &ended, base.date_naive(), Some("Europe/Berlin")).await.unwrap();
+    let cursor = cal
+        .sync_calendar(CalendarSyncRequest { calendar_id: &id, cursor: Some(cursor), window }, &mut cache)
+        .await
+        .unwrap();
+    let left: Vec<&RemoteEvent> = cache.events.values().filter(|e| e.series_id.as_deref() == Some(uid.as_str())).collect();
+    assert_eq!(left.len(), 2, "{:#?}", cache.titles());
+    assert_eq!(cal.series(&id, &uid).await.unwrap().recurrence.unwrap().until, ended.until);
+
     // An invitation that came by email: accept it.
     let invite = format!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:invite-{}\r\nDTSTAMP:20261101T000000Z\r\nSEQUENCE:0\r\n\
@@ -284,6 +299,10 @@ async fn works_against_a_real_server() {
         .unwrap();
     let planning = &cache.events[&created.remote_id];
     assert_eq!(planning.attendees[0].response, ResponseStatus::Accepted);
+
+    // Free / busy: whatever the server knows (scheduling servers), never an error.
+    let busy = cal.free_busy(&["bo@example.org".into()], base, base + Duration::days(1)).await.unwrap();
+    println!("free/busy: {busy:?}");
 
     // Cancel the meeting with a note.
     cal.cancel_event(&id, &created.remote_id, "Not needed").await.unwrap();
