@@ -30,9 +30,12 @@ pub struct Store {
 
 impl Store {
     /// Open (creating if needed) `tokushi.db` in `dir` and run migrations.
+    /// The database is readable only by you.
     pub async fn open(dir: &Path) -> Result<Self> {
+        let path = dir.join("tokushi.db");
+        private_files(&path)?;
         let options = SqliteConnectOptions::new()
-            .filename(dir.join("tokushi.db"))
+            .filename(&path)
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
@@ -137,6 +140,35 @@ impl Store {
     pub(crate) async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
+}
+
+/// Make the database readable only by you: created that way, and existing
+/// ones (made by earlier versions with the default mode) tightened.  SQLite
+/// creates the `-wal` and `-shm` files with the database's mode; the ones
+/// already there are tightened too.  Windows' per-user AppData already is.
+fn private_files(db: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // An empty file is an empty database.
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(db) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = db.as_os_str().to_owned();
+            name.push(suffix);
+            match std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = db;
+    Ok(())
 }
 
 /// Current time as RFC 3339 UTC (`2026-01-02T03:04:05Z`).
