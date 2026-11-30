@@ -407,6 +407,36 @@ fn send_error(e: anyhow::Error) -> anyhow::Error {
     e
 }
 
+/// A meeting email: its kind and the event in your calendar.  Other mail
+/// isn't an `eventMessage`, so it has no `meetingMessageType`: not a meeting.
+/// (Graph refuses a `/microsoft.graph.eventMessage` cast segment with 400,
+/// even on meeting emails, so the derived properties are selected on the
+/// message instead.)
+async fn meeting_invite(api: &dyn GraphGet, remote_id: &str) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
+    use tokushi_core::calendar::{InviteKind, RemoteInvite};
+    let url = url_with(
+        &format!("/me/messages/{}", segment(remote_id)),
+        &[
+            ("$select", "microsoft.graph.eventMessage/meetingMessageType"),
+            ("$expand", "microsoft.graph.eventMessage/event($select=id)"),
+        ],
+    );
+    let v = match api.get_value(&url, &[]).await {
+        Ok(v) => v,
+        Err(e) if matches!(mail_error_kind(&e), Some(ErrorKind::NotFound | ErrorKind::Invalid)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let kind = match v["meetingMessageType"].as_str() {
+        Some("meetingRequest") => InviteKind::Request,
+        Some("meetingCancelled") => InviteKind::Cancelled,
+        Some("meetingAccepted" | "meetingTenativelyAccepted" | "meetingTentativelyAccepted" | "meetingDeclined") => {
+            InviteKind::Response
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(RemoteInvite { kind, event_id: v["event"]["id"].as_str().map(str::to_string) }))
+}
+
 #[async_trait]
 impl MailProvider for GraphProvider {
     async fn verify(&self) -> Result<()> {
@@ -812,28 +842,8 @@ impl MailProvider for GraphProvider {
         Some(std::time::Duration::from_secs(60))
     }
 
-    /// A meeting email: its kind and the event in your calendar.  Other mail
-    /// isn't an `eventMessage`, so the cast fails: not a meeting.
     async fn meeting_invite(&self, msg: &MessageRef) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
-        use tokushi_core::calendar::{InviteKind, RemoteInvite};
-        let url = url_with(
-            &format!("/me/messages/{}/microsoft.graph.eventMessage", segment(&msg.remote_id)),
-            &[("$select", "meetingMessageType"), ("$expand", "event($select=id)")],
-        );
-        let v = match self.client.get_value(&url, &[]).await {
-            Ok(v) => v,
-            Err(e) if matches!(mail_error_kind(&e), Some(ErrorKind::NotFound | ErrorKind::Invalid)) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let kind = match v["meetingMessageType"].as_str() {
-            Some("meetingRequest") => InviteKind::Request,
-            Some("meetingCancelled") => InviteKind::Cancelled,
-            Some("meetingAccepted" | "meetingTenativelyAccepted" | "meetingTentativelyAccepted" | "meetingDeclined") => {
-                InviteKind::Response
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(RemoteInvite { kind, event_id: v["event"]["id"].as_str().map(str::to_string) }))
+        meeting_invite(&self.client, &msg.remote_id).await
     }
 
     /// Calendars share this client (and its request limit).
@@ -899,5 +909,34 @@ mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!((listed[0].id.as_str(), listed[0].name.as_str(), listed[0].size), ("A1", "q.pdf", 2048));
         assert_eq!((listed[1].name.as_str(), listed[1].content_type.as_str()), ("Re: plans.eml", "message/rfc822"));
+    }
+
+    /// Answers with what Graph returned for a real meeting request and a
+    /// plain email (2026-11-30), and records the URL asked for.
+    struct Messages(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl GraphGet for Messages {
+        async fn get_value(&self, url: &str, _prefer: &[&str]) -> Result<serde_json::Value> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(if url.contains("/me/messages/invite?") {
+                json!({ "@odata.type": "#microsoft.graph.eventMessageRequest", "id": "invite",
+                        "meetingMessageType": "meetingRequest", "event": { "id": "E1" } })
+            } else {
+                json!({ "id": "plain" })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn meeting_invite_selects_event_message_properties() {
+        use tokushi_core::calendar::InviteKind;
+        let api = Messages(Default::default());
+        let invite = meeting_invite(&api, "invite").await.unwrap().unwrap();
+        assert_eq!((invite.kind, invite.event_id.as_deref()), (InviteKind::Request, Some("E1")));
+        assert!(meeting_invite(&api, "plain").await.unwrap().is_none());
+        // Not a cast segment (`/me/messages/{id}/microsoft.graph.eventMessage`): Graph refuses it.
+        let url = &api.0.lock().unwrap()[0];
+        assert!(url.contains("/me/messages/invite?") && url.contains("microsoft.graph.eventMessage%2FmeetingMessageType"), "{url}");
     }
 }
