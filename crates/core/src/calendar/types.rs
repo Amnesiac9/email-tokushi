@@ -370,6 +370,8 @@ pub struct MeetingInvite {
     pub event:  Option<CalendarEvent>,
     /// It's a series (answers go to all of it).
     pub series: bool,
+    /// `event` is the one in your calendar (else it's what the email says).
+    pub in_calendar: bool,
 }
 
 /// What a meeting email points at, as the mail server says.

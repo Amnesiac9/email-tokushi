@@ -38,11 +38,14 @@
   const JUN = { name: 'Jun Sato', address: 'jun@kumostudio.example' };
   const PRIYA = { name: 'Priya Nair', address: 'priya@kumostudio.example' };
   const DANA = { name: 'Dana Whitfield', address: 'dana@harborandpine.example' };
+  const KIM = { name: 'Kim Laurent', address: 'kim@atelier-laurent.example' };
+  const ZOHO = { name: 'Alex Rivera', address: 'alex@riveradesign.example' };
 
   const cfg = { imap: { host: 'imap.example', port: 993, security: 'tls' }, smtp: { host: 'smtp.example', port: 465, security: 'tls' }, username: '', auth: 'password' };
   const accounts = params.has('empty') ? [] : [
     { id: 'work', email: ME.address, display_name: ME.name, provider: 'outlook', config: { ...cfg, auth: 'microsoft' } },
     { id: 'home', email: 'alex@hoshi.example', display_name: ME.name, provider: 'gmail', config: cfg },
+    { id: 'zoho', email: ZOHO.address, display_name: ME.name, provider: 'zoho', config: { ...cfg, calendar_url: null } },
   ];
   const folders = [
     { id: 'inbox', name: 'Inbox', delimiter: '/', special_use: 'Inbox', unread_count: 2, total_count: null, system: true },
@@ -70,6 +73,8 @@
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
     msg('home', { name: 'Kai Rivera', address: 'kai@family.example' }, 'Dinner on Sunday', 60 * 30, 'Mum says 6 pm. Bring dessert?'),
+    // An emailed invitation (iCalendar), not in the Zoho calendar yet.
+    msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
   ];
   const body = m => `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
 
@@ -120,10 +125,31 @@
     ev('personal', 'Yoga', at(wd(2), 18, 30), at(wd(2), 19, 30), { show_as: 'free' }),
     ev('personal', 'Dentist', at(wd(1), 8), at(wd(1), 8, 45), { sensitivity: 'private' }),
   );
+  // Zoho (CalDAV): calendar ids are collection paths.
+  const ZMAIN = '/caldav/7c1e9a/events/';
+  const ZFAMILY = '/caldav/5b20d4/events/';
+  const zev = (cal, title, start, end, extra = {}) => ev(cal, title, start, end, { account_id: 'zoho', organizer: null, ...extra });
+  events.push(
+    zev(ZMAIN, 'Invoice run', at(wd(0), 16), at(wd(0), 16, 30), { reminder_minutes: 30 }),
+    zev(ZMAIN, 'Studio photos', at(wd(4), 10), at(wd(4), 12), { location: 'Riverside studio' }),
+    zev(ZFAMILY, 'Kai: football', at(wd(5), 9), at(wd(5), 10, 30), { show_as: 'free' }),
+    zev(ZFAMILY, 'Grandma visiting', floating(wd(5)), floating(wd(7)), { all_day: true, show_as: 'free', reminder_minutes: null }),
+  );
+  // The emailed invitation, as the email describes it.
+  const portfolio = () => ({
+    ...ev('', 'Portfolio review', at(wd(4), 14), at(wd(4), 15), {
+      account_id: 'zoho', organizer: KIM, is_organizer: false, my_response: 'not_responded', location: 'Atelier Laurent',
+      attendees: [{ ...ZOHO, kind: 'required', response: 'not_responded' }, { name: 'Sam Ortiz', address: 'sam@atelier-laurent.example', kind: 'optional', response: 'accepted' }],
+      preview: 'Let\u2019s walk through the new portfolio pieces.',
+    }),
+    id: 0,
+  });
   const calendars = [
     { account_id: 'work', id: 'cal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ME, online_meetings: true },
     { account_id: 'work', id: 'team', name: 'Kumo team', color: '#36a39d', can_edit: false, is_default: false, owner: MINA, online_meetings: false },
     { account_id: 'work', id: 'personal', name: 'Personal', color: '#d6679c', can_edit: true, is_default: false, owner: ME, online_meetings: false },
+    { account_id: 'zoho', id: ZMAIN, name: 'My Calendar', color: '#8e6fd8', can_edit: true, is_default: true, owner: null, online_meetings: false },
+    { account_id: 'zoho', id: ZFAMILY, name: 'Family', color: '#e3a03b', can_edit: true, is_default: false, owner: null, online_meetings: false },
   ];
   const authError = params.has('autherror');
 
@@ -205,7 +231,25 @@
     get_meeting_invite: ({ messageId }) => {
       const m = messages.find(x => x.id === messageId);
       if (!m?.subject.startsWith('Invitation:')) return null;
-      return { kind: 'request', event: events.find(e => e.title === 'Q1 budget') ?? null, series: false };
+      if (m.account_id === 'zoho') {
+        const added = events.find(e => e.account_id === 'zoho' && e.title === 'Portfolio review');
+        return { kind: 'request', event: added ?? portfolio(), series: false, in_calendar: !!added };
+      }
+      const e = events.find(x => x.title === 'Q1 budget') ?? null;
+      return { kind: 'request', event: e, series: false, in_calendar: !!e };
+    },
+    respond_to_invite: ({ rsvp }) => {
+      if (rsvp.response !== 'decline') {
+        const e = { ...portfolio(), id: evId++, calendar_id: ZMAIN, my_response: rsvp.response === 'accept' ? 'accepted' : 'tentative' };
+        events.push(e);
+        setTimeout(() => window.__emit({ type: 'calendar_changed', account_id: 'zoho' }), 50);
+      }
+      return null;
+    },
+    set_calendar_url: ({ accountId, url }) => {
+      const a = accounts.find(x => x.id === accountId);
+      if (a) a.config.calendar_url = url;
+      return null;
     },
     delete_event: ({ eventId, scope }) => {
       const e = events.find(x => x.id === eventId);
@@ -218,6 +262,9 @@
     get_calendar_statuses: () => [{
       account_id: 'work', syncing: false, last_synced_at: ago(1),
       error: authError ? { kind: 'auth', message: 'Access is denied. (Sign in again to grant Tokushi access.)' } : null,
+    }, {
+      account_id: 'zoho', syncing: false, last_synced_at: ago(3),
+      error: authError ? { kind: 'auth', message: "calendar.zoho.com didn't accept the password for its calendars" } : null,
     }],
     create_calendar: ({ accountId, name }) => {
       const c = { account_id: accountId, id: `cal-${nextId++}`, name, color: null, can_edit: true, is_default: false, owner: ME };

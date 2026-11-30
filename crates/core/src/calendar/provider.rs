@@ -112,6 +112,19 @@ pub trait CalendarProvider: Send + Sync {
         Err(read_only())
     }
 
+    /// Put an invitation that came by email (its iCalendar) into a calendar
+    /// with your answer, and tell the organizer.  A declined one isn't kept.
+    async fn add_invitation(&self, _calendar_id: &str, _ics: &str, _rsvp: &RsvpInput) -> Result<()> {
+        Err(read_only())
+    }
+
+    /// An attendee's answer that came by email (its iCalendar): record it
+    /// on your meeting.  Returns whether anything changed.  Servers that
+    /// handle answers themselves need nothing.
+    async fn apply_reply(&self, _calendar_id: &str, _ics: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Cancel a meeting you organise, with a note to the attendees.
     async fn cancel_event(&self, calendar_id: &str, remote_id: &str, _comment: &str) -> Result<()> {
         self.delete_event(calendar_id, remote_id).await

@@ -513,10 +513,11 @@ impl MailProvider for GraphProvider {
                 body: MessageBody { html: None, text: Some(content) },
                 inline_images: HashMap::new(),
                 attachments,
+                calendar: None,
             });
         }
         let inline_images = self.inline_images(&msg.remote_id, &content).await;
-        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments })
+        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments, calendar: None })
     }
 
     /// Files and attached items (mail, events: downloaded as MIME), not

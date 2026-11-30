@@ -12,7 +12,8 @@
 
   const a = $derived(eventEditor.answer!);
   const e = $derived(a.event);
-  const inSeries = $derived(!!e.series_id);
+  // An emailed invitation is answered as it came (the series or one occurrence).
+  const inSeries = $derived(!!e.series_id && a.messageId === null);
   const zone = localZone();
 
   const RESPONSES: { value: Rsvp; label: string }[] = [

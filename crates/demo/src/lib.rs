@@ -296,6 +296,7 @@ impl MailProvider for DemoProvider {
             body:          MessageBody { html: Some(m.html.clone()), text: None },
             inline_images: m.inline.clone(),
             attachments:   Some(file_list(&m.files)),
+            calendar:      None,
         })
     }
 

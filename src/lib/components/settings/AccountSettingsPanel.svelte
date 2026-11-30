@@ -17,6 +17,7 @@
   import { api, errorMessage, type SyncLookback, type SyncMode } from '$lib/api';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
+  import { calendarStore } from '$lib/stores/calendar.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -235,6 +236,42 @@
     }
   }
 
+  // ── Calendar server (CalDAV) ────────────────────────────────────────────────
+  /** Zoho and other password accounts have their calendars over CalDAV. */
+  const usesCalDav = $derived(usesPassword && (account?.provider === 'zoho' || account?.provider === 'imap'));
+  let calendarUrl = $state('');
+  let calendarUrlFor = '';
+  let calendarSaving = $state(false);
+  let calendarSaved = $state(false);
+  let calendarError = $state<string | null>(null);
+  const calendarCount = $derived(calendarStore.calendars.filter(c => c.account_id === accountId).length);
+  const calendarStatus = $derived(calendarStore.statuses[accountId]);
+
+  $effect(() => {
+    if (account && calendarUrlFor !== account.id) {
+      calendarUrlFor = account.id;
+      calendarUrl = account.config.calendar_url ?? '';
+      calendarError = null;
+    }
+  });
+
+  async function saveCalendarUrl() {
+    if (!account) return;
+    calendarSaving = true;
+    calendarError = null;
+    try {
+      const value = calendarUrl.trim() || null;
+      await api.setCalendarUrl(account.id, value);
+      account.config.calendar_url = value;
+      calendarSaved = true;
+      setTimeout(() => { calendarSaved = false; }, 2500);
+    } catch (e) {
+      calendarError = errorMessage(e);
+    } finally {
+      calendarSaving = false;
+    }
+  }
+
   // ── Delete account ──────────────────────────────────────────────────────────
   let confirmDelete  = $state(false);
   let deleteLoading  = $state(false);
@@ -427,6 +464,49 @@
         </div>
       </div>
     </section>
+
+    {#if usesCalDav}
+      <!-- ── Calendar ─────────────────────────────────────────────────────────── -->
+      <section class="setting-group">
+        <h3 class="group-title">Calendar</h3>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Calendar address (CalDAV)</span>
+            <span class="setting-desc">
+              Leave empty to find it automatically. Otherwise the calendar server's address, or one
+              calendar's address per line (for Zoho, each calendar's CalDAV URL from Zoho Calendar's settings).
+            </span>
+            <textarea
+              class="text-input cal-url"
+              rows="2"
+              placeholder="Found automatically"
+              spellcheck="false"
+              autocomplete="off"
+              bind:value={calendarUrl}
+            ></textarea>
+            {#if calendarError}
+              <span class="setting-error">{calendarError}</span>
+            {:else if calendarStatus?.error}
+              <span class="setting-error">{calendarStatus.error.message}</span>
+            {:else if calendarStatus && !calendarStatus.syncing}
+              <span class="setting-desc">
+                {calendarCount === 0 ? 'No calendars found.' : `${calendarCount} calendar${calendarCount === 1 ? '' : 's'} found.`}
+              </span>
+            {/if}
+          </div>
+          <div class="setting-control">
+            <button
+              class="action-btn"
+              class:done={calendarSaved}
+              onclick={saveCalendarUrl}
+              disabled={calendarSaving || calendarUrl.trim() === (account.config.calendar_url ?? '')}
+            >
+              {#if calendarSaving}Saving…{:else if calendarSaved}✓ Saved{:else}Save{/if}
+            </button>
+          </div>
+        </div>
+      </section>
+    {/if}
 
     <!-- ── Maintenance ───────────────────────────────────────────────────────── -->
     <section class="setting-group">
@@ -826,5 +906,14 @@
     color: var(--text-tertiary);
     font-size: var(--text-sm);
     padding: 32px 40px;
+  }
+  .cal-url {
+    margin-top: 6px;
+    width: 100%;
+    max-width: 420px;
+    min-height: 44px;
+    resize: vertical;
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
   }
 </style>

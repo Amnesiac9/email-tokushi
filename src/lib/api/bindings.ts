@@ -15,6 +15,8 @@ export const commands = {
 	/**  Sign in again to a Microsoft account (expired session or new permissions). */
 	reauthorizeMicrosoft: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reauthorize_microsoft", { accountId }, options),
 	updatePassword: (accountId: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_password", { accountId, password }, options),
+	/**  Where an account's calendars are (CalDAV URLs); empty finds them automatically. */
+	setCalendarUrl: (accountId: string, url: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_url", { accountId, url }, options),
 	removeAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_account", { accountId }, options),
 	getSyncSettings: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncSettings>("get_sync_settings", { accountId }, options),
 	updateSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_sync_settings", { settings }, options),
@@ -147,6 +149,8 @@ export const commands = {
 	deleteEvent: (eventId: number, scope: EditScope, comment: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_event", { eventId, scope, comment }, options),
 	/**  Answer an invitation (this occurrence, or the series). */
 	respondToEvent: (eventId: number, rsvp: RsvpInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_to_event", { eventId, rsvp, scope }, options),
+	/**  Answer an invitation that came by email and isn't in your calendar yet. */
+	respondToInvite: (messageId: number, rsvp: RsvpInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_to_invite", { messageId, rsvp }, options),
 	/**  Busy times of people in `[start, end)` (scheduling assistant). */
 	getFreeBusy: (accountId: string, addresses: string[], start: string, end: string, options?: InvokeOptions) => __TAURI_INVOKE<FreeBusy[]>("get_free_busy", { accountId, addresses, start, end }, options),
 	/**  People to invite matching `query`. */
@@ -532,6 +536,8 @@ export type MeetingInvite = {
 	event: CalendarEvent | null,
 	/**  It's a series (answers go to all of it). */
 	series: boolean,
+	/**  `event` is the one in your calendar (else it's what the email says). */
+	in_calendar: boolean,
 };
 
 /**
@@ -757,6 +763,11 @@ export type ServerConfig = {
 	/**  Login name; usually the email address. */
 	username: string,
 	auth: AuthKind,
+	/**
+	 *  Where the account's calendars are (CalDAV; one or more URLs, a
+	 *  server or single calendars).  `None`: found automatically.
+	 */
+	calendar_url?: string | null,
 };
 
 /**  How the time shows in free / busy. */

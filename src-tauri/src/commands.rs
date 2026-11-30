@@ -60,6 +60,13 @@ pub async fn update_password(state: State<'_, AppState>, account_id: String, pas
     state.service.update_password(&account_id, &password).await
 }
 
+/// Where an account's calendars are (CalDAV URLs); empty finds them automatically.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_calendar_url(state: State<'_, AppState>, account_id: String, url: Option<String>) -> Res<()> {
+    state.service.set_calendar_url(&account_id, url).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_account(state: State<'_, AppState>, account_id: String) -> Res<()> {
@@ -445,6 +452,13 @@ pub async fn delete_event(state: State<'_, AppState>, event_id: i64, scope: Edit
 #[specta::specta]
 pub async fn respond_to_event(state: State<'_, AppState>, event_id: i64, rsvp: RsvpInput, scope: EditScope) -> Res<()> {
     state.service.respond_to_event(event_id, rsvp, scope).await
+}
+
+/// Answer an invitation that came by email and isn't in your calendar yet.
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_to_invite(state: State<'_, AppState>, message_id: i64, rsvp: RsvpInput) -> Res<()> {
+    state.service.respond_to_invite(message_id, rsvp).await
 }
 
 /// Busy times of people in `[start, end)` (scheduling assistant).

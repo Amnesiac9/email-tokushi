@@ -9,6 +9,7 @@
   import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
   import { sameDay } from '$lib/calendar/dates';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
 
   const byAccount = $derived(
     accountStore.accounts.map(account => ({
@@ -45,6 +46,21 @@
     return c.can_edit && !sharedBy(c, account);
   }
 
+  /** Accounts whose calendars can be added, renamed and deleted from here
+   *  (Zoho's CalDAV can't; Gmail's calendars aren't in Tokushi yet). */
+  function managesCalendars(account: Account): boolean {
+    return account.provider === 'outlook' || account.provider === 'imap';
+  }
+
+  /** Calendars over CalDAV, with the account's password. */
+  function usesCalDav(account: Account): boolean {
+    return (account.provider === 'zoho' || account.provider === 'imap') && account.config.auth === 'password';
+  }
+
+  function openAccountSettings(account: Account) {
+    uiStore.openSettings({ type: 'account', accountId: account.id });
+  }
+
   function calendarMenu(e: MouseEvent, c: Calendar, account: Account) {
     const items: MenuItem[] = [
       { label: calendarStore.isShown(c) ? 'Hide' : 'Show', action: () => calendarStore.toggle(c) },
@@ -59,7 +75,7 @@
         pick: color => calendarStore.setColor(c, color),
       },
     ];
-    if (owned(c, account) && account.provider === 'outlook') {
+    if (owned(c, account) && managesCalendars(account)) {
       items.push(
         { kind: 'separator' },
         { label: 'Rename…', icon: 'pencil', action: () => (calendarStore.dialog = { kind: 'rename', accountId: account.id, calendar: c }) },
@@ -105,7 +121,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="acct-head"
-        oncontextmenu={(e) => account.provider === 'outlook' && calendars.length > 0 && accountMenu(e, account)}
+        oncontextmenu={(e) => managesCalendars(account) && calendars.length > 0 && accountMenu(e, account)}
       >
         <button
           class="acct-toggle"
@@ -117,7 +133,7 @@
           <span class="acct-email">{account.email}</span>
           <span class="acct-chevron" class:closed={!open}><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
         </button>
-        {#if account.provider === 'outlook' && calendars.length > 0}
+        {#if managesCalendars(account) && calendars.length > 0}
           <button class="acct-add" title="New calendar" aria-label="New calendar in {account.email}" onclick={() => (calendarStore.dialog = { kind: 'new', accountId: account.id })}>
             <Icon name="folderPlus" size={12} />
           </button>
@@ -135,8 +151,16 @@
           </button>
           {#if signInError && signingIn === null}<p class="notice-error">{signInError}</p>{/if}
         </div>
+      {:else if status?.error?.kind === 'auth' && usesCalDav(account)}
+        <div class="notice">
+          <p>The calendar server didn't accept this account's password.</p>
+          <button class="notice-btn" onclick={() => openAccountSettings(account)}>Account settings</button>
+        </div>
       {:else if status?.error && calendars.length === 0}
         <p class="muted" title={status.error.message}>Calendars couldn't be loaded.</p>
+        {#if usesCalDav(account)}
+          <button class="link-btn" onclick={() => openAccountSettings(account)}>Set the calendar address</button>
+        {/if}
       {/if}
 
       {#if open}
@@ -159,10 +183,19 @@
           {#if owner}<span class="cal-owner">{owner}</span>{/if}
         </button>
       {:else}
-        {#if account.provider !== 'outlook'}
+        {#if account.provider === 'gmail'}
+          <p class="muted">Gmail calendars come with Sign in with Google (planned).</p>
+        {:else if !usesCalDav(account) && account.provider !== 'outlook'}
           <p class="muted">Calendars for this kind of account aren't supported yet.</p>
         {:else if !status?.error}
-          <p class="muted">{status?.syncing || !status ? 'Loading calendars…' : 'No calendars.'}</p>
+          {#if status?.syncing || !status}
+            <p class="muted">Loading calendars…</p>
+          {:else if usesCalDav(account)}
+            <p class="muted">No calendar server found.</p>
+            <button class="link-btn" onclick={() => openAccountSettings(account)}>Set the calendar address</button>
+          {:else}
+            <p class="muted">No calendars.</p>
+          {/if}
         {/if}
       {/each}
       {/if}
@@ -409,6 +442,21 @@
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
+  }
+
+  .link-btn {
+    margin: 0 8px 6px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .link-btn:hover {
+    text-decoration: underline;
   }
 
   .notice-btn:disabled {

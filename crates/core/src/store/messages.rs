@@ -631,6 +631,21 @@ impl Store {
         Ok(row.map(|(html, text)| MessageBody { html, text }))
     }
 
+    /// The meeting message found in a message's body: `Some("")` when it
+    /// has none, `None` when that isn't known (cached before it was recorded).
+    pub async fn calendar_data(&self, id: i64) -> Result<Option<String>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as("SELECT calendar_data FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.and_then(|(d,)| d))
+    }
+
+    pub async fn set_calendar_data(&self, id: i64, data: &str) -> Result<()> {
+        sqlx::query("UPDATE messages SET calendar_data = ? WHERE id = ?").bind(data).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Cache a fetched body and its inline images.  Empty bodies are not cached.
     pub async fn cache_body(&self, id: i64, body: &MessageBody, images: &HashMap<String, String>) -> Result<()> {
         let has_content = body.html.as_deref().is_some_and(|s| !s.is_empty())
@@ -748,7 +763,8 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE messages SET body_html = NULL, body_text = NULL, preview = NULL, attachments = NULL
+            "UPDATE messages SET body_html = NULL, body_text = NULL, preview = NULL, attachments = NULL,
+               calendar_data = NULL
              WHERE account_id = ?",
         )
             .bind(account_id)

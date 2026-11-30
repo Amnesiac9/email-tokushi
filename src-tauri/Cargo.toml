@@ -19,6 +19,7 @@ tokushi-core = { workspace = true }
 tokushi-imap = { workspace = true }
 tokushi-auth = { workspace = true }
 tokushi-graph = { workspace = true }
+tokushi-caldav = { workspace = true }
 chrono        = { workspace = true }
 # Fictional accounts for screenshots (`npm run demo`); never in a release.
 tokushi-demo  = { workspace = true, optional = true }

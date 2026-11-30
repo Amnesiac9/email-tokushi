@@ -196,6 +196,17 @@ impl CalendarProvider for FakeCalendars {
         Ok(())
     }
 
+    async fn add_invitation(&self, calendar_id: &str, ics: &str, rsvp: &RsvpInput) -> Result<()> {
+        let title = ics.lines().find_map(|l| l.strip_prefix("SUMMARY:")).unwrap_or_default().trim();
+        self.calls.lock().unwrap().push(format!("invite {calendar_id} {title} {:?}", rsvp.response));
+        Ok(())
+    }
+
+    async fn apply_reply(&self, calendar_id: &str, _ics: &str) -> Result<bool> {
+        self.calls.lock().unwrap().push(format!("reply {calendar_id}"));
+        Ok(true)
+    }
+
     async fn cancel_event(&self, calendar_id: &str, remote_id: &str, comment: &str) -> Result<()> {
         self.calls.lock().unwrap().push(format!("cancel {remote_id} {comment}"));
         self.delete_event(calendar_id, remote_id).await
@@ -239,6 +250,11 @@ impl ProviderFactory for Factory {
 }
 
 async fn setup() -> (MailService, Arc<FakeCalendars>) {
+    let (service, fake, _) = setup_with_store().await;
+    (service, fake)
+}
+
+async fn setup_with_store() -> (MailService, Arc<FakeCalendars>, Store) {
     let store = Store::in_memory().await.unwrap();
     let account = Account {
         id: "a".into(),
@@ -249,7 +265,8 @@ async fn setup() -> (MailService, Arc<FakeCalendars>) {
     };
     store.insert_account(&account).await.unwrap();
     let fake = Arc::new(FakeCalendars::default());
-    let service = MailService::new(store, Arc::new(NoEvents), Arc::new(MemorySecrets::default()), Arc::new(Factory(fake.clone())));
+    let service =
+        MailService::new(store.clone(), Arc::new(NoEvents), Arc::new(MemorySecrets::default()), Arc::new(Factory(fake.clone())));
     service.start().await;
     // The first sync lists the calendars.
     for _ in 0..200 {
@@ -259,7 +276,7 @@ async fn setup() -> (MailService, Arc<FakeCalendars>) {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert_eq!(service.calendars().await.unwrap().len(), 3);
-    (service, fake)
+    (service, fake, store)
 }
 
 fn input(calendar: &str, title: &str, start: &str, minutes: i64) -> EventInput {
@@ -464,4 +481,73 @@ async fn deleting_your_meeting_cancels_it_with_a_note() {
     service.delete_event(ours.id, EditScope::Occurrence, Some("Moving to next week".into())).await.unwrap();
     assert!(fake.calls.lock().unwrap().contains(&"cancel m2 Moving to next week".to_string()));
     assert!(cached(&service).await.is_empty());
+}
+
+/// An email in the Inbox carrying a meeting message.
+async fn meeting_email(store: &Store, remote_id: &str, ics: &str) -> i64 {
+    let inbox = Folder {
+        id: "inbox".into(),
+        name: "Inbox".into(),
+        delimiter: Some("/".into()),
+        special_use: Some("Inbox".into()),
+        unread_count: None,
+        total_count: None,
+        system: true,
+    };
+    store.replace_folders("a", &[inbox]).await.unwrap();
+    let msg = RemoteMessage {
+        remote_id: remote_id.into(),
+        subject: "Invitation".into(),
+        from_name: "Kim".into(),
+        from_address: "kim@other.example".into(),
+        date: "2026-11-29T10:00:00+00:00".into(),
+        flags: crate::types::Flags::default(),
+        has_attachments: true,
+        preview: String::new(),
+        internet_message_id: None,
+        categories: None,
+        conversation_id: None,
+        to: None,
+        cc: None,
+    };
+    let ids = store.upsert_remote("a", "inbox", &[msg]).await.unwrap();
+    let id = ids[0].1;
+    store.set_calendar_data(id, ics).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn emailed_invitations_are_shown_and_answered() {
+    let (service, fake, store) = setup_with_store().await;
+    let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:their-1\r\nDTSTART:20261210T150000Z\r\n\
+               DTEND:20261210T160000Z\r\nSUMMARY:Their meeting\r\nORGANIZER:mailto:kim@other.example\r\n\
+               ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:a@x.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let id = meeting_email(&store, "1", ics).await;
+    let invite = service.meeting_invite(id).await.unwrap().expect("a meeting email");
+    assert_eq!(invite.kind, InviteKind::Request);
+    assert!(!invite.in_calendar);
+    let event = invite.event.unwrap();
+    assert_eq!((event.id, event.title.as_str(), event.start.as_str()), (0, "Their meeting", "2026-12-10T15:00:00Z"));
+    assert_eq!(event.my_response, ResponseStatus::NotResponded);
+
+    let rsvp = RsvpInput { response: Rsvp::Accept, comment: String::new(), send: true, proposed_start: None, proposed_end: None };
+    service.respond_to_invite(id, rsvp).await.unwrap();
+    assert!(fake.calls.lock().unwrap().contains(&"invite main Their meeting Accept".to_string()), "into the main calendar");
+}
+
+#[tokio::test]
+async fn answers_to_your_meetings_are_recorded() {
+    let (service, fake, store) = setup_with_store().await;
+    let mine = meeting(&service, &fake, "m9", true).await;
+    let ics = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:m9\r\nDTSTART:20261209T150000Z\r\n\
+               ORGANIZER:mailto:a@x.example\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:sam@x.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let id = meeting_email(&store, "2", ics).await;
+    let invite = service.meeting_invite(id).await.unwrap().unwrap();
+    assert_eq!(invite.kind, InviteKind::Response);
+    assert!(invite.in_calendar);
+    assert_eq!(invite.event.unwrap().id, mine.id);
+    assert!(fake.calls.lock().unwrap().contains(&"reply main".to_string()));
+    // Not a meeting email: nothing.
+    let plain = meeting_email(&store, "3", "").await;
+    assert!(service.meeting_invite(plain).await.unwrap().is_none());
 }
