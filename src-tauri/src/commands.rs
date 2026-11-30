@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
-use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
+use tokushi_core::account::{presets, Account, AccountOptions, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::calendar::{
     Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput, EventPerson, FreeBusy, MeetingInvite, RsvpInput,
 };
@@ -36,8 +36,15 @@ pub fn account_presets() -> Vec<AccountPreset> {
 /// Browser sign-in to Outlook / Microsoft 365.
 #[tauri::command]
 #[specta::specta]
-pub async fn add_microsoft_account(app: AppHandle, sync_lookback: SyncLookback) -> Res<Account> {
-    oauth::add_microsoft_account(&app, sync_lookback).await
+pub async fn add_microsoft_account(app: AppHandle, sync_lookback: SyncLookback, use_mail: bool, use_calendar: bool) -> Res<Account> {
+    oauth::add_microsoft_account(&app, sync_lookback, use_mail, use_calendar).await
+}
+
+/// Name an account and choose what it's used for (mail, calendar).
+#[tauri::command]
+#[specta::specta]
+pub async fn set_account_options(state: State<'_, AppState>, account_id: String, options: AccountOptions) -> Res<Account> {
+    state.service.set_account_options(&account_id, options).await
 }
 
 /// Verify the IMAP/SMTP settings and add the account.

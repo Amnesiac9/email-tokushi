@@ -39,6 +39,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             add_password_account,
             reauthorize_microsoft,
             update_password,
+            set_account_options,
             set_calendar_url,
             remove_account,
             get_sync_settings,

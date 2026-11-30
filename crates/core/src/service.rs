@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::account::{Account, AuthKind, SyncLookback, SyncMode, SyncSettings};
+use crate::account::{Account, AccountOptions, AuthKind, SyncLookback, SyncMode, SyncSettings};
 use crate::calendar::sync::{sync_calendar_into_store, CalendarManager};
 use crate::calendar::{
     BusySlot, Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind,
@@ -168,11 +168,15 @@ impl MailService {
 
     async fn start_account(&self, account: &Account) -> ApiResult<()> {
         let provider = self.factory.create(account)?;
-        let calendar = self.factory.calendar(account, &provider);
+        let calendar = if account.use_calendar { self.factory.calendar(account, &provider) } else { None };
         if let Some(old) = self.providers.write().await.insert(account.id.clone(), provider.clone()) {
             old.close().await;
         }
-        self.sync.start(&account.id, provider).await;
+        if account.use_mail {
+            self.sync.start(&account.id, provider).await;
+        } else {
+            self.sync.stop(&account.id).await;
+        }
         match calendar {
             Some(calendar) => {
                 self.calendar_providers.write().await.insert(account.id.clone(), calendar.clone());
@@ -211,8 +215,11 @@ impl MailService {
 
     /// Persist a new account whose credentials are already stored, and start syncing it.
     pub async fn add_account(&self, account: Account, lookback: SyncLookback) -> ApiResult<Account> {
-        if self.store.account_by_email(&account.email).await?.is_some() {
-            return Err(ApiError::invalid(format!("{} is already added", account.email)));
+        if self.store.account_by_email(&account.email, account.provider).await?.is_some() {
+            return Err(already_added(&account.email, account.provider));
+        }
+        if !account.use_mail && !account.use_calendar {
+            return Err(ApiError::invalid("Use the account for mail, its calendar, or both"));
         }
         self.store.insert_account(&account).await?;
         self.store
@@ -235,8 +242,8 @@ impl MailService {
         if input.config.imap.host.trim().is_empty() || input.config.smtp.host.trim().is_empty() {
             return Err(ApiError::invalid("IMAP and SMTP servers are required"));
         }
-        if self.store.account_by_email(&email).await?.is_some() {
-            return Err(ApiError::invalid(format!("{email} is already added")));
+        if self.store.account_by_email(&email, input.provider).await?.is_some() {
+            return Err(already_added(&email, input.provider));
         }
 
         let mut config = input.config;
@@ -250,6 +257,9 @@ impl MailService {
             email,
             provider: input.provider,
             config,
+            label: None,
+            use_mail: input.use_mail,
+            use_calendar: input.use_calendar,
         };
 
         let key = password_key(&account.id);
@@ -294,6 +304,33 @@ impl MailService {
     pub async fn restart_account(&self, account_id: &str) -> ApiResult<()> {
         let account = self.account(account_id).await?;
         self.start_account(&account).await
+    }
+
+    /// Name the account, and choose whether its mail and calendars are used.
+    /// Turning one off forgets what was downloaded for it (nothing changes
+    /// on the server); turning it on syncs it again.
+    pub async fn set_account_options(&self, account_id: &str, options: AccountOptions) -> ApiResult<Account> {
+        if !options.use_mail && !options.use_calendar {
+            return Err(ApiError::invalid("Use the account for mail, its calendar, or both"));
+        }
+        let before = self.account(account_id).await?;
+        self.store.set_account_options(account_id, &options).await?;
+        if before.use_mail && !options.use_mail {
+            self.sync.stop(account_id).await;
+            self.store.clear_mail(account_id).await?;
+        }
+        if before.use_calendar && !options.use_calendar {
+            self.calendar_sync.stop(account_id).await;
+            self.calendar_providers.write().await.remove(account_id);
+            let _lock = self.store.lock_calendars(account_id).await;
+            self.store.replace_calendars(account_id, &[]).await?;
+        }
+        let account = self.account(account_id).await?;
+        if before.use_mail != account.use_mail || before.use_calendar != account.use_calendar {
+            self.start_account(&account).await?;
+            self.calendar_changed(account_id);
+        }
+        Ok(account)
     }
 
     pub async fn remove_account(&self, account_id: &str) -> ApiResult<()> {
@@ -819,17 +856,24 @@ impl MailService {
         let me = ical::Identity::new(&account.display_name, &account.email);
         let Some(parsed) = ical::parse_invite(&data, &me) else { return Ok(None) };
         let key = if parsed.occurrence.is_some() { parsed.event.remote_id.as_str() } else { parsed.uid.as_str() };
-        let events = self.store.events_by_remote(&account.id, key).await?;
+        // In this account's calendar, or another account's with the same
+        // address (a Microsoft calendar next to a Zoho mailbox).
+        let mut events = Vec::new();
+        for a in self.store.accounts_with_email(&account.email).await? {
+            if a.id == account.id || a.use_calendar {
+                events.extend(self.store.events_by_remote(&a.id, key).await?);
+            }
+        }
         let now = crate::store::utc_text(chrono::Utc::now());
         let found = events.iter().find(|e| e.end > now).or(events.last()).cloned();
         let series = parsed.series || events.iter().any(|e| e.series_id.as_deref() == Some(parsed.uid.as_str()));
         // Someone answered your meeting: record it (servers that schedule do it themselves).
         if let (InviteKind::Response, Some(e)) = (parsed.kind, &found) {
             if e.is_organizer {
-                if let Ok(calendar) = self.calendar_provider(&account.id).await {
+                if let Ok(calendar) = self.calendar_provider(&e.account_id).await {
                     match calendar.apply_reply(&e.calendar_id, &data).await {
                         Ok(true) => {
-                            let _ = self.resync_calendar(&account.id, &e.calendar_id).await;
+                            let _ = self.resync_calendar(&e.account_id, &e.calendar_id).await;
                         }
                         Ok(false) => {}
                         Err(err) => tracing::debug!(error = %format!("{err:#}"), "couldn't record the answer"),
@@ -852,6 +896,9 @@ impl MailService {
         let msg = self.cached(message_id).await?;
         let account_id = msg.summary.account_id.clone();
         let data = self.invite_data(&msg).await?.ok_or_else(|| ApiError::invalid("This email has no invitation"))?;
+        if !self.account(&account_id).await?.use_calendar {
+            return Err(ApiError::invalid("This account's calendar is turned off (Settings → the account → Use for)"));
+        }
         let provider = self.calendar_provider(&account_id).await?;
         let calendars = self.store.calendars(Some(&account_id)).await?;
         let calendar = calendars
@@ -2003,6 +2050,16 @@ mod tests;
 
 /// Editing a whole series from one occurrence: the series' first occurrence
 /// moves by as much as this one did, and takes the new length.
+fn already_added(email: &str, provider: crate::account::ProviderKind) -> ApiError {
+    let kind = match provider {
+        crate::account::ProviderKind::Outlook => "Microsoft",
+        crate::account::ProviderKind::Gmail => "Gmail",
+        crate::account::ProviderKind::Zoho => "Zoho",
+        crate::account::ProviderKind::Imap => "IMAP",
+    };
+    ApiError::invalid(format!("{email} is already added as a {kind} account"))
+}
+
 /// An event from an email (not in a calendar) shown like a cached one.
 fn transient_event(account_id: &str, e: crate::calendar::RemoteEvent) -> CalendarEvent {
     CalendarEvent {

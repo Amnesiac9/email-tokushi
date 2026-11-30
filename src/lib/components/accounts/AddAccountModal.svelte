@@ -1,5 +1,6 @@
 <script lang="ts">
   import Modal from '$lib/components/ui/Modal.svelte';
+  import ProviderIcon from '$lib/components/ui/ProviderIcon.svelte';
   import {
     api,
     errorMessage,
@@ -26,7 +27,6 @@
     { value: 'all',      label: 'All mail' },
   ];
 
-  const ICONS: Record<ProviderKind, string> = { outlook: '📨', gmail: '✉️', zoho: '📮', imap: '⚙️' };
 
   let presets  = $state<AccountPreset[]>([]);
   let preset   = $state<AccountPreset | null>(null);
@@ -42,6 +42,8 @@
   let username     = $state('');
   let imap         = $state<Endpoint>({ host: '', port: 993, security: 'tls' });
   let smtp         = $state<Endpoint>({ host: '', port: 465, security: 'tls' });
+  let useMail      = $state(true);
+  let useCalendar  = $state(true);
 
   $effect(() => {
     if (open && presets.length === 0) {
@@ -56,6 +58,7 @@
     displayName = email = password = username = '';
     lookback = '3_months';
     showAdvanced = false;
+    useMail = useCalendar = true;
   }
 
   function close() {
@@ -69,6 +72,9 @@
     error = null;
     imap = { ...p.config.imap };
     smtp = { ...p.config.smtp };
+    // Gmail's calendars need Sign in with Google (not yet).
+    useMail = true;
+    useCalendar = p.provider !== 'gmail';
     showAdvanced = p.provider === 'imap';
   }
 
@@ -92,7 +98,7 @@
     busy = true;
     error = null;
     try {
-      const account = await api.addMicrosoftAccount(lookback);
+      const account = await api.addMicrosoftAccount(lookback, useMail, useCalendar);
       reset();
       onadded(account);
     } catch (e) {
@@ -114,6 +120,8 @@
         password,
         config:        { imap, smtp, username: username.trim(), auth: 'password' },
         sync_lookback: lookback,
+        use_mail:      useMail,
+        use_calendar:  useCalendar,
       });
       reset();
       onadded(account);
@@ -128,8 +136,21 @@
 
   const canSubmit = $derived(
     !!preset && email.includes('@') && password.length > 0 && !!imap.host.trim() && !!smtp.host.trim() && !busy
+      && (useMail || useCalendar)
   );
 </script>
+
+{#snippet useFor(disabled: boolean)}
+  <fieldset class="use-for">
+    <legend>Use for</legend>
+    <label class="check"><input type="checkbox" bind:checked={useMail} {disabled} /> Mail</label>
+    <label class="check">
+      <input type="checkbox" bind:checked={useCalendar} disabled={disabled || preset?.provider === 'gmail'} /> Calendar
+    </label>
+    {#if !useMail && !useCalendar}<small class="help">Choose mail, calendar, or both.</small>{/if}
+    {#if !useMail}<small class="help">Its mail won't be downloaded; only its calendars show.</small>{/if}
+  </fieldset>
+{/snippet}
 
 <Modal {open} title={preset ? `Add ${preset.label}` : 'Add account'} onclose={close}>
   {#snippet body()}
@@ -137,7 +158,7 @@
       <div class="provider-grid">
         {#each presets as p (p.provider)}
           <button class="provider-card" type="button" onclick={() => choose(p)}>
-            <span class="provider-icon" aria-hidden="true">{ICONS[p.provider]}</span>
+            <ProviderIcon provider={p.provider} size={28} />
             <span class="provider-label">{p.label}</span>
           </button>
         {/each}
@@ -146,12 +167,15 @@
 
     {:else if preset.config.auth === 'microsoft'}
       <p class="lead">You'll sign in with Microsoft in your browser, then come back here.</p>
-      <label class="field">
-        <span>Keep mail on this device from</span>
-        <select class="input" bind:value={lookback} disabled={busy}>
-          {#each LOOKBACK_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
-        </select>
-      </label>
+      {@render useFor(busy)}
+      {#if useMail}
+        <label class="field">
+          <span>Keep mail on this device from</span>
+          <select class="input" bind:value={lookback} disabled={busy}>
+            {#each LOOKBACK_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+          </select>
+        </label>
+      {/if}
       {#if busy}
         <p class="waiting">Waiting for you to finish signing in in the browser…</p>
       {/if}
@@ -180,12 +204,15 @@
             </small>
           {/if}
         </label>
-        <label class="field">
-          <span>Keep mail on this device from</span>
-          <select class="input" bind:value={lookback}>
-            {#each LOOKBACK_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
-          </select>
-        </label>
+        {@render useFor(false)}
+        {#if useMail}
+          <label class="field">
+            <span>Keep mail on this device from</span>
+            <select class="input" bind:value={lookback}>
+              {#each LOOKBACK_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+            </select>
+          </label>
+        {/if}
 
         <button type="button" class="advanced-toggle" onclick={() => (showAdvanced = !showAdvanced)} aria-expanded={showAdvanced}>
           {showAdvanced ? '▾' : '▸'} Advanced: server settings
@@ -226,7 +253,7 @@
     {#if preset}
       <button class="btn" type="button" onclick={() => { preset = null; error = null; }} disabled={busy && preset.config.auth === 'password'}>Back</button>
       {#if preset.config.auth === 'microsoft'}
-        <button class="btn primary" type="button" onclick={signInWithMicrosoft} disabled={busy}>
+        <button class="btn primary" type="button" onclick={signInWithMicrosoft} disabled={busy || (!useMail && !useCalendar)}>
           {busy ? 'Signing in…' : 'Sign in with Microsoft'}
         </button>
       {:else}
@@ -270,7 +297,36 @@
     outline: none;
   }
 
-  .provider-icon { font-size: 18px; }
+  .use-for {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    margin: 0 0 12px;
+    padding: 0;
+    border: none;
+  }
+
+  .use-for legend {
+    float: left;
+    margin-right: 6px;
+    padding: 0;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+
+  .use-for .help {
+    flex-basis: 100%;
+  }
+
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+    cursor: pointer;
+  }
   .provider-label { font-weight: var(--weight-medium, 500); }
 
   .lead { margin: 0 0 12px; }

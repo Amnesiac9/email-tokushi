@@ -142,7 +142,7 @@
           </label>
         </form>
         {#if p.kind === 'create'}
-          <p class="fd-note">{p.folder ? `Inside ${p.folder.name}` : `At the top level of ${account?.email ?? 'the account'}`}</p>
+          <p class="fd-note">{p.folder ? `Inside ${p.folder.name}` : `At the top level of ${account ? accountStore.name(account) : 'the account'}`}</p>
         {/if}
       {:else if p.kind === 'move'}
         <div class="fd-targets" role="listbox" aria-label="Move to">

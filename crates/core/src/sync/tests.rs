@@ -136,6 +136,9 @@ async fn initial_sync_streams_batches_then_reconciles() {
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -207,6 +210,9 @@ async fn manual_accounts_sync_only_on_request() {
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -250,6 +256,9 @@ async fn pushed_inbox_changes_sync_the_inbox() {
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -291,6 +300,9 @@ async fn only_new_unread_recent_inbox_mail_is_announced() {
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();

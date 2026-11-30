@@ -94,7 +94,7 @@
 
     <span class="reply-from">
       <span class="reply-from-label">From</span>
-      {#if accountStore.accounts.length > 1}
+      {#if accountStore.mailAccounts.length > 1}
         <select
           class="reply-from-select"
           value={draft.accountId}
@@ -102,7 +102,7 @@
           onchange={(e) => draftStore.changeAccount(draft.id, (e.target as HTMLSelectElement).value)}
           title="Send from"
         >
-          {#each accountStore.accounts as account (account.id)}
+          {#each accountStore.mailAccounts as account (account.id)}
             <option value={account.id}>
               {account.display_name && account.display_name !== account.email
                 ? `${account.display_name} <${account.email}>`

@@ -66,6 +66,8 @@ export interface GeneralSettings {
   emailTheme:            EmailTheme;
   /** Switch between Mail and Calendar with the sidebar's title, or an icon bar down the left edge. */
   modeSwitcher:          'title' | 'rail';
+  /** Next to each account: its provider's logo, its first letter, or nothing. */
+  accountIcons:          'logos' | 'letters' | 'none';
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
   closeToTray:           boolean;
@@ -122,6 +124,7 @@ const DEFAULTS: StorageShape = {
     colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
     modeSwitcher:         'title',
+    accountIcons:         'logos',
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,

@@ -286,4 +286,7 @@ pub struct NewPasswordAccount {
     pub password:      String,
     pub config:        crate::account::ServerConfig,
     pub sync_lookback: crate::account::SyncLookback,
+    /// Sync its mail / its calendars.
+    pub use_mail:      bool,
+    pub use_calendar:  bool,
 }

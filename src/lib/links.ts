@@ -24,7 +24,7 @@ export function openEmailLink(href: string, accountId?: string, text = '') {
     return;
   }
   if (url.protocol === 'mailto:') {
-    const from = accountId ?? settingsStore.defaultAccountId ?? accountStore.accounts[0]?.id;
+    const from = accountId ?? settingsStore.defaultAccountId ?? accountStore.mailAccounts[0]?.id;
     if (!from) return;
     const param = (k: string) => url.searchParams.get(k) ?? '';
     draftStore.openNew(from, {

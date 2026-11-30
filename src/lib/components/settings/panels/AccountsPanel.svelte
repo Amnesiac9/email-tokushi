@@ -2,6 +2,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import AccountIcon from '$lib/components/ui/AccountIcon.svelte';
 
   function setInUnified(accountId: string, included: boolean) {
     const excluded = settingsStore.general.unifiedExcluded.filter(id => id !== accountId);
@@ -25,22 +26,22 @@
           value={settingsStore.defaultAccountId ?? ''}
           onchange={(e) => settingsStore.setDefaultAccount((e.target as HTMLSelectElement).value)}
         >
-          {#each accountStore.accounts as account}
-            <option value={account.id}>{account.email}</option>
+          {#each accountStore.mailAccounts as account}
+            <option value={account.id}>{accountStore.name(account)}</option>
           {/each}
         </select>
       </div>
     </div>
   </section>
 
-  {#if accountStore.accounts.length > 1}
+  {#if accountStore.mailAccounts.length > 1}
     <section class="setting-group">
       <h3 class="group-title">All Inboxes</h3>
       <p class="group-desc">Accounts whose Inbox appears in All Inboxes, at the top of Favorites.</p>
-      {#each accountStore.accounts as account (account.id)}
+      {#each accountStore.mailAccounts as account (account.id)}
         <div class="setting-row">
           <div class="setting-info">
-            <span class="setting-label">{account.email}</span>
+            <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="setting-control">
             <label class="settings-toggle">
@@ -57,21 +58,21 @@
     </section>
   {/if}
 
-  {#if accountStore.accounts.length > 0}
-    <section class="setting-group">
-      <h3 class="group-title">Accounts</h3>
+  <section class="setting-group">
+    <h3 class="group-title">Accounts</h3>
+    {#if accountStore.accounts.length > 0}
       <p class="group-desc">The order here is the sidebar's (you can also drag accounts there).</p>
       {#each accountStore.accounts as account, i (account.id)}
         <div class="setting-row account-link-row">
           <div class="setting-info">
-            <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-            <span class="setting-label">{account.email}</span>
+            <AccountIcon {account} size={18} />
+            <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="order-btns">
             <button
               class="order-btn"
               title="Move up"
-              aria-label="Move {account.email} up"
+              aria-label="Move {accountStore.name(account)} up"
               disabled={i === 0}
               onclick={() => accountStore.move(account.id, -1)}
             >
@@ -80,7 +81,7 @@
             <button
               class="order-btn"
               title="Move down"
-              aria-label="Move {account.email} down"
+              aria-label="Move {accountStore.name(account)} down"
               disabled={i === accountStore.accounts.length - 1}
               onclick={() => accountStore.move(account.id, 1)}
             >
@@ -98,8 +99,16 @@
           </button>
         </div>
       {/each}
-    </section>
-  {/if}
+    {/if}
+    <div class="add-row">
+      <button class="add-btn" type="button" onclick={() => uiStore.openAddAccount()}>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        Add account
+      </button>
+    </div>
+  </section>
 </div>
 
 <style>
@@ -109,26 +118,35 @@
     gap: 12px;
   }
 
+  .add-row {
+    padding-top: 12px;
+  }
+
+  .add-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .add-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
   .account-link-row .setting-info {
     flex-direction: row;
     align-items: center;
     gap: 10px;
   }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-  }
 
   .group-desc {
     margin: -4px 0 6px;

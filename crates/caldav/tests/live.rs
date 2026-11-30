@@ -148,7 +148,7 @@ async fn works_against_a_real_server() {
     let mut config = preset_config(ProviderKind::Imap);
     config.username = user.clone();
     config.calendar_url = Some(url);
-    let account = Account { id: "a".into(), email: "me@example.com".into(), display_name: "Me".into(), provider: ProviderKind::Imap, config };
+    let account = Account { id: "a".into(), email: "me@example.com".into(), display_name: "Me".into(), provider: ProviderKind::Imap, config, label: None, use_mail: true, use_calendar: true };
     let outbox = Arc::new(Outbox::default());
     let cal = CalDavCalendar::new(&account, Arc::new(Password(password)), outbox.clone());
 

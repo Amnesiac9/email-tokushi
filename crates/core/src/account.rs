@@ -84,6 +84,26 @@ pub struct Account {
     pub display_name: String,
     pub provider:     ProviderKind,
     pub config:       ServerConfig,
+    /// A name for the account, shown instead of the address.
+    pub label:        Option<String>,
+    /// Its mail is synced and shown.
+    pub use_mail:     bool,
+    /// Its calendars are synced and shown.
+    pub use_calendar: bool,
+}
+
+/// What an account is used for, and its name (Settings → the account).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AccountOptions {
+    pub label:        Option<String>,
+    pub use_mail:     bool,
+    pub use_calendar: bool,
+}
+
+impl Default for AccountOptions {
+    fn default() -> Self {
+        Self { label: None, use_mail: true, use_calendar: true }
+    }
 }
 
 /// Starting point for the add-account dialog.

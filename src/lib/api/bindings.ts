@@ -9,12 +9,14 @@ export const commands = {
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountPresets: (options?: InvokeOptions) => __TAURI_INVOKE<AccountPreset[]>("account_presets", undefined, options),
 	/**  Browser sign-in to Outlook / Microsoft 365. */
-	addMicrosoftAccount: (syncLookback: SyncLookback, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_microsoft_account", { syncLookback }, options),
+	addMicrosoftAccount: (syncLookback: SyncLookback, useMail: boolean, useCalendar: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_microsoft_account", { syncLookback, useMail, useCalendar }, options),
 	/**  Verify the IMAP/SMTP settings and add the account. */
 	addPasswordAccount: (input: NewPasswordAccount, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_password_account", { input }, options),
 	/**  Sign in again to a Microsoft account (expired session or new permissions). */
 	reauthorizeMicrosoft: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reauthorize_microsoft", { accountId }, options),
 	updatePassword: (accountId: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_password", { accountId, password }, options),
+	/**  Name an account and choose what it's used for (mail, calendar). */
+	setAccountOptions: (accountId: string, options: AccountOptions, _options?: InvokeOptions) => __TAURI_INVOKE<Account>("set_account_options", { accountId, options }, _options),
 	/**  Where an account's calendars are (CalDAV URLs); empty finds them automatically. */
 	setCalendarUrl: (accountId: string, url: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_url", { accountId, url }, options),
 	removeAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_account", { accountId }, options),
@@ -197,6 +199,19 @@ export type Account = {
 	display_name: string,
 	provider: ProviderKind,
 	config: ServerConfig,
+	/**  A name for the account, shown instead of the address. */
+	label: string | null,
+	/**  Its mail is synced and shown. */
+	use_mail: boolean,
+	/**  Its calendars are synced and shown. */
+	use_calendar: boolean,
+};
+
+/**  What an account is used for, and its name (Settings → the account). */
+export type AccountOptions = {
+	label: string | null,
+	use_mail: boolean,
+	use_calendar: boolean,
 };
 
 /**  Starting point for the add-account dialog. */
@@ -632,6 +647,9 @@ export type NewPasswordAccount = {
 	password: string,
 	config: ServerConfig,
 	sync_lookback: SyncLookback,
+	/**  Sync its mail / its calendars. */
+	use_mail: boolean,
+	use_calendar: boolean,
 };
 
 /**

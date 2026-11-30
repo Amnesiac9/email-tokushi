@@ -14,6 +14,8 @@
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import AnswerDialog from '../calendar/AnswerDialog.svelte';
   import ReminderStack from '../calendar/ReminderStack.svelte';
+  import AddAccountModal from '../accounts/AddAccountModal.svelte';
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { reminderStore } from '$lib/stores/reminders.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -24,13 +26,25 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { onMount } from 'svelte';
-  import { api, type OpenRequest } from '$lib/api';
+  import { api, type Account, type OpenRequest } from '$lib/api';
   import { openFolder } from '../sidebar/openFolder';
+
+  /** A new account (from the sidebar or Settings): start showing it. */
+  async function onAccountAdded(account: Account) {
+    uiStore.closeAddAccount();
+    accountStore.addAccount(account);
+    await syncStore.addAccount(account.id);
+    if (account.use_mail) {
+      await folderStore.load(account.id);
+      messageFlagsStore.loadServerTagDefs(account.id);
+    }
+    if (account.use_calendar) calendarStore.reload().catch(e => console.error('Calendars failed to load:', e));
+  }
 
   onMount(async () => {
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
-      settingsStore.init(accountStore.accounts[0].id);
+      settingsStore.init((accountStore.mailAccounts[0] ?? accountStore.accounts[0]).id);
     }
     // Always subscribe, so accounts added later still get live sync updates.
     await syncStore.init(accountStore.accounts.map(a => a.id));
@@ -78,7 +92,7 @@
   // Load every account's saved drafts (All Inboxes shows several accounts).
   const loadedDrafts = new Set<string>();
   $effect(() => {
-    for (const a of accountStore.accounts) {
+    for (const a of accountStore.mailAccounts) {
       if (loadedDrafts.has(a.id)) continue;
       loadedDrafts.add(a.id);
       draftStore.loadForAccount(a.id);
@@ -124,18 +138,6 @@
     <SettingsPage />
   {/if}
 
-  <!-- Floating expand handle — only visible when the sidebar is collapsed -->
-  {#if uiStore.sidebarCollapsed && uiStore.mode === 'mail'}
-    <button
-      class="sidebar-revive-btn"
-      onclick={() => uiStore.toggleSidebar()}
-      title="Show sidebar"
-    >
-      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-        <path d="M9 18l6-6-6-6"/>
-      </svg>
-    </button>
-  {/if}
 </div>
 
 <ContextMenu />
@@ -146,30 +148,8 @@
   <AnswerDialog />
 {/if}
 <ReminderStack />
+<AddAccountModal open={uiStore.addingAccount} onclose={() => uiStore.closeAddAccount()} onadded={onAccountAdded} />
 
 <style>
-  .sidebar-revive-btn {
-    position: absolute;
-    left: var(--rail-w);
-    top: 10px;        /* vertically centred inside the 48px sidebar toolbar */
-    width: 18px;
-    height: 28px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-muted);
-    border-left: none;
-    border-radius: 0 6px 6px 0;
-    color: var(--text-secondary);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 20;
-    padding: 0;
-    transition: background 80ms, color 80ms;
-  }
 
-  .sidebar-revive-btn:hover {
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-  }
 </style>

@@ -44,7 +44,61 @@ impl Store {
 
     async fn migrate(pool: &SqlitePool) -> Result<()> {
         sqlx::migrate!("./migrations").run(pool).await?;
+        Self::unique_by_address_and_kind(pool).await?;
         Ok(())
+    }
+
+    /// Accounts were unique by address; an address may now be added once per
+    /// kind of account (a Zoho mailbox and a Microsoft account sharing an
+    /// address).  SQLite can't drop a UNIQUE constraint, so the table is
+    /// rebuilt, with foreign keys off so the tables referencing it aren't
+    /// emptied.  That can't happen inside a transaction, which is how
+    /// migrations run, so it's done here, once.
+    async fn unique_by_address_and_kind(pool: &SqlitePool) -> Result<()> {
+        let (sql,): (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'accounts'")
+            .fetch_one(pool)
+            .await?;
+        if sql.contains("UNIQUE (email, provider)") {
+            return Ok(());
+        }
+        let mut conn = pool.acquire().await?;
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await?;
+        let rebuilt = async {
+            let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+            sqlx::query(
+                "CREATE TABLE accounts_new (
+                    id           TEXT PRIMARY KEY,
+                    email        TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+                    provider     TEXT NOT NULL DEFAULT 'outlook',
+                    config       TEXT,
+                    label        TEXT,
+                    use_mail     INTEGER NOT NULL DEFAULT 1,
+                    use_calendar INTEGER NOT NULL DEFAULT 1,
+                    UNIQUE (email, provider)
+                )",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO accounts_new (id, email, display_name, created_at, provider, config, label, use_mail, use_calendar)
+                 SELECT id, email, display_name, created_at, provider, config, label, use_mail, use_calendar FROM accounts",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DROP TABLE accounts").execute(&mut *tx).await?;
+            sqlx::query("ALTER TABLE accounts_new RENAME TO accounts").execute(&mut *tx).await?;
+            let broken: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check").fetch_all(&mut *tx).await?;
+            if !broken.is_empty() {
+                anyhow::bail!("rebuilding accounts broke references from {broken:?}");
+            }
+            tx.commit().await?;
+            anyhow::Ok(())
+        }
+        .await;
+        sqlx::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await?;
+        rebuilt
     }
 
     /// Fresh in-memory database with all migrations applied.

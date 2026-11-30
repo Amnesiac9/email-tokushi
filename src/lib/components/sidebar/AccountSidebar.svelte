@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccountIcon from '../ui/AccountIcon.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
@@ -12,13 +13,10 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
-  import UpdateNotice from './UpdateNotice.svelte';
+  import SidebarFooter from '../layout/SidebarFooter.svelte';
   import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import { followRenames } from '$lib/folderActions';
   import type { Account } from '$lib/api';
-
-  let showAddAccount = $state(false);
 
   function openNewEmail() {
     // All Inboxes spans accounts: new mail comes from the default one.
@@ -32,7 +30,7 @@
   // ── Each account's folders (Favorites needs them all) ────────────────────
   const started = new Set<string>();
   $effect(() => {
-    for (const a of accountStore.accounts) {
+    for (const a of accountStore.mailAccounts) {
       if (started.has(a.id)) continue;
       started.add(a.id);
       if (!folderStore.folderCache[a.id]) folderStore.load(a.id);
@@ -47,14 +45,6 @@
   function toggleAccount(accountId: string) {
     folderStore.toggleMoreExpanded(accountId);
     if (!folderStore.folderCache[accountId]) folderStore.load(accountId);
-  }
-
-  async function onAccountAdded(account: Account) {
-    showAddAccount = false;
-    accountStore.addAccount(account);
-    await syncStore.addAccount(account.id);
-    await folderStore.load(account.id);
-    messageFlagsStore.loadServerTagDefs(account.id);
   }
 
   $effect(() => {
@@ -107,8 +97,9 @@
     e.preventDefault();
     const from = draggingAccount;
     if (from && accountDrop) {
-      const i = accountStore.accounts.findIndex(a => a.id === id);
-      const before = accountDrop.pos === 'before' ? id : (accountStore.accounts[i + 1]?.id ?? null);
+      const shown = accountStore.mailAccounts;
+      const i = shown.findIndex(a => a.id === id);
+      const before = accountDrop.pos === 'before' ? id : (shown[i + 1]?.id ?? null);
       if (before !== from) accountStore.reorder(from, before);
     }
     accountDragEnd();
@@ -135,26 +126,17 @@
         <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
       </svg>
     </button>
-    <button
-      class="icon-btn"
-      title="Collapse sidebar"
-      onclick={() => uiStore.toggleSidebar()}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M15 18l-6-6 6-6"/>
-      </svg>
-    </button>
   </div>
 </div>
 
 <!-- ── Account list ────────────────────────────────────────────────────────── -->
 <div class="account-list">
 
-  {#if accountStore.accounts.length > 0}
+  {#if accountStore.mailAccounts.length > 0}
     <FavoritesSection />
   {/if}
 
-  {#each accountStore.accounts as account (account.id)}
+  {#each accountStore.mailAccounts as account (account.id)}
     {@const isExpanded = isOpen(account.id)}
     {@const loading    = folderStore.folderLoadingCache[account.id] ?? false}
     {@const folders    = folderStore.folderCache[account.id] ?? []}
@@ -183,8 +165,8 @@
           onclick={() => toggleAccount(account.id)}
           title={account.email}
         >
-          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-          <span class="acct-email">{account.email}</span>
+          <AccountIcon {account} />
+          <span class="acct-email">{accountStore.name(account)}</span>
           <svg
             width="10" height="10" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2.5"
@@ -252,38 +234,13 @@
 
   {#if accountStore.accounts.length === 0}
     <p class="no-accounts">No accounts yet.<br>Add one below.</p>
+  {:else if accountStore.mailAccounts.length === 0}
+    <p class="no-accounts">No accounts are used for mail.</p>
   {/if}
 
 </div>
 
-<!-- ── Footer: settings + add account ─────────────────────────────────────── -->
-<div class="sidebar-footer">
-  <UpdateNotice />
-  <div class="footer-actions">
-    <button
-      class="icon-btn settings-cog-btn"
-      title="Settings"
-      onclick={() => uiStore.openSettings()}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-    </button>
-    <button
-      class="add-account-btn"
-      onclick={() => (showAddAccount = true)}
-      type="button"
-    >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 5v14M5 12h14"/>
-      </svg>
-      Add account
-    </button>
-  </div>
-</div>
-
-<AddAccountModal open={showAddAccount} onclose={() => (showAddAccount = false)} onadded={onAccountAdded} />
+<SidebarFooter />
 
 <style>
   /* ── Reordering accounts ── */
@@ -451,21 +408,6 @@
   }
   .acct-sync-btn:disabled { cursor: default; }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-    line-height: 1;
-  }
 
   .acct-email {
     flex: 1;
@@ -498,52 +440,4 @@
     line-height: 1.6;
   }
 
-  /* ── Footer ── */
-  .sidebar-footer {
-    padding: 8px;
-    border-top: 1px solid var(--border-subtle);
-    flex-shrink: 0;
-  }
-
-  .footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .settings-cog-btn {
-    flex-shrink: 0;
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
-    border: 1px solid var(--border-muted);
-  }
-
-  .settings-cog-btn:hover {
-    background: var(--bg-overlay);
-    color: var(--text-secondary);
-    border-color: var(--border-muted);
-  }
-
-  .add-account-btn {
-    flex: 1;
-    padding: 7px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-muted);
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-    cursor: pointer;
-    font-family: inherit;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    justify-content: center;
-    transition: background 80ms, color 80ms;
-  }
-  .add-account-btn:hover:not(:disabled) {
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-  }
-  .add-account-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

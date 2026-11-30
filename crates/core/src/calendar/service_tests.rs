@@ -262,6 +262,9 @@ async fn setup_with_store() -> (MailService, Arc<FakeCalendars>, Store) {
         display_name: "A".into(),
         provider: ProviderKind::Outlook,
         config: preset_config(ProviderKind::Outlook),
+        label: None,
+        use_mail: true,
+        use_calendar: true,
     };
     store.insert_account(&account).await.unwrap();
     let fake = Arc::new(FakeCalendars::default());
@@ -485,6 +488,10 @@ async fn deleting_your_meeting_cancels_it_with_a_note() {
 
 /// An email in the Inbox carrying a meeting message.
 async fn meeting_email(store: &Store, remote_id: &str, ics: &str) -> i64 {
+    meeting_email_in(store, "a", remote_id, ics).await
+}
+
+async fn meeting_email_in(store: &Store, account_id: &str, remote_id: &str, ics: &str) -> i64 {
     let inbox = Folder {
         id: "inbox".into(),
         name: "Inbox".into(),
@@ -494,7 +501,7 @@ async fn meeting_email(store: &Store, remote_id: &str, ics: &str) -> i64 {
         total_count: None,
         system: true,
     };
-    store.replace_folders("a", &[inbox]).await.unwrap();
+    store.replace_folders(account_id, &[inbox]).await.unwrap();
     let msg = RemoteMessage {
         remote_id: remote_id.into(),
         subject: "Invitation".into(),
@@ -510,7 +517,7 @@ async fn meeting_email(store: &Store, remote_id: &str, ics: &str) -> i64 {
         to: None,
         cc: None,
     };
-    let ids = store.upsert_remote("a", "inbox", &[msg]).await.unwrap();
+    let ids = store.upsert_remote(account_id, "inbox", &[msg]).await.unwrap();
     let id = ids[0].1;
     store.set_calendar_data(id, ics).await.unwrap();
     id
@@ -550,4 +557,53 @@ async fn answers_to_your_meetings_are_recorded() {
     // Not a meeting email: nothing.
     let plain = meeting_email(&store, "3", "").await;
     assert!(service.meeting_invite(plain).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn invitations_are_found_in_another_account_with_the_same_address() {
+    let (service, fake, store) = setup_with_store().await;
+    let theirs = meeting(&service, &fake, "m7", false).await;
+    // A Zoho mailbox with the same address as the Microsoft account "a".
+    let zoho = Account {
+        id: "z".into(),
+        email: "A@x.example".into(),
+        display_name: "A".into(),
+        provider: ProviderKind::Zoho,
+        config: preset_config(ProviderKind::Zoho),
+        label: None,
+        use_mail: true,
+        use_calendar: false,
+    };
+    store.insert_account(&zoho).await.unwrap();
+    let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:m7\r\nDTSTART:20261209T150000Z\r\n\
+               SUMMARY:Planning\r\nORGANIZER:mailto:sam@x.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let id = meeting_email_in(&store, "z", "1", ics).await;
+    let invite = service.meeting_invite(id).await.unwrap().unwrap();
+    assert!(invite.in_calendar);
+    assert_eq!(invite.event.unwrap().id, theirs.id);
+    // Answering into the Zoho account's own calendar needs it turned on.
+    let rsvp = RsvpInput { response: Rsvp::Accept, comment: String::new(), send: true, proposed_start: None, proposed_end: None };
+    let err = service.respond_to_invite(id, rsvp).await.unwrap_err();
+    assert!(err.message.contains("turned off"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn turning_an_accounts_calendar_off_and_on() {
+    let (service, _fake) = setup().await;
+    let off = crate::account::AccountOptions { label: Some("Teams".into()), use_mail: true, use_calendar: false };
+    let account = service.set_account_options("a", off).await.unwrap();
+    assert_eq!((account.label.as_deref(), account.use_calendar), (Some("Teams"), false));
+    assert!(service.calendars().await.unwrap().is_empty(), "its calendars are gone");
+    assert!(service.calendar_statuses().await.unwrap().is_empty());
+    let neither = crate::account::AccountOptions { label: None, use_mail: false, use_calendar: false };
+    assert!(service.set_account_options("a", neither).await.is_err(), "an account is used for something");
+
+    service.set_account_options("a", crate::account::AccountOptions::default()).await.unwrap();
+    for _ in 0..200 {
+        if service.calendars().await.unwrap().len() == 3 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the calendars didn't come back");
 }

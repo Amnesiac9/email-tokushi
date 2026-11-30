@@ -8,8 +8,22 @@ class AccountStore {
   loading         = $state(false);
   error           = $state<string | null>(null);
 
+  /** Accounts used for mail (mail sidebar, All Inboxes, From, notifications). */
+  mailAccounts = $derived(this.accounts.filter(a => a.use_mail));
+  /** Accounts whose calendars are used. */
+  calendarAccounts = $derived(this.accounts.filter(a => a.use_calendar));
+
   get activeAccount(): Account | undefined {
     return this.accounts.find(a => a.id === this.activeAccountId);
+  }
+
+  /** What to call an account: its name if it has one, else its address. */
+  name(account: Account | undefined): string {
+    return account?.label?.trim() || account?.email || '';
+  }
+
+  nameOf(accountId: string): string {
+    return this.name(this.accounts.find(a => a.id === accountId));
   }
 
   /**
@@ -18,9 +32,12 @@ class AccountStore {
    * accounts share a domain.
    */
   label(accountId: string): string {
-    const email = this.accounts.find(a => a.id === accountId)?.email ?? '';
+    const account = this.accounts.find(a => a.id === accountId);
+    if (account?.label?.trim()) return account.label.trim();
+    const email = account?.email ?? '';
     const domain = email.split('@')[1]?.toLowerCase() ?? '';
-    const shared = this.accounts.filter(a => a.email.split('@')[1]?.toLowerCase() === domain).length > 1;
+    // Mail views use this, so only mail accounts count.
+    const shared = this.mailAccounts.filter(a => a.email.split('@')[1]?.toLowerCase() === domain).length > 1;
     if (!domain || shared) return email;
     const parts = domain.split('.');
     return parts.length > 1 ? parts.slice(0, -1).join('.') : domain;
@@ -31,8 +48,8 @@ class AccountStore {
     this.error = null;
     try {
       this.accounts = this.sorted(await api.listAccounts());
-      if (this.accounts.length > 0 && !this.activeAccountId) {
-        this.activeAccountId = this.accounts[0].id;
+      if (this.mailAccounts.length > 0 && !this.activeAccountId) {
+        this.activeAccountId = this.mailAccounts[0].id;
       }
     } catch (e) {
       this.error = String(e);
@@ -62,24 +79,30 @@ class AccountStore {
     writePref(PREF_ACCOUNT_ORDER, rest.map(a => a.id));
   }
 
-  /** Move an account up (-1) or down (+1) one place. */
-  move(id: string, by: -1 | 1) {
-    const i = this.accounts.findIndex(a => a.id === id);
+  /** Move an account up (-1) or down (+1) one place among `among` (the
+   *  accounts a list shows; all of them by default). */
+  move(id: string, by: -1 | 1, among: Account[] = this.accounts) {
+    const i = among.findIndex(a => a.id === id);
     const j = i + by;
-    if (i === -1 || j < 0 || j >= this.accounts.length) return;
-    const before = by < 0 ? this.accounts[j].id : (this.accounts[j + 1]?.id ?? null);
+    if (i === -1 || j < 0 || j >= among.length) return;
+    const before = by < 0 ? among[j].id : (among[j + 1]?.id ?? null);
     this.reorder(id, before);
+  }
+
+  /** The account as changed (name, what it's used for). */
+  update(account: Account) {
+    this.accounts = this.accounts.map(a => (a.id === account.id ? account : a));
   }
 
   addAccount(account: Account) {
     this.accounts = [...this.accounts, account];
-    this.activeAccountId = account.id;
+    if (account.use_mail) this.activeAccountId = account.id;
   }
 
   removeAccount(id: string) {
     this.accounts = this.accounts.filter(a => a.id !== id);
     if (this.activeAccountId === id) {
-      this.activeAccountId = this.accounts[0]?.id ?? null;
+      this.activeAccountId = this.mailAccounts[0]?.id ?? null;
     }
   }
 }
