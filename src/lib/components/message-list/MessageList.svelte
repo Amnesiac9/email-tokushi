@@ -15,10 +15,11 @@
   import { clock } from '$lib/stores/clock.svelte';
   import { groupMessages, type MessageGroup } from '$lib/messageList';
   import type { ListFilter } from '$lib/stores/messages.svelte';
-  import type { MessageSort, MessageSummary } from '$lib/api';
+  import { api, type MessageSort, type MessageSummary } from '$lib/api';
   import { tick, untrack } from 'svelte';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { messageMenu } from '$lib/menus';
+  import Icon from '../ui/Icon.svelte';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -97,6 +98,30 @@
 
   /** Download progress while this folder's mail is still arriving. */
   const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
+
+  // ── Sync now (the open folder, or every Inbox in All Inboxes) ───────────
+  /** The folders the list shows. */
+  const shownFolders = $derived(
+    folderStore.unified
+      ? folderStore.unifiedSources
+      : aid && folder ? [{ account_id: aid, folder_id: folder }] : [],
+  );
+  let syncPressed = $state(false);
+  const syncingHere = $derived(
+    syncPressed || shownFolders.some(f => {
+      const s = syncStore.statuses[f.account_id];
+      return s?.state === 'syncing' && s.folder_id === f.folder_id;
+    }),
+  );
+
+  function syncShown() {
+    for (const f of shownFolders) {
+      api.syncNow(f.account_id, f.folder_id).catch(e => console.error('Sync failed:', e));
+    }
+    // Spin at least a moment, so the click is seen even when nothing's new.
+    syncPressed = true;
+    setTimeout(() => (syncPressed = false), 900);
+  }
 
   // ── Sort / filter popovers ───────────────────────────────────────────────
   const sortOptions: { value: MessageSort; label: string }[] = [
@@ -241,6 +266,18 @@
 
 <div class="message-list-header">
   <span class="list-title">{messageStore.searching ? 'Search results' : folderStore.activeFolderName}</span>
+  {#if !messageStore.searching && shownFolders.length > 0}
+    <button
+      type="button"
+      class="tool-btn sync-btn"
+      class:syncing={syncingHere}
+      title="Sync now"
+      aria-label="Sync now"
+      onclick={syncShown}
+    >
+      <Icon name="refresh" size={13} />
+    </button>
+  {/if}
   {#if progress}
     <span class="sync-progress" title="Downloading mail">
       <svg class="spin" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -627,6 +664,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+
+  .sync-btn {
+    flex-shrink: 0;
+    margin-left: -4px;
+  }
+
+  .sync-btn.syncing :global(svg) {
+    animation: spin 0.9s linear infinite;
   }
 
   .list-tools {

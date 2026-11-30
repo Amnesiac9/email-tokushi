@@ -11,6 +11,7 @@
   import { sameDay } from '$lib/calendar/dates';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import SidebarFooter from '../layout/SidebarFooter.svelte';
 
   const byAccount = $derived(
     accountStore.calendarAccounts.map(account => ({
@@ -130,7 +131,7 @@
           aria-expanded={open}
           onclick={() => calendarStore.toggleCollapsed(account.id)}
         >
-          <ProviderIcon provider={account.provider} size={18} />
+          <ProviderIcon provider={account.provider} />
           <span class="acct-email">{accountStore.name(account)}</span>
           <span class="acct-chevron" class:closed={!open}><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
         </button>
@@ -208,6 +209,8 @@
   {/if}
 </div>
 
+<SidebarFooter />
+
 <style>
   .cal-side-head {
     display: flex;
@@ -257,8 +260,8 @@
     padding: 6px 6px 16px;
   }
 
-  .acct {
-    padding-top: 8px;
+  .acct + .acct {
+    padding-top: 6px;
   }
 
   .acct-head {
@@ -273,7 +276,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     height: 28px;
     padding: 0 6px;
     border: none;
@@ -281,7 +284,8 @@
     background: transparent;
     color: var(--text-primary);
     font: inherit;
-    font-size: 12.5px;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
     text-align: left;
     cursor: pointer;
   }
@@ -341,19 +345,21 @@
     to { transform: rotate(360deg); }
   }
 
+  /* Lined up with the mail sidebar's folders (icon, then name). */
   .cal-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-height: 28px;
-    padding: 3px 8px;
+    gap: 7px;
+    width: calc(100% - 20px);
+    min-height: 24px;
+    margin: 1px 0 1px 20px;
+    padding: 3px 8px 3px 4px;
     border: none;
     border-radius: 6px;
     background: transparent;
     color: var(--text-primary);
     font: inherit;
-    font-size: 12.5px;
+    font-size: var(--text-sm);
     text-align: left;
     cursor: pointer;
   }

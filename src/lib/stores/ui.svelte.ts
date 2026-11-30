@@ -47,6 +47,8 @@ class UIStore {
   mode = $state<AppMode>('mail');
 
   settingsOpen = $state(false);
+  /** The Add account dialog is open. */
+  addingAccount = $state(false);
   settingsNav  = $state<SettingsNav>({ type: 'general', category: 'reading' });
 
   resizeSidebar(delta: number) {
@@ -76,6 +78,14 @@ class UIStore {
 
   closeSettings() {
     this.settingsOpen = false;
+  }
+
+  openAddAccount() {
+    this.addingAccount = true;
+  }
+
+  closeAddAccount() {
+    this.addingAccount = false;
   }
 
   navigateSettings(nav: SettingsNav) {

@@ -58,9 +58,9 @@
     </section>
   {/if}
 
-  {#if accountStore.accounts.length > 0}
-    <section class="setting-group">
-      <h3 class="group-title">Accounts</h3>
+  <section class="setting-group">
+    <h3 class="group-title">Accounts</h3>
+    {#if accountStore.accounts.length > 0}
       <p class="group-desc">The order here is the sidebar's (you can also drag accounts there).</p>
       {#each accountStore.accounts as account, i (account.id)}
         <div class="setting-row account-link-row">
@@ -99,8 +99,16 @@
           </button>
         </div>
       {/each}
-    </section>
-  {/if}
+    {/if}
+    <div class="add-row">
+      <button class="add-btn" type="button" onclick={() => uiStore.openAddAccount()}>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        Add account
+      </button>
+    </div>
+  </section>
 </div>
 
 <style>
@@ -108,6 +116,29 @@
 
   .account-link-row {
     gap: 12px;
+  }
+
+  .add-row {
+    padding-top: 12px;
+  }
+
+  .add-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .add-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
   }
 
   .account-link-row .setting-info {

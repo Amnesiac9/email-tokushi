@@ -13,13 +13,10 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import AddAccountModal from '$lib/components/accounts/AddAccountModal.svelte';
-  import UpdateNotice from './UpdateNotice.svelte';
+  import SidebarFooter from '../layout/SidebarFooter.svelte';
   import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import { followRenames } from '$lib/folderActions';
   import type { Account } from '$lib/api';
-
-  let showAddAccount = $state(false);
 
   function openNewEmail() {
     // All Inboxes spans accounts: new mail comes from the default one.
@@ -48,14 +45,6 @@
   function toggleAccount(accountId: string) {
     folderStore.toggleMoreExpanded(accountId);
     if (!folderStore.folderCache[accountId]) folderStore.load(accountId);
-  }
-
-  async function onAccountAdded(account: Account) {
-    showAddAccount = false;
-    accountStore.addAccount(account);
-    await syncStore.addAccount(account.id);
-    await folderStore.load(account.id);
-    messageFlagsStore.loadServerTagDefs(account.id);
   }
 
   $effect(() => {
@@ -260,37 +249,11 @@
 
 </div>
 
-<!-- ── Footer: settings + add account ─────────────────────────────────────── -->
-<div class="sidebar-footer">
-  <UpdateNotice />
-  <div class="footer-actions">
-    <button
-      class="icon-btn settings-cog-btn"
-      title="Settings"
-      onclick={() => uiStore.openSettings()}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-    </button>
-    <button
-      class="add-account-btn"
-      onclick={() => (showAddAccount = true)}
-      type="button"
-    >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 5v14M5 12h14"/>
-      </svg>
-      Add account
-    </button>
-  </div>
-</div>
-
-<AddAccountModal open={showAddAccount} onclose={() => (showAddAccount = false)} onadded={onAccountAdded} />
+<SidebarFooter />
 
 <style>
   /* ── Reordering accounts ── */
+  .account-section + .account-section { padding-top: 6px; }
   .account-section.acct-dragging { opacity: 0.4; }
   .account-section.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
   .account-section.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
@@ -347,30 +310,33 @@
     flex: 1;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 6px 0 4px;
+    /* Same as the calendar's account list. */
+    padding: 6px 6px 16px;
   }
 
   /* ── Individual account section ── */
   .account-header-row {
     display: flex;
     align-items: center;
-    padding-right: 4px;
+    gap: 4px;
+    padding: 0 4px 2px 0;
   }
 
   .account-header {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     flex: 1;
     min-width: 0;
-    padding: 4px 4px 4px 8px;
+    height: 28px;
+    padding: 0 6px;
     border: none;
     background: transparent;
     cursor: pointer;
     text-align: left;
     color: var(--text-primary);
     font-family: var(--font-sans);
-    border-radius: 5px;
+    border-radius: 6px;
     transition: background 80ms;
   }
   .account-header:hover { background: var(--bg-overlay); }
@@ -462,7 +428,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-weight: var(--weight-medium);
   }
 
@@ -487,52 +453,4 @@
     line-height: 1.6;
   }
 
-  /* ── Footer ── */
-  .sidebar-footer {
-    padding: 8px;
-    border-top: 1px solid var(--border-subtle);
-    flex-shrink: 0;
-  }
-
-  .footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .settings-cog-btn {
-    flex-shrink: 0;
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
-    border: 1px solid var(--border-muted);
-  }
-
-  .settings-cog-btn:hover {
-    background: var(--bg-overlay);
-    color: var(--text-secondary);
-    border-color: var(--border-muted);
-  }
-
-  .add-account-btn {
-    flex: 1;
-    padding: 7px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border-muted);
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-    cursor: pointer;
-    font-family: inherit;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    justify-content: center;
-    transition: background 80ms, color 80ms;
-  }
-  .add-account-btn:hover:not(:disabled) {
-    background: var(--bg-overlay);
-    color: var(--text-primary);
-  }
-  .add-account-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

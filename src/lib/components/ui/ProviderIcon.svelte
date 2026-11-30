@@ -65,9 +65,10 @@
     justify-content: center;
     flex-shrink: 0;
     border-radius: 50%;
-    background: var(--provider-bg, #ffffff);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-secondary);
+    /* The same quiet circle the account letters had. */
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
     line-height: 1;
   }
 </style>

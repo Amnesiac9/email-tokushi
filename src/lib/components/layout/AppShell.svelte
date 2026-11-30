@@ -14,6 +14,8 @@
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import AnswerDialog from '../calendar/AnswerDialog.svelte';
   import ReminderStack from '../calendar/ReminderStack.svelte';
+  import AddAccountModal from '../accounts/AddAccountModal.svelte';
+  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { reminderStore } from '$lib/stores/reminders.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -24,8 +26,20 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { onMount } from 'svelte';
-  import { api, type OpenRequest } from '$lib/api';
+  import { api, type Account, type OpenRequest } from '$lib/api';
   import { openFolder } from '../sidebar/openFolder';
+
+  /** A new account (from the sidebar or Settings): start showing it. */
+  async function onAccountAdded(account: Account) {
+    uiStore.closeAddAccount();
+    accountStore.addAccount(account);
+    await syncStore.addAccount(account.id);
+    if (account.use_mail) {
+      await folderStore.load(account.id);
+      messageFlagsStore.loadServerTagDefs(account.id);
+    }
+    if (account.use_calendar) calendarStore.reload().catch(e => console.error('Calendars failed to load:', e));
+  }
 
   onMount(async () => {
     await accountStore.load();
@@ -146,6 +160,7 @@
   <AnswerDialog />
 {/if}
 <ReminderStack />
+<AddAccountModal open={uiStore.addingAccount} onclose={() => uiStore.closeAddAccount()} onadded={onAccountAdded} />
 
 <style>
   .sidebar-revive-btn {
