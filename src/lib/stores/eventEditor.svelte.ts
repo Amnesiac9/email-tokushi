@@ -12,6 +12,7 @@ import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { undoStore } from '$lib/stores/undo.svelte';
+import { SvelteMap } from 'svelte/reactivity';
 
 /** The form's fields.  Dates and times are wall-clock in `timeZone`. */
 export interface EventDraft {
@@ -75,6 +76,8 @@ export interface Ask {
 export interface Answer {
   event:   CalendarEvent;
   rsvp:    RsvpInput;
+  /** An invitation not in your calendar yet: the email it came in. */
+  messageId: number | null;
   /** The whole series (an occurrence of one). */
   series:  boolean;
   propose: boolean;
@@ -272,17 +275,21 @@ class EventEditorStore {
   // ── Answering invitations ─────────────────────────────────────────────────
 
   answer = $state<Answer | null>(null);
+  /** Emailed invitations answered here (by message id), until they're in the calendar. */
+  answered = new SvelteMap<number, RsvpInput['response']>();
 
-  /** Answer at once (the organizer is told), this occurrence. */
-  async respond(e: CalendarEvent, response: RsvpInput['response']) {
-    await this.sendAnswer(e, { response, comment: '', send: true, proposed_start: null, proposed_end: null }, 'occurrence');
+  /** Answer at once (the organizer is told), this occurrence.  `messageId`:
+   *  an invitation not in your calendar yet, from that email. */
+  async respond(e: CalendarEvent, response: RsvpInput['response'], messageId: number | null = null) {
+    await this.sendAnswer(e, { response, comment: '', send: true, proposed_start: null, proposed_end: null }, 'occurrence', undefined, messageId);
   }
 
   /** The answer dialog: a note, not telling the organizer, another time, the series. */
-  openAnswer(e: CalendarEvent, response: RsvpInput['response'], propose = false) {
+  openAnswer(e: CalendarEvent, response: RsvpInput['response'], propose = false, messageId: number | null = null) {
     calendarStore.closePeek();
     this.answer = {
       event: e,
+      messageId,
       rsvp: {
         response, comment: '', send: true,
         proposed_start: propose ? e.start : null,
@@ -301,15 +308,22 @@ class EventEditorStore {
     a.saving = true;
     a.error = null;
     const rsvp: RsvpInput = a.propose ? { ...a.rsvp } : { ...a.rsvp, proposed_start: null, proposed_end: null };
-    const ok = await this.sendAnswer(a.event, rsvp, a.series ? 'series' : 'occurrence', a);
+    const ok = await this.sendAnswer(a.event, rsvp, a.series ? 'series' : 'occurrence', a, a.messageId);
     if (ok) this.answer = null;
     else if (this.answer) this.answer.saving = false;
   }
 
-  private async sendAnswer(e: CalendarEvent, rsvp: RsvpInput, scope: EditScope, dialog?: Answer): Promise<boolean> {
+  private async sendAnswer(
+    e: CalendarEvent, rsvp: RsvpInput, scope: EditScope, dialog?: Answer, messageId: number | null = null,
+  ): Promise<boolean> {
     calendarStore.closePeek();
     try {
-      await api.respondToEvent(e.id, rsvp, scope);
+      if (messageId !== null) {
+        await api.respondToInvite(messageId, rsvp);
+        this.answered.set(messageId, rsvp.response);
+      } else {
+        await api.respondToEvent(e.id, rsvp, scope);
+      }
       await calendarStore.reload();
       return true;
     } catch (err) {

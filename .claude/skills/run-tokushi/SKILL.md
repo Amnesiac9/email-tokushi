@@ -47,8 +47,14 @@ node .claude/skills/run-tokushi/driver.mjs \
   key:Escape view:month shot:month
 ```
 
+The mock has three accounts: Outlook (`kumostudio`, Graph calendars), Gmail
+(`hoshi`, no calendars yet) and Zoho (`riveradesign`, CalDAV calendars, and
+an emailed invitation in its Inbox that isn't in the calendar yet:
+`'click:text=riveradesign >> nth=0' 'click:text=Portfolio review >> nth=0'`
+shows the invite bar; Accept puts it in the calendar).
+
 Light theme, another size, and mock flags (`?rail` = icon bar setting,
-`?autherror` = calendar permission missing, `?empty` = no accounts):
+`?autherror` = calendar sign-in errors on Outlook and Zoho, `?empty` = no accounts):
 
 ```bash
 node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
@@ -84,6 +90,23 @@ with the shape from `bindings.ts`. Argument names are the camelCase ones
 from `bindings.ts` (`get_message_body` gets `{ messageId }`, not `{ id }`).
 After changing Rust commands or DTOs, regenerate the bindings first:
 `cargo test -p tokushi export_bindings`.
+
+## A real CalDAV server (backend)
+
+The CalDAV provider (`crates/caldav`) has a test that works against a real
+server; a local Radicale in Docker is enough (it accepts any password with
+this config):
+
+```bash
+mkdir -p ~/.cache/tokushi-run/radicale && printf '[server]\nhosts = 0.0.0.0:5232\n\n[auth]\ntype = none\n\n[rights]\ntype = owner_only\n\n[storage]\nfilesystem_folder = /data/collections\n' > ~/.cache/tokushi-run/radicale/config
+docker run -d --name tokushi-radicale -p 127.0.0.1:5232:5232 -v ~/.cache/tokushi-run/radicale/config:/config/config:ro tomsquest/docker-radicale:latest
+TOKUSHI_CALDAV_URL=http://127.0.0.1:5232/ cargo test -p tokushi-caldav --test live -- --ignored --nocapture
+docker rm -f tokushi-radicale
+```
+
+The test makes a calendar, creates / moves / deletes events and
+occurrences, answers invitations (the meeting emails are caught, not
+sent), and deletes the calendar again.
 
 ## Run (human path)
 

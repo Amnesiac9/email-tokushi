@@ -10,6 +10,7 @@
   import { describeWhen, eventEnd, eventStart } from '$lib/calendar/dates';
   import { eventTitle } from '$lib/calendar/eventStyle';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import { messageStore } from '$lib/stores/messages.svelte';
 
   let { message }: { message: MessageSummary } = $props();
 
@@ -17,8 +18,18 @@
   let clashes = $state<CalendarEvent[]>([]);
   let ticket = 0;
 
-  /** Meeting emails are recognised for accounts whose server says so (Outlook). */
-  const supported = $derived(accountStore.accounts.find(a => a.id === message.account_id)?.provider === 'outlook');
+  const provider = $derived(accountStore.accounts.find(a => a.id === message.account_id)?.provider);
+  /** Outlook's server says what a meeting email is; other accounts' emails
+   *  carry it (read with the body, so wait for that). */
+  const ready = $derived(
+    provider === 'outlook'
+      || (messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null),
+  );
+  /** Gmail's calendars need Sign in with Google (not yet): it's shown, not answered. */
+  const canAnswer = $derived(provider !== 'gmail');
+  /** Not in your calendar yet: answers go through the email. */
+  const fromEmail = $derived(invite !== null && !invite.in_calendar ? message.id : null);
+  const answeredHere = $derived(eventEditor.answered.get(message.id));
 
   async function load(id: number) {
     const mine = ++ticket;
@@ -46,13 +57,13 @@
   $effect(() => {
     invite = null;
     clashes = [];
-    if (supported) load(message.id);
+    if (ready) load(message.id);
   });
 
   // The meeting reaches the calendar with a sync: look again then.
   $effect(() => {
     const off = api.onEvent(ev => {
-      if (ev.type === 'calendar_changed' && ev.account_id === message.account_id && supported) load(message.id);
+      if (ev.type === 'calendar_changed' && ev.account_id === message.account_id && ready) load(message.id);
     });
     return () => { off.then(unlisten => unlisten()); };
   });
@@ -65,11 +76,14 @@
 
   async function answer(response: 'accept' | 'tentative') {
     if (!invite?.event) return;
-    await eventEditor.respond(invite.event, response);
+    await eventEditor.respond(invite.event, response, fromEmail);
     load(message.id);
   }
 
   const LABELS = { accepted: 'You accepted', tentative: 'You said tentative', declined: 'You declined', not_responded: '', none: '', organizer: '' } as const;
+  const ANSWERED = { accept: 'accepted', tentative: 'tentative', decline: 'declined' } as const;
+  /** Your answer: from the calendar, or given here to an emailed invitation. */
+  const mine = $derived(invite?.event ? (invite.in_calendar || !answeredHere ? invite.event.my_response : ANSWERED[answeredHere]) : 'none');
 </script>
 
 {#if invite}
@@ -85,6 +99,9 @@
         <span class="inv-sub">
           {describeWhen(e)}{invite.series ? ' · Repeats' : ''}{e.location ? ` · ${e.location}` : ''}
         </span>
+        {#if invite.kind === 'request' && !invite.in_calendar}
+          <span class="inv-sub">{canAnswer ? 'Not in your calendar yet' : 'Gmail calendars come with Sign in with Google (planned)'}</span>
+        {/if}
         {#if invite.kind === 'request'}
           <span class="inv-sub" class:warn={clashes.length > 0}>
             {#if clashes.length === 0}No conflicts in your calendar
@@ -98,25 +115,25 @@
       {/if}
     </div>
     <div class="inv-actions">
-      {#if invite.kind === 'request' && e && !e.is_organizer}
-        {#if LABELS[e.my_response]}<span class="inv-state">{LABELS[e.my_response]}</span>{/if}
-        <button class="inv-btn" class:on={e.my_response === 'accepted'} onclick={() => answer('accept')}>Accept</button>
-        <button class="inv-btn" class:on={e.my_response === 'tentative'} onclick={() => answer('tentative')}>Tentative</button>
-        <button class="inv-btn" onclick={() => eventEditor.openAnswer(e, 'decline')}>Decline</button>
+      {#if invite.kind === 'request' && e && !e.is_organizer && canAnswer}
+        {#if LABELS[mine]}<span class="inv-state">{LABELS[mine]}</span>{/if}
+        <button class="inv-btn" class:on={mine === 'accepted'} onclick={() => answer('accept')}>Accept</button>
+        <button class="inv-btn" class:on={mine === 'tentative'} onclick={() => answer('tentative')}>Tentative</button>
+        <button class="inv-btn" onclick={() => eventEditor.openAnswer(e, 'decline', false, fromEmail)}>Decline</button>
         <button
           class="inv-btn icon"
           aria-label="More answers"
           onclick={(ev) => contextMenu.open(ev, [
-            { label: 'Answer with a note…', icon: 'reply', action: () => eventEditor.openAnswer(e, 'accept') },
-            { label: 'Propose a new time…', icon: 'clock', action: () => eventEditor.openAnswer(e, 'tentative', true) },
+            { label: 'Answer with a note…', icon: 'reply', action: () => eventEditor.openAnswer(e, 'accept', false, fromEmail) },
+            { label: 'Propose a new time…', icon: 'clock', action: () => eventEditor.openAnswer(e, 'tentative', true, fromEmail) },
           ])}
         ><Icon name="more" size={13} /></button>
-      {:else if invite.kind === 'cancelled' && e}
+      {:else if invite.kind === 'cancelled' && e && invite.in_calendar}
         <button class="inv-btn" onclick={async () => { await eventEditor.remove(e, invite?.series ? 'series' : 'occurrence'); load(message.id); }}>
           Remove from calendar
         </button>
       {/if}
-      {#if e}<button class="inv-btn" onclick={() => show(e)}>Show in calendar</button>{/if}
+      {#if e && invite.in_calendar}<button class="inv-btn" onclick={() => show(e)}>Show in calendar</button>{/if}
     </div>
   </div>
   {#if eventEditor.error && uiStore.mode === 'mail'}
