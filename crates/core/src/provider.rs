@@ -134,6 +134,9 @@ pub struct FetchedBody {
     /// The message's attached files, when fetching the body listed them
     /// (`None`: ask [`MailProvider::list_attachments`]).
     pub attachments:   Option<Vec<MessageAttachment>>,
+    /// A meeting message (invitation, answer, cancellation) it carries, as
+    /// iCalendar (`text/calendar` with a `METHOD`).
+    pub calendar:      Option<String>,
 }
 
 /// Where a reported message ended up.
@@ -182,6 +185,16 @@ pub struct OutgoingMessage {
     pub inline_images: Vec<InlineImage>,
     /// Files attached by the user (or carried over by a forward).
     pub attachments:   Vec<FileAttachment>,
+    /// A meeting message (invitation, answer, cancellation) sent with it.
+    pub calendar:      Option<CalendarPart>,
+}
+
+/// An iCalendar meeting message (iTIP) carried by an email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarPart {
+    /// `REQUEST`, `REPLY`, `CANCEL`, `COUNTER`.
+    pub method: String,
+    pub ics:    String,
 }
 
 pub struct SyncRequest<'a> {
@@ -427,4 +440,21 @@ pub trait MailProvider: Send + Sync {
 
     /// Release connections (account removed or app shutting down).
     async fn close(&self) {}
+
+    /// What a meeting email (invitation, cancellation, answer) is about;
+    /// `None` for other mail.
+    /// The meeting message (iCalendar) in an email, downloading it (for
+    /// mail cached before these were recorded).
+    async fn calendar_part(&self, _msg: &MessageRef) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn meeting_invite(&self, _msg: &MessageRef) -> Result<Option<crate::calendar::RemoteInvite>> {
+        Ok(None)
+    }
+
+    /// The account's calendars, when this provider also serves them (Graph).
+    fn calendar(&self) -> Option<std::sync::Arc<dyn crate::calendar::CalendarProvider>> {
+        None
+    }
 }

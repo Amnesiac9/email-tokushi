@@ -16,6 +16,7 @@ use tokushi_core::provider::{
 use tokushi_core::types::{Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
 
+use crate::calendar::GraphCalendar;
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet, MAX_CONCURRENT};
 use crate::model::{
     file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
@@ -512,10 +513,11 @@ impl MailProvider for GraphProvider {
                 body: MessageBody { html: None, text: Some(content) },
                 inline_images: HashMap::new(),
                 attachments,
+                calendar: None,
             });
         }
         let inline_images = self.inline_images(&msg.remote_id, &content).await;
-        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments })
+        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments, calendar: None })
     }
 
     /// Files and attached items (mail, events: downloaded as MIME), not
@@ -808,6 +810,35 @@ impl MailProvider for GraphProvider {
     /// A delta request on an unchanged Inbox is a few hundred bytes.
     fn inbox_check_interval(&self) -> Option<std::time::Duration> {
         Some(std::time::Duration::from_secs(60))
+    }
+
+    /// A meeting email: its kind and the event in your calendar.  Other mail
+    /// isn't an `eventMessage`, so the cast fails: not a meeting.
+    async fn meeting_invite(&self, msg: &MessageRef) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
+        use tokushi_core::calendar::{InviteKind, RemoteInvite};
+        let url = url_with(
+            &format!("/me/messages/{}/microsoft.graph.eventMessage", segment(&msg.remote_id)),
+            &[("$select", "meetingMessageType"), ("$expand", "event($select=id)")],
+        );
+        let v = match self.client.get_value(&url, &[]).await {
+            Ok(v) => v,
+            Err(e) if matches!(mail_error_kind(&e), Some(ErrorKind::NotFound | ErrorKind::Invalid)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let kind = match v["meetingMessageType"].as_str() {
+            Some("meetingRequest") => InviteKind::Request,
+            Some("meetingCancelled") => InviteKind::Cancelled,
+            Some("meetingAccepted" | "meetingTenativelyAccepted" | "meetingTentativelyAccepted" | "meetingDeclined") => {
+                InviteKind::Response
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(RemoteInvite { kind, event_id: v["event"]["id"].as_str().map(str::to_string) }))
+    }
+
+    /// Calendars share this client (and its request limit).
+    fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
+        Some(Arc::new(GraphCalendar::new(self.client.clone())))
     }
 
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {

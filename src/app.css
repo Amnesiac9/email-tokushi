@@ -401,10 +401,17 @@ html, body {
 .app-shell {
   display: grid;
   grid-template-columns: var(--sidebar-w, 220px) 4px var(--list-w, 320px) 4px 1fr;
+  --rail-w: 0px;
   height: 100dvh;
   overflow: hidden;
   background: var(--bg-base);
   position: relative;
+}
+
+/* Mail / Calendar icons down the left edge (Settings → Appearance → Layout). */
+.app-shell.with-rail {
+  --rail-w: 48px;
+  grid-template-columns: var(--rail-w) var(--sidebar-w, 220px) 4px var(--list-w, 320px) 4px 1fr;
 }
 
 .pane {
@@ -471,7 +478,8 @@ html, body {
 
 .message-list-header {
   padding: 8px 8px 8px 14px;
-  min-height: 42px;
+  /* Same height as the sidebar and calendar headers. */
+  min-height: 48px;
   gap: 8px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-sm);

@@ -6,8 +6,10 @@
 //! The mail lives in [`DemoProvider`]: reading, flags, tags, moves, deletes,
 //! drafts and sending all work, and are forgotten when the app quits.  Each
 //! launch re-dates the messages relative to now, so "Today" stays today.
+//! The Outlook account also has calendars ([`calendar::DemoCalendar`]).
 
 mod art;
+mod calendar;
 mod data;
 
 use std::collections::{HashMap, HashSet};
@@ -43,6 +45,9 @@ pub async fn seed(store: &Store) -> Result<()> {
                 display_name: a.name.to_string(),
                 provider: a.kind,
                 config,
+                label: None,
+                use_mail: true,
+                use_calendar: true,
             })
             .await?;
         store
@@ -168,8 +173,10 @@ impl Mailbox {
 }
 
 pub struct DemoProvider {
-    mailbox: Mutex<Mailbox>,
-    tags:    Option<Vec<TagDefinition>>,
+    mailbox:  Mutex<Mailbox>,
+    tags:     Option<Vec<TagDefinition>>,
+    /// Outlook accounts only: calendars arrive for other kinds in later phases.
+    calendar: Option<Arc<calendar::DemoCalendar>>,
 }
 
 impl DemoProvider {
@@ -183,6 +190,7 @@ impl DemoProvider {
             mailbox: Mutex::new(Mailbox { folders: mailbox.folders, messages, next_id: 0, refreshed: HashSet::new() }),
             // Tags with colours, as Outlook categories have.
             tags: (kind == ProviderKind::Outlook).then(data::tag_definitions),
+            calendar: (kind == ProviderKind::Outlook).then(|| Arc::new(calendar::DemoCalendar::new(account_id))),
         }
     }
 
@@ -195,6 +203,15 @@ impl DemoProvider {
 impl MailProvider for DemoProvider {
     async fn verify(&self) -> Result<()> {
         Ok(())
+    }
+
+    async fn meeting_invite(&self, msg: &MessageRef) -> Result<Option<tokushi_core::calendar::RemoteInvite>> {
+        use tokushi_core::calendar::{InviteKind, RemoteInvite};
+        Ok((msg.remote_id == "w16").then(|| RemoteInvite { kind: InviteKind::Request, event_id: Some("budget".into()) }))
+    }
+
+    fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
+        self.calendar.clone().map(|c| c as Arc<dyn tokushi_core::calendar::CalendarProvider>)
     }
 
     async fn list_folders(&self) -> Result<Vec<Folder>> {
@@ -282,6 +299,7 @@ impl MailProvider for DemoProvider {
             body:          MessageBody { html: Some(m.html.clone()), text: None },
             inline_images: m.inline.clone(),
             attachments:   Some(file_list(&m.files)),
+            calendar:      None,
         })
     }
 

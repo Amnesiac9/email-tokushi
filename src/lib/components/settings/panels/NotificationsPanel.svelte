@@ -59,14 +59,14 @@
     </div>
   </section>
 
-  {#if accountStore.accounts.length > 1}
+  {#if accountStore.mailAccounts.length > 1}
     <section class="setting-group">
       <h3 class="group-title">Accounts</h3>
       <p class="group-desc">Enable to show mail notifications and tray dot for unread mail.</p>
-      {#each accountStore.accounts as account (account.id)}
+      {#each accountStore.mailAccounts as account (account.id)}
         <div class="setting-row">
           <div class="setting-info">
-            <span class="setting-label">{account.email}</span>
+            <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="setting-control">
             <label class="settings-toggle">
@@ -92,7 +92,7 @@
       <div class="setting-info">
         <span class="setting-label">Dot for unread mail</span>
         <span class="setting-desc">
-          A red dot on the tray icon for unread Inbox mail{accountStore.accounts.length > 1
+          A red dot on the tray icon for unread Inbox mail{accountStore.mailAccounts.length > 1
             ? ' (in the accounts turned on above)'
             : ''}.
         </span>
@@ -128,6 +128,26 @@
           <option value="new">For new mail</option>
           <option value="unread">For any unread mail</option>
         </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="setting-group">
+    <h3 class="group-title">Calendar</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Event reminders</span>
+        <span class="setting-desc">Show a notification when an event's reminder is due (events in your own calendars).</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.eventReminders}
+            onchange={(e) => settingsStore.setGeneral({ eventReminders: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
       </div>
     </div>
   </section>

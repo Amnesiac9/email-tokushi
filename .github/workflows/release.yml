@@ -9,12 +9,17 @@ name: Release
 # for it.  Installed copies see the update once the draft is published.
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (the key file's contents) and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD (unset if the key has none).
+#
+# The release notes (what the app's "What's new" opens) are the description
+# of the pull request that merged the tagged commit into main (the dev → main
+# release PR), then a line about which download to pick.
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   build:
@@ -25,7 +30,7 @@ jobs:
         os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Tag matches the app version
         shell: bash
@@ -42,10 +47,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.x'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -56,7 +61,28 @@ jobs:
       - name: Third-party notices
         run: python scripts/third_party_notices.py
 
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+      - name: Release notes
+        id: notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          changes=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.base.ref == "main")][0].body // ""')
+          if [ -z "$changes" ]; then
+            echo "::warning::No pull request into main merged $GITHUB_SHA, so the release has no list of changes"
+          fi
+          delimiter="NOTES_$RANDOM$RANDOM"
+          {
+            echo "body<<$delimiter"
+            if [ -n "$changes" ]; then
+              printf '%s\n\n' "$changes"
+            fi
+            echo "**Downloads:** Linux: .deb for Debian/Ubuntu, .rpm for Fedora/openSUSE, AppImage for anything else. Windows: the -setup.exe installs for your user only (no admin); the .msi installs machine-wide."
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -68,6 +94,6 @@ jobs:
           updaterJsonPreferNsis: true
           tagName: ${{ github.ref_name }}
           releaseName: Tokushi ${{ github.ref_name }}
-          releaseBody: "Linux: .deb for Debian/Ubuntu, .rpm for Fedora/openSUSE, AppImage for anything else. Windows: the -setup.exe installs for your user only (no admin); the .msi installs machine-wide."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false

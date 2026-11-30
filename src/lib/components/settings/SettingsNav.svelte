@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AccountIcon from '../ui/AccountIcon.svelte';
   import { uiStore, type SettingsNav } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
 
@@ -55,8 +56,8 @@
           onclick={() => go({ type: 'account', accountId: account.id })}
           title={account.email}
         >
-          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-          <span class="acct-label">{account.email}</span>
+          <AccountIcon {account} size={18} />
+          <span class="acct-label">{accountStore.name(account)}</span>
         </button>
       {/each}
     </div>
@@ -126,20 +127,6 @@
     padding: 5px 8px;
   }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-  }
 
   .acct-label {
     min-width: 0;

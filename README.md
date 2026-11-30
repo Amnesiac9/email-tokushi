@@ -2,7 +2,7 @@
 
 # Tokushi
 
-A desktop email client for Linux and Windows. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox.
+A desktop email and calendar client for Linux and Windows. It supports Outlook / Microsoft 365 (through Microsoft Graph), Gmail, Zoho and any IMAP/SMTP mailbox, and the calendars of Microsoft 365, Zoho and other CalDAV servers.
 
 Built with Tauri 2, Svelte 5 and Rust.
 
@@ -35,6 +35,7 @@ Screenshots are of `npm run demo` (fictional accounts). The theme animation is b
 - New Inbox mail arrives instantly on IMAP accounts (IDLE).
 - Safe email display: scripts are stripped and remote images are blocked until you allow them. Links whose text names a different site trigger a warning.
 - Undo for deletes and read changes, a tray icon, and light and dark themes.
+- The calendars of all your Microsoft 365, Zoho and CalDAV accounts in one view (Day, Work week, Week, Month): create and edit events and repeating series, drag to move or resize, invite people and answer invitations, with reminders as desktop notifications.
 
 Mail is cached locally in SQLite. Passwords and tokens are kept in the system keyring.
 
@@ -77,7 +78,7 @@ Passwords and tokens go in the system keyring: on Linux a Secret Service keyring
 ## Accounts
 
 - **Outlook / Microsoft 365:** sign in through your browser.
-- **Gmail and Zoho:** use an app password. Google requires 2-Step Verification before it will issue one.
+- **Gmail and Zoho:** use an app password. Google requires 2-Step Verification before it will issue one. Zoho calendars use the same password; Gmail calendars need Sign in with Google, which is coming in a later release.
 - **Other IMAP/SMTP:** enter the server settings under Advanced.
 
 ## Development
@@ -93,3 +94,5 @@ Third-party licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.
 ## Releasing
 
 Bump `version` in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). GitHub Actions builds the packages into a draft release, signed for the in-app updater with the `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) repository secrets. Installed copies are offered the update once the draft is published.
+
+The release notes (what the app's "What's new" link opens) are the description of the pull request that merged the tagged commit into `main`, so write that description as a list of what's new for people using the app.

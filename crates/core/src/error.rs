@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 /// Errors providers raise to tell callers *what kind* of failure happened.
@@ -19,7 +19,7 @@ pub enum MailError {
     Invalid(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
     Auth,
@@ -30,7 +30,7 @@ pub enum ErrorKind {
 }
 
 /// Error returned by every frontend-facing operation.
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ApiError {
     pub kind:    ErrorKind,
     pub message: String,

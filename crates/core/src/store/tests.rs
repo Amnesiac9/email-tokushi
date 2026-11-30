@@ -38,6 +38,9 @@ async fn store_with_account() -> Store {
             display_name: "A".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -84,7 +87,7 @@ async fn migration_016_carries_old_data_over() {
     .unwrap();
 
     apply(99).await;
-    let store = Store { pool, folder_locks: Default::default() };
+    let store = Store { pool, folder_locks: Default::default(), calendar_locks: Default::default() };
 
     let account = store.account("acc").await.unwrap().unwrap();
     assert_eq!(account.provider, ProviderKind::Outlook);
@@ -548,6 +551,9 @@ async fn moving_a_draft_to_another_account_forgets_its_server_copy() {
             display_name: "B".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -624,6 +630,9 @@ async fn unified_lists_span_accounts() {
             display_name: "B".into(),
             provider: ProviderKind::Imap,
             config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
         })
         .await
         .unwrap();
@@ -674,4 +683,41 @@ async fn draft_attachments_round_trip_and_go_with_the_draft() {
     assert_eq!(store.draft_files("d9").await.unwrap(), vec![file]);
     store.delete_draft("a", "d9").await.unwrap();
     assert!(store.draft_files("d9").await.unwrap().is_empty());
+}
+
+/// Upgrade a copy of a real database (`TOKUSHI_DB_COPY` = its folder):
+/// `cargo test -p tokushi-core upgrades_a_copy -- --ignored`.
+#[tokio::test]
+#[ignore]
+async fn upgrades_a_copy_of_a_real_database() {
+    let dir = std::env::var("TOKUSHI_DB_COPY").expect("TOKUSHI_DB_COPY");
+    let store = Store::open(std::path::Path::new(&dir)).await.unwrap();
+    for a in store.accounts().await.unwrap() {
+        println!("{} {:?} mail={} calendar={}", a.provider.as_str(), a.label, a.use_mail, a.use_calendar);
+    }
+}
+
+#[tokio::test]
+async fn an_address_can_be_added_once_per_kind_of_account() {
+    let store = Store::in_memory().await.unwrap();
+    let account = |id: &str, provider| Account {
+        id: id.into(),
+        email: "me@example.com".into(),
+        display_name: "Me".into(),
+        provider,
+        config: preset_config(provider),
+        label: None,
+        use_mail: true,
+        use_calendar: true,
+    };
+    store.insert_account(&account("zoho", ProviderKind::Zoho)).await.unwrap();
+    store.insert_account(&account("ms", ProviderKind::Outlook)).await.unwrap();
+    assert!(store.insert_account(&account("ms2", ProviderKind::Outlook)).await.is_err());
+    assert_eq!(store.accounts_with_email("ME@example.com").await.unwrap().len(), 2);
+    assert_eq!(store.account_by_email("me@example.com", ProviderKind::Outlook).await.unwrap().unwrap().id, "ms");
+
+    let options = crate::account::AccountOptions { label: Some("  Teams ".into()), use_mail: false, use_calendar: true };
+    store.set_account_options("ms", &options).await.unwrap();
+    let ms = store.account("ms").await.unwrap().unwrap();
+    assert_eq!((ms.label.as_deref(), ms.use_mail, ms.use_calendar), (Some("Teams"), false, true));
 }

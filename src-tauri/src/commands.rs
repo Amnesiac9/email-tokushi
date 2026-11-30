@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 
 use tauri::{AppHandle, State};
-use tokushi_core::account::{presets, Account, AccountPreset, SyncLookback, SyncSettings};
+use tokushi_core::account::{presets, Account, AccountOptions, AccountPreset, SyncLookback, SyncSettings};
+use tokushi_core::calendar::{
+    Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput, EventPerson, FreeBusy, MeetingInvite, RsvpInput,
+};
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
@@ -33,8 +36,15 @@ pub fn account_presets() -> Vec<AccountPreset> {
 /// Browser sign-in to Outlook / Microsoft 365.
 #[tauri::command]
 #[specta::specta]
-pub async fn add_microsoft_account(app: AppHandle, sync_lookback: SyncLookback) -> Res<Account> {
-    oauth::add_microsoft_account(&app, sync_lookback).await
+pub async fn add_microsoft_account(app: AppHandle, sync_lookback: SyncLookback, use_mail: bool, use_calendar: bool) -> Res<Account> {
+    oauth::add_microsoft_account(&app, sync_lookback, use_mail, use_calendar).await
+}
+
+/// Name an account and choose what it's used for (mail, calendar).
+#[tauri::command]
+#[specta::specta]
+pub async fn set_account_options(state: State<'_, AppState>, account_id: String, options: AccountOptions) -> Res<Account> {
+    state.service.set_account_options(&account_id, options).await
 }
 
 /// Verify the IMAP/SMTP settings and add the account.
@@ -55,6 +65,13 @@ pub async fn reauthorize_microsoft(app: AppHandle, account_id: String) -> Res<()
 #[specta::specta]
 pub async fn update_password(state: State<'_, AppState>, account_id: String, password: String) -> Res<()> {
     state.service.update_password(&account_id, &password).await
+}
+
+/// Where an account's calendars are (CalDAV URLs); empty finds them automatically.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_calendar_url(state: State<'_, AppState>, account_id: String, url: Option<String>) -> Res<()> {
+    state.service.set_calendar_url(&account_id, url).await
 }
 
 #[tauri::command]
@@ -376,6 +393,136 @@ pub async fn undo_delete(state: State<'_, AppState>, deleted: DeletedMessage) ->
 #[specta::specta]
 pub async fn clear_message_cache(state: State<'_, AppState>, account_id: String) -> Res<()> {
     state.service.clear_body_cache(&account_id).await
+}
+
+// ── Calendar ─────────────────────────────────────────────────────────────────
+
+/// Every account's calendars.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_calendars(state: State<'_, AppState>) -> Res<Vec<Calendar>> {
+    state.service.calendars().await
+}
+
+/// Cached events overlapping `[from, to)` (RFC 3339) in every calendar.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_calendar_events(state: State<'_, AppState>, from: String, to: String) -> Res<Vec<CalendarEvent>> {
+    state.service.calendar_events(&from, &to).await
+}
+
+/// Sync one account's calendars now, or every account's.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_calendars(state: State<'_, AppState>, account_id: Option<String>) -> Res<()> {
+    state.service.sync_calendars(account_id.as_deref()).await
+}
+
+/// Calendar sync state of each account that has calendars.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_calendar_statuses(state: State<'_, AppState>) -> Res<Vec<CalendarStatus>> {
+    state.service.calendar_statuses().await
+}
+
+/// An event's description, and for a series its pattern (from the server).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_event_details(state: State<'_, AppState>, event_id: i64) -> Res<EventDetails> {
+    state.service.event_details(event_id).await
+}
+
+/// Create an event; returns it (`null` for a series, which arrives through `calendar_changed`).
+#[tauri::command]
+#[specta::specta]
+pub async fn create_event(state: State<'_, AppState>, account_id: String, input: EventInput) -> Res<Option<CalendarEvent>> {
+    state.service.create_event(&account_id, input).await
+}
+
+/// Change an event, one occurrence, or its whole series.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_event(state: State<'_, AppState>, event_id: i64, input: EventInput, scope: EditScope) -> Res<()> {
+    state.service.update_event(event_id, input, scope).await
+}
+
+/// Delete an event, one occurrence, this and the following ones, or the
+/// series.  A meeting you organise is cancelled with `comment` as the note.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_event(state: State<'_, AppState>, event_id: i64, scope: EditScope, comment: Option<String>) -> Res<()> {
+    state.service.delete_event(event_id, scope, comment).await
+}
+
+/// Answer an invitation (this occurrence, or the series).
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_to_event(state: State<'_, AppState>, event_id: i64, rsvp: RsvpInput, scope: EditScope) -> Res<()> {
+    state.service.respond_to_event(event_id, rsvp, scope).await
+}
+
+/// Answer an invitation that came by email and isn't in your calendar yet.
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_to_invite(state: State<'_, AppState>, message_id: i64, rsvp: RsvpInput) -> Res<()> {
+    state.service.respond_to_invite(message_id, rsvp).await
+}
+
+/// Busy times of people in `[start, end)` (scheduling assistant).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_free_busy(
+    state: State<'_, AppState>,
+    account_id: String,
+    addresses: Vec<String>,
+    start: String,
+    end: String,
+) -> Res<Vec<FreeBusy>> {
+    state.service.free_busy(&account_id, addresses, &start, &end).await
+}
+
+/// People to invite matching `query`.
+#[tauri::command]
+#[specta::specta]
+pub async fn suggest_people(state: State<'_, AppState>, account_id: String, query: String) -> Res<Vec<EventPerson>> {
+    state.service.suggest_people(&account_id, &query).await
+}
+
+/// What a meeting email is about (`null` for other mail).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_meeting_invite(state: State<'_, AppState>, message_id: i64) -> Res<Option<MeetingInvite>> {
+    state.service.meeting_invite(message_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn snooze_reminder(state: State<'_, AppState>, event_id: i64, minutes: u32) -> Res<()> {
+    state.service.snooze_reminder(event_id, minutes).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_reminder(state: State<'_, AppState>, event_id: i64) -> Res<()> {
+    state.service.dismiss_reminder(event_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn create_calendar(state: State<'_, AppState>, account_id: String, name: String) -> Res<Calendar> {
+    state.service.create_calendar(&account_id, &name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_calendar(state: State<'_, AppState>, account_id: String, calendar_id: String, name: String) -> Res<()> {
+    state.service.rename_calendar(&account_id, &calendar_id, &name).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_calendar(state: State<'_, AppState>, account_id: String, calendar_id: String) -> Res<()> {
+    state.service.delete_calendar(&account_id, &calendar_id).await
 }
 
 // ── Drafts and sending ───────────────────────────────────────────────────────

@@ -39,6 +39,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             add_password_account,
             reauthorize_microsoft,
             update_password,
+            set_account_options,
+            set_calendar_url,
             remove_account,
             get_sync_settings,
             update_sync_settings,
@@ -87,6 +89,24 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_message_tags,
             list_tag_definitions,
             create_tag_definition,
+            list_calendars,
+            list_calendar_events,
+            sync_calendars,
+            get_calendar_statuses,
+            get_event_details,
+            create_event,
+            update_event,
+            delete_event,
+            respond_to_event,
+            respond_to_invite,
+            get_free_busy,
+            suggest_people,
+            get_meeting_invite,
+            snooze_reminder,
+            dismiss_reminder,
+            create_calendar,
+            rename_calendar,
+            delete_calendar,
             set_window_behavior,
             window_support,
             set_window_theme,
@@ -231,9 +251,9 @@ fn dev_desktop_entry(app: &tauri::App) {
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let default = if cfg!(debug_assertions) {
-        "warn,tokushi_lib=debug,tokushi_core=debug,tokushi_imap=debug,tokushi_auth=debug"
+        "warn,tokushi_lib=debug,tokushi_core=debug,tokushi_imap=debug,tokushi_auth=debug,tokushi_caldav=debug"
     } else {
-        "warn,tokushi_lib=info,tokushi_core=info,tokushi_imap=info,tokushi_auth=info"
+        "warn,tokushi_lib=info,tokushi_core=info,tokushi_imap=info,tokushi_auth=info,tokushi_caldav=info"
     };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();

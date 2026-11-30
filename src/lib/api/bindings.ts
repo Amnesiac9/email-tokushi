@@ -9,12 +9,16 @@ export const commands = {
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<Account[]>("list_accounts", undefined, options),
 	accountPresets: (options?: InvokeOptions) => __TAURI_INVOKE<AccountPreset[]>("account_presets", undefined, options),
 	/**  Browser sign-in to Outlook / Microsoft 365. */
-	addMicrosoftAccount: (syncLookback: SyncLookback, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_microsoft_account", { syncLookback }, options),
+	addMicrosoftAccount: (syncLookback: SyncLookback, useMail: boolean, useCalendar: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_microsoft_account", { syncLookback, useMail, useCalendar }, options),
 	/**  Verify the IMAP/SMTP settings and add the account. */
 	addPasswordAccount: (input: NewPasswordAccount, options?: InvokeOptions) => __TAURI_INVOKE<Account>("add_password_account", { input }, options),
 	/**  Sign in again to a Microsoft account (expired session or new permissions). */
 	reauthorizeMicrosoft: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reauthorize_microsoft", { accountId }, options),
 	updatePassword: (accountId: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_password", { accountId, password }, options),
+	/**  Name an account and choose what it's used for (mail, calendar). */
+	setAccountOptions: (accountId: string, options: AccountOptions, _options?: InvokeOptions) => __TAURI_INVOKE<Account>("set_account_options", { accountId, options }, _options),
+	/**  Where an account's calendars are (CalDAV URLs); empty finds them automatically. */
+	setCalendarUrl: (accountId: string, url: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_url", { accountId, url }, options),
 	removeAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_account", { accountId }, options),
 	getSyncSettings: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncSettings>("get_sync_settings", { accountId }, options),
 	updateSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_sync_settings", { settings }, options),
@@ -126,6 +130,40 @@ export const commands = {
 	listTagDefinitions: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<TagDefinition[]>("list_tag_definitions", { accountId }, options),
 	/**  Add a tag to the account's server-side tag list (best effort). */
 	createTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_tag_definition", { accountId, tag }, options),
+	/**  Every account's calendars. */
+	listCalendars: (options?: InvokeOptions) => __TAURI_INVOKE<Calendar[]>("list_calendars", undefined, options),
+	/**  Cached events overlapping `[from, to)` (RFC 3339) in every calendar. */
+	listCalendarEvents: (from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent[]>("list_calendar_events", { from, to }, options),
+	/**  Sync one account's calendars now, or every account's. */
+	syncCalendars: (accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("sync_calendars", { accountId }, options),
+	/**  Calendar sync state of each account that has calendars. */
+	getCalendarStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<CalendarStatus[]>("get_calendar_statuses", undefined, options),
+	/**  An event's description, and for a series its pattern (from the server). */
+	getEventDetails: (eventId: number, options?: InvokeOptions) => __TAURI_INVOKE<EventDetails>("get_event_details", { eventId }, options),
+	/**  Create an event; returns it (`null` for a series, which arrives through `calendar_changed`). */
+	createEvent: (accountId: string, input: EventInput, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent | null>("create_event", { accountId, input }, options),
+	/**  Change an event, one occurrence, or its whole series. */
+	updateEvent: (eventId: number, input: EventInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_event", { eventId, input, scope }, options),
+	/**
+	 *  Delete an event, one occurrence, this and the following ones, or the
+	 *  series.  A meeting you organise is cancelled with `comment` as the note.
+	 */
+	deleteEvent: (eventId: number, scope: EditScope, comment: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_event", { eventId, scope, comment }, options),
+	/**  Answer an invitation (this occurrence, or the series). */
+	respondToEvent: (eventId: number, rsvp: RsvpInput, scope: EditScope, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_to_event", { eventId, rsvp, scope }, options),
+	/**  Answer an invitation that came by email and isn't in your calendar yet. */
+	respondToInvite: (messageId: number, rsvp: RsvpInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_to_invite", { messageId, rsvp }, options),
+	/**  Busy times of people in `[start, end)` (scheduling assistant). */
+	getFreeBusy: (accountId: string, addresses: string[], start: string, end: string, options?: InvokeOptions) => __TAURI_INVOKE<FreeBusy[]>("get_free_busy", { accountId, addresses, start, end }, options),
+	/**  People to invite matching `query`. */
+	suggestPeople: (accountId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<EventPerson[]>("suggest_people", { accountId, query }, options),
+	/**  What a meeting email is about (`null` for other mail). */
+	getMeetingInvite: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MeetingInvite | null>("get_meeting_invite", { messageId }, options),
+	snoozeReminder: (eventId: number, minutes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("snooze_reminder", { eventId, minutes }, options),
+	dismissReminder: (eventId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_reminder", { eventId }, options),
+	createCalendar: (accountId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Calendar>("create_calendar", { accountId, name }, options),
+	renameCalendar: (accountId: string, calendarId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_calendar", { accountId, calendarId, name }, options),
+	deleteCalendar: (accountId: string, calendarId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_calendar", { accountId, calendarId }, options),
 	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
@@ -161,6 +199,19 @@ export type Account = {
 	display_name: string,
 	provider: ProviderKind,
 	config: ServerConfig,
+	/**  A name for the account, shown instead of the address. */
+	label: string | null,
+	/**  Its mail is synced and shown. */
+	use_mail: boolean,
+	/**  Its calendars are synced and shown. */
+	use_calendar: boolean,
+};
+
+/**  What an account is used for, and its name (Settings → the account). */
+export type AccountOptions = {
+	label: string | null,
+	use_mail: boolean,
+	use_calendar: boolean,
 };
 
 /**  Starting point for the add-account dialog. */
@@ -181,12 +232,87 @@ export type ApiError = {
 	message: string,
 };
 
+export type Attendee = {
+	name: string,
+	address: string,
+	kind: AttendeeKind,
+	response: ResponseStatus,
+};
+
+export type AttendeeKind = "required" | "optional" | 
+/**  A room or equipment. */
+"resource";
+
 /**  How the account authenticates. */
 export type AuthKind = 
 /**  Microsoft OAuth 2.0 (browser sign-in). */
 "microsoft" | 
 /**  Username + password (or app password), stored in the system keyring. */
 "password";
+
+export type BusySlot = {
+	/**  RFC 3339 UTC. */
+	start: string,
+	end: string,
+	status: ShowAs,
+};
+
+/**  A calendar of an account, as cached. */
+export type Calendar = {
+	account_id: string,
+	/**  The provider's calendar id. */
+	id: string,
+	name: string,
+	/**  `#rrggbb` set on the server; `None` lets the UI pick one. */
+	color: string | null,
+	can_edit: boolean,
+	/**  The account's main calendar (new events go here). */
+	is_default: boolean,
+	/**  Whose calendar it is (someone else's for a calendar shared with you). */
+	owner: EventPerson | null,
+	/**  Events in it can be online (Teams) meetings. */
+	online_meetings: boolean,
+};
+
+/**  A cached event, as the UI gets it. */
+export type CalendarEvent = {
+	/**  Local id. */
+	id: number,
+	account_id: string,
+	calendar_id: string,
+	series_id: string | null,
+	kind: EventKind,
+	title: string,
+	location: string,
+	/**  RFC 3339 UTC.  All-day events: midnight UTC of the first day. */
+	start: string,
+	/**  RFC 3339 UTC, exclusive.  All-day events: midnight UTC after the last day. */
+	end: string,
+	all_day: boolean,
+	time_zone: string | null,
+	show_as: ShowAs,
+	sensitivity: Sensitivity,
+	categories: string[],
+	organizer: EventPerson | null,
+	is_organizer: boolean,
+	attendees: Attendee[],
+	my_response: ResponseStatus,
+	reminder_minutes: number | null,
+	online_url: string | null,
+	is_cancelled: boolean,
+	preview: string,
+	has_attachments: boolean,
+};
+
+/**  Calendar sync state of one account. */
+export type CalendarStatus = {
+	account_id: string,
+	syncing: boolean,
+	/**  Why the last sync failed (`kind` `auth`: sign in again). */
+	error: ApiError | null,
+	/**  RFC 3339 UTC. */
+	last_synced_at: string | null,
+};
 
 export type CoreEvent = 
 /**  An account's sync state, current folder, or progress changed. */
@@ -209,7 +335,15 @@ export type CoreEvent =
  *  Unread mail just arrived in an account's Inbox (not mail downloaded by
  *  a first sync, a back-fill or "Load older"), for notifications.
  */
-{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] };
+{ type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] } | 
+/**  An account's calendar sync started, finished or failed. */
+{ type: "calendar_status"; status: CalendarStatus } | 
+/**  An account's cached calendars or events changed. */
+{ type: "calendar_changed"; account_id: string } | 
+/**  Event reminders came due (each once). */
+{ type: "reminders"; reminders: ReminderNotice[] };
+
+export type DayOfWeek = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 
 /**
  *  What a delete (or a junk report) did, so it can be undone: the message
@@ -276,6 +410,15 @@ export type DraftInput = {
 	is_html_capable: boolean,
 };
 
+/**  Which events an edit or delete of an occurrence applies to. */
+export type EditScope = 
+/**  Just this one (a single event, or one occurrence). */
+"occurrence" | 
+/**  This occurrence and the ones after it (the series is split here). */
+"following" | 
+/**  The whole series. */
+"series";
+
 export type Endpoint = {
 	host: string,
 	port: number,
@@ -283,6 +426,57 @@ export type Endpoint = {
 };
 
 export type ErrorKind = "auth" | "network" | "not_found" | "invalid" | "other";
+
+/**  What the cache doesn't hold: fetched when an event is opened. */
+export type EventDetails = {
+	body_html: string,
+	/**  The series' pattern (for an occurrence or a series). */
+	recurrence: Recurrence | null,
+	/**  The series' first start and end (RFC 3339; all-day: midnight UTC of the dates). */
+	series_start: string | null,
+	series_end: string | null,
+};
+
+/**  A new or changed event, from the editor. */
+export type EventInput = {
+	calendar_id: string,
+	title: string,
+	location: string,
+	/**  Timed: RFC 3339 instants.  All-day: `YYYY-MM-DD` (end exclusive). */
+	start: string,
+	end: string,
+	all_day: boolean,
+	/**  IANA zone the event is in (its times show in it on other devices). */
+	time_zone: string | null,
+	show_as: ShowAs,
+	sensitivity: Sensitivity,
+	categories: string[],
+	reminder_minutes: number | null,
+	/**  HTML; `None` leaves the description as it is. */
+	body_html: string | null,
+	/**
+	 *  New events: makes a series.  Series edits: the new pattern
+	 *  (`None` keeps it).  Ignored for one occurrence.
+	 */
+	recurrence: Recurrence | null,
+	/**  People invited (a meeting); `None` leaves them as they are. */
+	attendees: Invitee[] | null,
+	/**  An online (Teams) meeting; `None` leaves it as it is. */
+	online_meeting: boolean | null,
+};
+
+export type EventKind = "single" | 
+/**  One occurrence of a recurring series. */
+"occurrence" | 
+/**  An occurrence changed on its own. */
+"exception" | 
+/**  The series itself (its recurrence rule). */
+"series_master";
+
+export type EventPerson = {
+	name: string,
+	address: string,
+};
 
 /**
  *  A mailbox folder.  `id` is the provider's identifier (IMAP: mailbox path;
@@ -323,6 +517,42 @@ export type FolderIdChange = {
 export type FolderRef = {
 	account_id: string,
 	folder_id: string,
+};
+
+/**  One person's busy times (scheduling assistant). */
+export type FreeBusy = {
+	address: string,
+	busy: BusySlot[],
+	/**  Why their calendar couldn't be read. */
+	error: string | null,
+};
+
+export type Frequency = "daily" | "weekly" | "monthly" | "yearly";
+
+export type InviteKind = 
+/**  An invitation (answer it). */
+"request" | 
+/**  The organizer cancelled it. */
+"cancelled" | 
+/**  Someone answered your invitation. */
+"response";
+
+/**  Someone to invite. */
+export type Invitee = {
+	name: string,
+	address: string,
+	kind: AttendeeKind,
+};
+
+/**  What a meeting email (an invitation, a cancellation) is about. */
+export type MeetingInvite = {
+	kind: InviteKind,
+	/**  The meeting in your calendar (a series: its next occurrence), once synced. */
+	event: CalendarEvent | null,
+	/**  It's a series (answers go to all of it). */
+	series: boolean,
+	/**  `event` is the one in your calendar (else it's what the email says). */
+	in_calendar: boolean,
 };
 
 /**
@@ -417,16 +647,25 @@ export type NewPasswordAccount = {
 	password: string,
 	config: ServerConfig,
 	sync_lookback: SyncLookback,
+	/**  Sync its mail / its calendars. */
+	use_mail: boolean,
+	use_calendar: boolean,
 };
 
 /**
  *  What a clicked notification shows: an account's folder, and the message
- *  when the notification was about one.
+ *  when the notification was about one; or, for a reminder, the calendar on
+ *  the day of `event_start`.
  */
 export type OpenRequest = {
 	account_id: string,
 	folder_id: string,
 	message_id: number | null,
+	/**
+	 *  A reminder's event start (RFC 3339, or `YYYY-MM-DD` for an all-day
+	 *  event): show the calendar there.
+	 */
+	event_start?: string | null,
 };
 
 /**  A message to send. */
@@ -465,6 +704,38 @@ export type ProviderKind =
 /**  Any other IMAP/SMTP server, configured manually. */
 "imap";
 
+/**  How a series repeats.  The first occurrence is the event's own start. */
+export type Recurrence = {
+	frequency: Frequency,
+	/**  Every `interval` days / weeks / months / years. */
+	interval: number,
+	/**  Weekly: the days.  Monthly / yearly by weekday: the one day. */
+	days_of_week: DayOfWeek[],
+	/**  Monthly / yearly on a date of the month. */
+	day_of_month: number | null,
+	/**  Monthly / yearly on a weekday ("the last Friday"). */
+	week_of_month: WeekOfMonth | null,
+	/**  Yearly: 1–12. */
+	month: number | null,
+	/**  Last date it can occur on (`YYYY-MM-DD`, the event's time zone). */
+	until: string | null,
+	/**  Or: how many times it occurs. */
+	count: number | null,
+};
+
+/**  A reminder that came due (for a notification). */
+export type ReminderNotice = {
+	event_id: number,
+	account_id: string,
+	title: string,
+	/**  RFC 3339 UTC (all-day: midnight UTC of the date). */
+	start: string,
+	end: string,
+	all_day: boolean,
+	location: string,
+	online_url: string | null,
+};
+
 /**  How a message is reported to the mail server's filter. */
 export type ReportKind = 
 /**  Spam: moved to Junk. */
@@ -477,11 +748,32 @@ export type ReportKind =
 /**  A good message the filter caught: moved to the Inbox. */
 "not_junk";
 
+/**  An attendee's (or your own) answer to an invitation. */
+export type ResponseStatus = 
+/**  Not a meeting, or nothing known. */
+"none" | "organizer" | "accepted" | "tentative" | "declined" | "not_responded";
+
+/**  An answer to an invitation. */
+export type Rsvp = "accept" | "tentative" | "decline";
+
+export type RsvpInput = {
+	response: Rsvp,
+	/**  A note to the organizer. */
+	comment: string,
+	/**  Tell the organizer (else just update your calendar). */
+	send: boolean,
+	/**  Tentative / decline: a time to suggest instead (RFC 3339). */
+	proposed_start: string | null,
+	proposed_end: string | null,
+};
+
 export type Security = 
 /**  Implicit TLS (IMAP 993, SMTP 465). */
 "tls" | 
 /**  Plain connection upgraded with STARTTLS (IMAP 143, SMTP 587). */
 "start_tls";
+
+export type Sensitivity = "normal" | "personal" | "private" | "confidential";
 
 export type ServerConfig = {
 	imap: Endpoint,
@@ -489,7 +781,17 @@ export type ServerConfig = {
 	/**  Login name; usually the email address. */
 	username: string,
 	auth: AuthKind,
+	/**
+	 *  Where the account's calendars are (CalDAV; one or more URLs, a
+	 *  server or single calendars).  `None`: found automatically.
+	 */
+	calendar_url?: string | null,
 };
+
+/**  How the time shows in free / busy. */
+export type ShowAs = "free" | "tentative" | "busy" | 
+/**  Out of office. */
+"away" | "working_elsewhere" | "unknown";
 
 /**
  *  How far back to keep mail locally.  Older mail is not downloaded and is
@@ -544,6 +846,9 @@ export type TrayDot =
 "unread";
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+/**  "The second Tuesday" (monthly / yearly by weekday). */
+export type WeekOfMonth = "first" | "second" | "third" | "fourth" | "last";
 
 /**  What this desktop supports, for the settings page. */
 export type WindowSupport = {

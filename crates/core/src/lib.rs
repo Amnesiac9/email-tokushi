@@ -7,6 +7,7 @@
 //! [`service::MailService`].
 
 pub mod account;
+pub mod calendar;
 pub mod error;
 pub mod events;
 pub mod inline;

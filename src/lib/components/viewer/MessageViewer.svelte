@@ -5,6 +5,7 @@
   import PaneResizer from '$lib/components/layout/PaneResizer.svelte';
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
   import MessageActionBar from './MessageActionBar.svelte';
+  import InviteBar from './InviteBar.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { reportItems } from '$lib/messageActions';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
@@ -183,6 +184,8 @@
         </div>
       </div>
     </div>
+
+    <InviteBar message={messageStore.selectedMessage} />
 
     <!-- Only when there are images you'd see; fonts, stylesheets and tracking pixels stay blocked quietly. -->
     {#if selectedFrame?.remoteImages && !remoteAllowed && !messageStore.bodyLoading}

@@ -94,11 +94,14 @@ fn path_only(url: &str) -> &str {
     url.split('?').next().unwrap_or(url)
 }
 
+/// Clones share the connection pool, credentials and request limit, so mail
+/// and calendar together stay within the mailbox's limit.
+#[derive(Clone)]
 pub struct GraphClient {
     http:        reqwest::Client,
     credentials: Arc<dyn CredentialSource>,
     /// One permit per request in flight (see [`MAX_CONCURRENT`]).
-    permits:     Semaphore,
+    permits:     Arc<Semaphore>,
 }
 
 impl GraphClient {
@@ -107,7 +110,7 @@ impl GraphClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("reqwest client");
-        Self { http, credentials, permits: Semaphore::new(MAX_CONCURRENT) }
+        Self { http, credentials, permits: Arc::new(Semaphore::new(MAX_CONCURRENT)) }
     }
 
     /// Wait for room for `requests` more requests (a `$batch` counts each).

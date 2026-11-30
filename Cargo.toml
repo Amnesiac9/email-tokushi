@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members  = ["src-tauri", "crates/core", "crates/imap", "crates/auth", "crates/graph", "crates/demo"]
+members  = ["src-tauri", "crates/core", "crates/imap", "crates/auth", "crates/graph", "crates/caldav", "crates/demo"]
 
 [workspace.package]
-version    = "0.1.1"
+version    = "0.2.0"
 edition    = "2021"
 license    = "AGPL-3.0-or-later"
 authors    = ["John Moreau"]
@@ -14,12 +14,14 @@ tokushi-core = { path = "crates/core" }
 tokushi-imap = { path = "crates/imap" }
 tokushi-auth = { path = "crates/auth" }
 tokushi-graph = { path = "crates/graph" }
+tokushi-caldav = { path = "crates/caldav" }
 tokushi-demo = { path = "crates/demo" }
 
 anyhow      = "1"
 async-trait = "0.1"
 base64      = "0.22"
 chrono      = { version = "0.4", features = ["serde"] }
+chrono-tz   = "0.10"
 futures     = "0.3"
 rand        = "0.8"
 reqwest     = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

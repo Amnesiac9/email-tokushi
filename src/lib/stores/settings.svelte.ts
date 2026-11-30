@@ -28,6 +28,11 @@ export interface GeneralSettings {
    */
   notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
+  /**
+   * Desktop notifications for event reminders.  The backend reads it from
+   * the saved `settings` pref (`calendar::reminders`).
+   */
+  eventReminders:        boolean;
   /** A dot on the tray icon for unread Inbox mail (in the accounts that notify)... */
   trayUnread:            boolean;
   /**
@@ -59,6 +64,10 @@ export interface GeneralSettings {
   /** Colour tint (src/lib/themes.ts), independent of light / dark. */
   colorTheme:            ColorTheme;
   emailTheme:            EmailTheme;
+  /** Switch between Mail and Calendar with the sidebar's title, or an icon bar down the left edge. */
+  modeSwitcher:          'title' | 'rail';
+  /** Next to each account: its provider's logo, its first letter, or nothing. */
+  accountIcons:          'logos' | 'letters' | 'none';
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
   closeToTray:           boolean;
@@ -99,6 +108,7 @@ const DEFAULTS: StorageShape = {
     autoSaveInterval:     30,
     notifyNewMail:        true,
     notificationPreview:  'full',
+    eventReminders:       true,
     trayUnread:           true,
     trayDot:              'new',
     compactList:         false,
@@ -113,6 +123,8 @@ const DEFAULTS: StorageShape = {
     appTheme:             'system',
     colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
+    modeSwitcher:         'title',
+    accountIcons:         'logos',
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,
