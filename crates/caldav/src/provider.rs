@@ -253,14 +253,16 @@ impl CalDavCalendar {
         Ok(found)
     }
 
-    /// The calendars again: the home's listing, plus calendars given one by one.
+    /// The calendars again: the homes' listings, plus calendars given one by one.
     async fn relist(&self, found: &Discovery) -> Result<Vec<CalendarInfo>> {
-        let mut calendars = match &found.home {
-            Some(home) => discover::list_home(&self.dav, home).await?,
-            None => Vec::new(),
+        let mut calendars = if found.homes.is_empty() {
+            Vec::new()
+        } else {
+            discover::list_homes(&self.dav, &found.homes).await?
         };
         for c in &found.calendars {
-            if calendars.iter().any(|x| x.id == c.id) || found.home.as_ref().is_some_and(|h| c.url.as_str().starts_with(h.as_str())) {
+            let in_a_home = found.homes.iter().any(|h| c.url.as_str().starts_with(h.as_str()));
+            if calendars.iter().any(|x| x.id == c.id) || in_a_home {
                 continue;
             }
             match self.dav.propfind(&c.url, 0, discover::LIST_PROPS).await {
@@ -939,7 +941,7 @@ impl CalendarProvider for CalDavCalendar {
 
     async fn create_calendar(&self, name: &str) -> Result<RemoteCalendar> {
         let found = self.discovery(false).await?;
-        let home = found.home.clone().ok_or_else(|| invalid("This calendar server doesn't let Tokushi add calendars"))?;
+        let home = found.homes.first().cloned().ok_or_else(|| invalid("This calendar server doesn't let Tokushi add calendars"))?;
         let url = child_url(&home, &format!("{}/", uuid::Uuid::new_v4()))?;
         self.dav.mkcalendar(&url, name).await?;
         self.discovery(true).await?;

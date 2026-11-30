@@ -1,5 +1,6 @@
 //! Finding an account's calendars (RFC 6764 / 4791): a starting URL, the
-//! user's principal, its calendar home, and the calendars in it.
+//! user's principal, its calendar homes (a server may give several, e.g.
+//! one per calendar), and the calendars in them.
 
 use anyhow::Result;
 use tokushi_core::account::{Account, ProviderKind};
@@ -27,7 +28,8 @@ pub struct CalendarInfo {
 /// What discovery found.
 #[derive(Debug, Clone, Default)]
 pub struct Discovery {
-    pub home:          Option<Url>,
+    /// Where calendars live (`calendar-home-set`; new calendars go in the first).
+    pub homes:         Vec<Url>,
     pub calendars:     Vec<CalendarInfo>,
     /// Your addresses as the server knows them (`calendar-user-address-set`).
     pub addresses:     Vec<String>,
@@ -167,17 +169,74 @@ pub fn calendar_info(base: &Url, r: &DavResponse) -> Option<CalendarInfo> {
     })
 }
 
-/// The calendars in a home collection.
+/// What a collection is, for the log (`collection, calendar`).
+fn kinds(r: &DavResponse) -> String {
+    r.prop(DAV, "resourcetype")
+        .map(|t| t.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+/// The calendars in a home collection (the home too, when it is one).
 pub async fn list_home(dav: &Dav, home: &Url) -> Result<Vec<CalendarInfo>> {
     let (base, responses) = dav.propfind(home, 1, LIST_PROPS).await?;
-    let mut calendars: Vec<CalendarInfo> = responses
-        .iter()
-        .filter(|r| !same_collection(&r.href, base.as_str()))
-        .filter_map(|r| calendar_info(&base, r))
-        .collect();
+    let mut calendars = Vec::new();
+    for r in &responses {
+        let info = calendar_info(&base, r);
+        tracing::debug!(
+            href = %r.href,
+            name = r.text(DAV, "displayname").unwrap_or_default(),
+            kinds = kinds(r),
+            listed = info.is_some(),
+            "calendar home entry"
+        );
+        calendars.extend(info);
+    }
     // Server order (Apple's calendar-order where given), stable.
     calendars.sort_by_key(|c| c.order.unwrap_or(i64::MAX));
     Ok(calendars)
+}
+
+/// The calendars in every home; fails only when none could be listed.
+pub async fn list_homes(dav: &Dav, homes: &[Url]) -> Result<Vec<CalendarInfo>> {
+    let mut calendars: Vec<CalendarInfo> = Vec::new();
+    let mut first_error = None;
+    let mut listed = 0;
+    for home in homes {
+        match list_home(dav, home).await {
+            Ok(list) => {
+                listed += 1;
+                for c in list {
+                    if !calendars.iter().any(|x| x.id == c.id) {
+                        calendars.push(c);
+                    }
+                }
+            }
+            Err(e) if tokushi_core::error::mail_error_kind(&e) == Some(ErrorKind::Auth) => return Err(e),
+            Err(e) => {
+                tracing::debug!(%home, error = %format!("{e:#}"), "couldn't list a calendar home");
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match first_error {
+        Some(e) if listed == 0 => Err(e),
+        _ => Ok(calendars),
+    }
+}
+
+/// Every `calendar-home-set` href of a response, as URLs.
+fn homes_of(base: &Url, r: &DavResponse) -> Vec<Url> {
+    r.prop(CALDAV, "calendar-home-set")
+        .map(|p| p.hrefs().iter().filter_map(|h| base.join(h).ok()).collect())
+        .unwrap_or_default()
+}
+
+fn add_homes(homes: &mut Vec<Url>, more: Vec<Url>) {
+    for h in more {
+        if !homes.iter().any(|x| same_collection(x.as_str(), h.as_str()) && x.host_str() == h.host_str()) {
+            homes.push(h);
+        }
+    }
 }
 
 /// Find the calendars from the starting URLs.  `configured`: the user gave
@@ -198,12 +257,10 @@ pub async fn discover(dav: &Dav, starts: &[Url], configured: bool) -> Result<Dis
                     if principal.is_none() {
                         principal = r.prop(DAV, "current-user-principal").and_then(|p| p.hrefs().first().and_then(|h| base.join(h).ok()));
                     }
-                    if found.home.is_none() {
-                        found.home = r.prop(CALDAV, "calendar-home-set").and_then(|p| p.hrefs().first().and_then(|h| base.join(h).ok()));
-                    }
+                    add_homes(&mut found.homes, homes_of(&base, r));
                 }
                 tracing::debug!(%start, principal = ?principal.as_ref().map(Url::as_str), direct = direct.len(), "calendar discovery");
-                if !configured && (principal.is_some() || found.home.is_some() || !direct.is_empty()) {
+                if !configured && (principal.is_some() || !found.homes.is_empty() || !direct.is_empty()) {
                     break;
                 }
             }
@@ -222,9 +279,7 @@ pub async fn discover(dav: &Dav, starts: &[Url], configured: bool) -> Result<Dis
             Ok((base, responses)) => {
                 for r in &responses {
                     let first = |name: &str| r.prop(CALDAV, name).and_then(|p| p.hrefs().first().and_then(|h| base.join(h).ok()));
-                    if let Some(home) = first("calendar-home-set") {
-                        found.home = Some(home);
-                    }
+                    add_homes(&mut found.homes, homes_of(&base, r));
                     found.outbox = first("schedule-outbox-URL");
                     inbox = first("schedule-inbox-URL");
                     if let Some(set) = r.prop(CALDAV, "calendar-user-address-set") {
@@ -240,11 +295,11 @@ pub async fn discover(dav: &Dav, starts: &[Url], configured: bool) -> Result<Dis
             Err(e) => tracing::debug!(error = %format!("{e:#}"), "couldn't read the calendar principal"),
         }
     }
-    if let Some(home) = found.home.clone() {
-        match list_home(dav, &home).await {
+    if !found.homes.is_empty() {
+        match list_homes(dav, &found.homes).await {
             Ok(list) => found.calendars = list,
             Err(e) if direct.is_empty() => return Err(e),
-            Err(e) => tracing::debug!(error = %format!("{e:#}"), "couldn't list the calendar home"),
+            Err(e) => tracing::debug!(error = %format!("{e:#}"), "couldn't list the calendar homes"),
         }
     }
     for info in direct {
@@ -252,7 +307,13 @@ pub async fn discover(dav: &Dav, starts: &[Url], configured: bool) -> Result<Dis
             found.calendars.push(info);
         }
     }
-    if found.calendars.is_empty() && found.home.is_none() {
+    tracing::info!(
+        principal = ?principal.as_ref().map(Url::as_str),
+        homes = ?found.homes.iter().map(Url::as_str).collect::<Vec<_>>(),
+        calendars = ?found.calendars.iter().map(|c| format!("{} ({})", c.name, c.id)).collect::<Vec<_>>(),
+        "CalDAV discovery"
+    );
+    if found.calendars.is_empty() && found.homes.is_empty() {
         return match (configured, last_error) {
             (true, Some(e)) => Err(e),
             (true, None) => Err(anyhow::anyhow!(MailError::NotFound("No calendars were found at that address".into()))),
@@ -261,7 +322,7 @@ pub async fn discover(dav: &Dav, starts: &[Url], configured: bool) -> Result<Dis
         };
     }
     // Does the server send invitations itself?
-    let probe = found.home.clone().or_else(|| found.calendars.first().map(|c| c.url.clone()));
+    let probe = found.homes.first().cloned().or_else(|| found.calendars.first().map(|c| c.url.clone()));
     if let Some(url) = probe {
         if let Ok(dav_header) = dav.options(&url).await {
             found.auto_schedule = dav_header.split(',').any(|f| f.trim().eq_ignore_ascii_case("calendar-auto-schedule"));
@@ -326,6 +387,22 @@ mod tests {
         assert!(configured);
         assert_eq!(urls.len(), 2);
         assert_eq!(urls[1].as_str(), "https://calendar.zoho.com/caldav/def/events/");
+    }
+
+    #[test]
+    fn every_calendar_home_counts() {
+        let body = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+<d:response><d:href>/caldav/p/</d:href><d:propstat><d:prop>
+  <c:calendar-home-set><d:href>/caldav/aaa/</d:href><d:href>https://cal.example.com/caldav/bbb/</d:href></c:calendar-home-set>
+</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>"#;
+        let (responses, _) = crate::dav::parse_multistatus(body).unwrap();
+        let base = Url::parse("https://cal.example.com/caldav/p/").unwrap();
+        let mut homes = Vec::new();
+        add_homes(&mut homes, homes_of(&base, &responses[0]));
+        add_homes(&mut homes, homes_of(&base, &responses[0]));
+        let homes: Vec<&str> = homes.iter().map(Url::as_str).collect();
+        assert_eq!(homes, ["https://cal.example.com/caldav/aaa/", "https://cal.example.com/caldav/bbb/"]);
     }
 
     #[test]
