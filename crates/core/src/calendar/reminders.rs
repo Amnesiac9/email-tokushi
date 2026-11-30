@@ -159,6 +159,9 @@ mod tests {
                 display_name: "A".into(),
                 provider: ProviderKind::Outlook,
                 config: preset_config(ProviderKind::Outlook),
+                label: None,
+                use_mail: true,
+                use_calendar: true,
             })
             .await
             .unwrap();

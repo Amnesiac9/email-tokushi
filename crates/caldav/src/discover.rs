@@ -350,7 +350,7 @@ mod tests {
         let mut config = preset_config(provider);
         config.imap.host = imap.into();
         config.calendar_url = url.map(Into::into);
-        Account { id: "a".into(), email: email.into(), display_name: "A".into(), provider, config }
+        Account { id: "a".into(), email: email.into(), display_name: "A".into(), provider, config, label: None, use_mail: true, use_calendar: true }
     }
 
     #[test]

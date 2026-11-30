@@ -37,14 +37,14 @@
   {#snippet body()}
     {#if dialog.kind === 'delete'}
       <p class="cd-text">
-        Delete <strong>{dialog.calendar?.name}</strong> and all of its events from {account?.email}? This can't be undone.
+        Delete <strong>{dialog.calendar?.name}</strong> and all of its events from {accountStore.name(account)}? This can't be undone.
       </p>
     {:else}
       <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
         <label class="cd-label" for="calendar-name">Name</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input id="calendar-name" class="cd-input" bind:value={name} autofocus placeholder="Calendar name" />
-        {#if dialog.kind === 'new'}<p class="cd-hint">In {account?.email}</p>{/if}
+        {#if dialog.kind === 'new'}<p class="cd-hint">In {accountStore.name(account)}</p>{/if}
       </form>
     {/if}
     {#if error}<p class="cd-error" role="alert">{error}</p>{/if}

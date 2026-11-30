@@ -2,6 +2,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import ProviderIcon from '$lib/components/ui/ProviderIcon.svelte';
 
   function setInUnified(accountId: string, included: boolean) {
     const excluded = settingsStore.general.unifiedExcluded.filter(id => id !== accountId);
@@ -25,22 +26,22 @@
           value={settingsStore.defaultAccountId ?? ''}
           onchange={(e) => settingsStore.setDefaultAccount((e.target as HTMLSelectElement).value)}
         >
-          {#each accountStore.accounts as account}
-            <option value={account.id}>{account.email}</option>
+          {#each accountStore.mailAccounts as account}
+            <option value={account.id}>{accountStore.name(account)}</option>
           {/each}
         </select>
       </div>
     </div>
   </section>
 
-  {#if accountStore.accounts.length > 1}
+  {#if accountStore.mailAccounts.length > 1}
     <section class="setting-group">
       <h3 class="group-title">All Inboxes</h3>
       <p class="group-desc">Accounts whose Inbox appears in All Inboxes, at the top of Favorites.</p>
-      {#each accountStore.accounts as account (account.id)}
+      {#each accountStore.mailAccounts as account (account.id)}
         <div class="setting-row">
           <div class="setting-info">
-            <span class="setting-label">{account.email}</span>
+            <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="setting-control">
             <label class="settings-toggle">
@@ -64,14 +65,14 @@
       {#each accountStore.accounts as account, i (account.id)}
         <div class="setting-row account-link-row">
           <div class="setting-info">
-            <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-            <span class="setting-label">{account.email}</span>
+            <ProviderIcon provider={account.provider} size={18} />
+            <span class="setting-label">{accountStore.name(account)}</span>
           </div>
           <div class="order-btns">
             <button
               class="order-btn"
               title="Move up"
-              aria-label="Move {account.email} up"
+              aria-label="Move {accountStore.name(account)} up"
               disabled={i === 0}
               onclick={() => accountStore.move(account.id, -1)}
             >
@@ -80,7 +81,7 @@
             <button
               class="order-btn"
               title="Move down"
-              aria-label="Move {account.email} down"
+              aria-label="Move {accountStore.name(account)} down"
               disabled={i === accountStore.accounts.length - 1}
               onclick={() => accountStore.move(account.id, 1)}
             >
@@ -115,20 +116,6 @@
     gap: 10px;
   }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-  }
 
   .group-desc {
     margin: -4px 0 6px;

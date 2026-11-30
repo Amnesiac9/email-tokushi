@@ -45,6 +45,9 @@ pub async fn seed(store: &Store) -> Result<()> {
                 display_name: a.name.to_string(),
                 provider: a.kind,
                 config,
+                label: None,
+                use_mail: true,
+                use_calendar: true,
             })
             .await?;
         store

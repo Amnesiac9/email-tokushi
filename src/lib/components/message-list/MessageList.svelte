@@ -385,7 +385,7 @@
   <div
     class="task-bar"
     role="status"
-    title={accountStore.accounts.find(a => a.id === job.accountId)?.email}
+    title={accountStore.nameOf(job.accountId)}
   >
     <div class="task-row">
       <span class="task-text">

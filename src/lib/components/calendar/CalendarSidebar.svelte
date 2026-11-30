@@ -3,6 +3,7 @@
   import MiniMonth from './MiniMonth.svelte';
   import ModeSwitcher from '../layout/ModeSwitcher.svelte';
   import Icon from '../ui/Icon.svelte';
+  import ProviderIcon from '../ui/ProviderIcon.svelte';
   import { api, errorMessage, type Account, type Calendar } from '$lib/api';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { calendarStore, CALENDAR_COLORS } from '$lib/stores/calendar.svelte';
@@ -12,7 +13,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
 
   const byAccount = $derived(
-    accountStore.accounts.map(account => ({
+    accountStore.calendarAccounts.map(account => ({
       account,
       calendars: calendarStore.calendars.filter(c => c.account_id === account.id),
       status: calendarStore.statuses[account.id],
@@ -129,12 +130,12 @@
           aria-expanded={open}
           onclick={() => calendarStore.toggleCollapsed(account.id)}
         >
-          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-          <span class="acct-email">{account.email}</span>
+          <ProviderIcon provider={account.provider} size={18} />
+          <span class="acct-email">{accountStore.name(account)}</span>
           <span class="acct-chevron" class:closed={!open}><Icon name="arrowDown" size={10} strokeWidth={2.5} /></span>
         </button>
         {#if managesCalendars(account) && calendars.length > 0}
-          <button class="acct-add" title="New calendar" aria-label="New calendar in {account.email}" onclick={() => (calendarStore.dialog = { kind: 'new', accountId: account.id })}>
+          <button class="acct-add" title="New calendar" aria-label="New calendar in {accountStore.name(account)}" onclick={() => (calendarStore.dialog = { kind: 'new', accountId: account.id })}>
             <Icon name="folderPlus" size={12} />
           </button>
         {/if}
@@ -202,8 +203,8 @@
     </section>
   {/each}
 
-  {#if accountStore.accounts.length === 0}
-    <p class="muted">Add an account to see its calendars.</p>
+  {#if accountStore.calendarAccounts.length === 0}
+    <p class="muted">{accountStore.accounts.length === 0 ? 'Add an account to see its calendars.' : 'No accounts are used for calendars.'}</p>
   {/if}
 </div>
 
@@ -289,19 +290,6 @@
     background: var(--bg-overlay);
   }
 
-  .acct-avatar {
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: 700;
-  }
 
   .acct-email {
     overflow: hidden;

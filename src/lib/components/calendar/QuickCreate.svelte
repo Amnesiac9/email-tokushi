@@ -81,7 +81,7 @@
       }}
     >
       {#each groups as g (g.account.id)}
-        <optgroup label={g.account.email}>
+        <optgroup label={accountStore.name(g.account)}>
           {#each g.calendars as c (c.id)}
             <option value={`${c.account_id}/${c.id}`}>{c.name}</option>
           {/each}

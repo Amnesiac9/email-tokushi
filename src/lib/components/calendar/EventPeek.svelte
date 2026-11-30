@@ -227,7 +227,7 @@
   <div class="foot">
     <span class="cal-dot"></span>
     <span class="cal-name">{calendar?.name ?? 'Calendar'}</span>
-    {#if account}<span class="sub">· {account.email}</span>{/if}
+    {#if account}<span class="sub">· {accountStore.name(account)}</span>{/if}
   </div>
 </div>
 

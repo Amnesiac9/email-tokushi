@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProviderIcon from '../ui/ProviderIcon.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { untrack } from 'svelte';
   import FolderTree from './FolderTree.svelte';
@@ -32,7 +33,7 @@
   // ── Each account's folders (Favorites needs them all) ────────────────────
   const started = new Set<string>();
   $effect(() => {
-    for (const a of accountStore.accounts) {
+    for (const a of accountStore.mailAccounts) {
       if (started.has(a.id)) continue;
       started.add(a.id);
       if (!folderStore.folderCache[a.id]) folderStore.load(a.id);
@@ -107,8 +108,9 @@
     e.preventDefault();
     const from = draggingAccount;
     if (from && accountDrop) {
-      const i = accountStore.accounts.findIndex(a => a.id === id);
-      const before = accountDrop.pos === 'before' ? id : (accountStore.accounts[i + 1]?.id ?? null);
+      const shown = accountStore.mailAccounts;
+      const i = shown.findIndex(a => a.id === id);
+      const before = accountDrop.pos === 'before' ? id : (shown[i + 1]?.id ?? null);
       if (before !== from) accountStore.reorder(from, before);
     }
     accountDragEnd();
@@ -150,11 +152,11 @@
 <!-- ── Account list ────────────────────────────────────────────────────────── -->
 <div class="account-list">
 
-  {#if accountStore.accounts.length > 0}
+  {#if accountStore.mailAccounts.length > 0}
     <FavoritesSection />
   {/if}
 
-  {#each accountStore.accounts as account (account.id)}
+  {#each accountStore.mailAccounts as account (account.id)}
     {@const isExpanded = isOpen(account.id)}
     {@const loading    = folderStore.folderLoadingCache[account.id] ?? false}
     {@const folders    = folderStore.folderCache[account.id] ?? []}
@@ -183,8 +185,8 @@
           onclick={() => toggleAccount(account.id)}
           title={account.email}
         >
-          <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
-          <span class="acct-email">{account.email}</span>
+          <ProviderIcon provider={account.provider} />
+          <span class="acct-email">{accountStore.name(account)}</span>
           <svg
             width="10" height="10" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2.5"
@@ -252,6 +254,8 @@
 
   {#if accountStore.accounts.length === 0}
     <p class="no-accounts">No accounts yet.<br>Add one below.</p>
+  {:else if accountStore.mailAccounts.length === 0}
+    <p class="no-accounts">No accounts are used for mail.</p>
   {/if}
 
 </div>
@@ -451,21 +455,6 @@
   }
   .acct-sync-btn:disabled { cursor: default; }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-    line-height: 1;
-  }
 
   .acct-email {
     flex: 1;

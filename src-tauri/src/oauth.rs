@@ -79,7 +79,12 @@ async fn authorize(app: &AppHandle, login_hint: Option<&str>, prompt: microsoft:
 }
 
 /// Add a Microsoft account via browser sign-in.
-pub async fn add_microsoft_account(app: &AppHandle, lookback: SyncLookback) -> Result<Account, ApiError> {
+pub async fn add_microsoft_account(
+    app: &AppHandle,
+    lookback: SyncLookback,
+    use_mail: bool,
+    use_calendar: bool,
+) -> Result<Account, ApiError> {
     let auth = authorize(app, None, microsoft::Prompt::SelectAccount).await?;
     let (tokens, email, display_name) = microsoft::exchange_code(&auth.code, &auth.verifier, &auth.redirect_uri).await?;
 
@@ -90,6 +95,9 @@ pub async fn add_microsoft_account(app: &AppHandle, lookback: SyncLookback) -> R
         email,
         display_name,
         provider: ProviderKind::Outlook,
+        label: None,
+        use_mail,
+        use_calendar,
     };
     microsoft::store_tokens(&**state.service.secrets(), &account.id, &tokens).await?;
     match state.service.add_account(account.clone(), lookback).await {

@@ -18,6 +18,7 @@
   import { syncStore } from '$lib/stores/sync.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
+  import ProviderIcon from '$lib/components/ui/ProviderIcon.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -236,6 +237,42 @@
     }
   }
 
+  // ── Name, and what the account is used for ─────────────────────────────────
+  const KINDS = { outlook: 'Microsoft account', gmail: 'Google account', zoho: 'Zoho account', imap: 'Mail server' } as const;
+  let nameDraft = $state('');
+  let nameFor = '';
+  let optionsSaving = $state(false);
+  let optionsError = $state<string | null>(null);
+
+  $effect(() => {
+    if (account && nameFor !== account.id) {
+      nameFor = account.id;
+      nameDraft = account.label ?? '';
+      optionsError = null;
+    }
+  });
+
+  async function saveOptions(change: { label?: string; use_mail?: boolean; use_calendar?: boolean }) {
+    if (!account || optionsSaving) return;
+    const options = {
+      label: (change.label ?? account.label ?? '').trim() || null,
+      use_mail: change.use_mail ?? account.use_mail,
+      use_calendar: change.use_calendar ?? account.use_calendar,
+    };
+    optionsSaving = true;
+    optionsError = null;
+    try {
+      const updated = await api.setAccountOptions(account.id, options);
+      accountStore.update(updated);
+      if (!updated.use_mail) folderStore.forgetAccount(updated.id);
+      await calendarStore.reload();
+    } catch (e) {
+      optionsError = errorMessage(e);
+    } finally {
+      optionsSaving = false;
+    }
+  }
+
   // ── Calendar server (CalDAV) ────────────────────────────────────────────────
   /** Zoho and other password accounts have their calendars over CalDAV. */
   const usesCalDav = $derived(usesPassword && (account?.provider === 'zoho' || account?.provider === 'imap'));
@@ -294,13 +331,75 @@
 <div class="panel">
   {#if account}
     <div class="acct-heading">
-      <span class="acct-avatar">{account.email[0].toUpperCase()}</span>
+      <ProviderIcon provider={account.provider} size={40} />
       <div>
-        <h2 class="panel-title" style="margin-bottom:2px">{account.email}</h2>
-        <span class="acct-sub">Account settings</span>
+        <h2 class="panel-title" style="margin-bottom:2px">{accountStore.name(account)}</h2>
+        <span class="acct-sub">{account.label ? `${account.email} · ` : ''}{KINDS[account.provider]}</span>
       </div>
     </div>
 
+    <!-- ── Account: name, and what it's used for ───────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Account</h3>
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Name</span>
+          <span class="setting-desc">Shown instead of the address, to tell accounts apart.</span>
+        </div>
+        <div class="setting-control">
+          <input
+            class="text-input"
+            type="text"
+            placeholder={account.email}
+            spellcheck="false"
+            bind:value={nameDraft}
+            onchange={() => saveOptions({ label: nameDraft })}
+            onkeydown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+          />
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Use for mail</span>
+          <span class="setting-desc">Turned off, its mail isn't synced or shown, and what was downloaded is removed from this computer.</span>
+        </div>
+        <div class="setting-control">
+          <label class="settings-toggle">
+            <input
+              type="checkbox"
+              checked={account.use_mail}
+              disabled={optionsSaving || (account.use_mail && !account.use_calendar)}
+              onchange={(e) => saveOptions({ use_mail: (e.target as HTMLInputElement).checked })}
+            />
+            <span class="settings-toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Use for calendar</span>
+          <span class="setting-desc">
+            {account.provider === 'gmail'
+              ? 'Gmail calendars come with Sign in with Google (planned).'
+              : "Turned off, its calendars aren't synced or shown."}
+          </span>
+        </div>
+        <div class="setting-control">
+          <label class="settings-toggle">
+            <input
+              type="checkbox"
+              checked={account.use_calendar}
+              disabled={optionsSaving || (account.use_calendar && !account.use_mail)}
+              onchange={(e) => saveOptions({ use_calendar: (e.target as HTMLInputElement).checked })}
+            />
+            <span class="settings-toggle-track"></span>
+          </label>
+        </div>
+      </div>
+      {#if optionsError}<p class="setting-error">{optionsError}</p>{/if}
+    </section>
+
+    {#if account.use_mail}
     <!-- ── Signature ───────────────────────────────────────────────────────── -->
     <section class="setting-group">
       <h3 class="group-title">Signature</h3>
@@ -465,7 +564,9 @@
       </div>
     </section>
 
-    {#if usesCalDav}
+    {/if}
+
+    {#if usesCalDav && account.use_calendar}
       <!-- ── Calendar ─────────────────────────────────────────────────────────── -->
       <section class="setting-group">
         <h3 class="group-title">Calendar</h3>
@@ -556,6 +657,7 @@
       </div>
 
       <!-- Clear message cache -->
+      {#if account.use_mail}
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Clear message cache</span>
@@ -578,6 +680,7 @@
           </button>
         </div>
       </div>
+      {/if}
     </section>
 
     <!-- ── Danger zone ─────────────────────────────────────────────────────── -->
@@ -668,20 +771,6 @@
     margin-bottom: 28px;
   }
 
-  .acct-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    background: var(--accent-dim);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font-size: 16px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-  }
 
   .acct-sub {
     font-size: var(--text-xs);

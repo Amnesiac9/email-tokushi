@@ -30,7 +30,7 @@
   onMount(async () => {
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
-      settingsStore.init(accountStore.accounts[0].id);
+      settingsStore.init((accountStore.mailAccounts[0] ?? accountStore.accounts[0]).id);
     }
     // Always subscribe, so accounts added later still get live sync updates.
     await syncStore.init(accountStore.accounts.map(a => a.id));
@@ -78,7 +78,7 @@
   // Load every account's saved drafts (All Inboxes shows several accounts).
   const loadedDrafts = new Set<string>();
   $effect(() => {
-    for (const a of accountStore.accounts) {
+    for (const a of accountStore.mailAccounts) {
       if (loadedDrafts.has(a.id)) continue;
       loadedDrafts.add(a.id);
       draftStore.loadForAccount(a.id);

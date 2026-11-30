@@ -42,10 +42,14 @@
   const ZOHO = { name: 'Alex Rivera', address: 'alex@riveradesign.example' };
 
   const cfg = { imap: { host: 'imap.example', port: 993, security: 'tls' }, smtp: { host: 'smtp.example', port: 465, security: 'tls' }, username: '', auth: 'password' };
+  const acct = (id, email, provider, config, extra = {}) =>
+    ({ id, email, display_name: ME.name, provider, config, label: null, use_mail: true, use_calendar: true, ...extra });
   const accounts = params.has('empty') ? [] : [
-    { id: 'work', email: ME.address, display_name: ME.name, provider: 'outlook', config: { ...cfg, auth: 'microsoft' } },
-    { id: 'home', email: 'alex@hoshi.example', display_name: ME.name, provider: 'gmail', config: cfg },
-    { id: 'zoho', email: ZOHO.address, display_name: ME.name, provider: 'zoho', config: { ...cfg, calendar_url: null } },
+    acct('work', ME.address, 'outlook', { ...cfg, auth: 'microsoft' }),
+    acct('home', 'alex@hoshi.example', 'gmail', cfg, { use_calendar: false }),
+    acct('zoho', ZOHO.address, 'zoho', { ...cfg, calendar_url: null }),
+    // A Microsoft account with the Zoho address, for its Teams calendar only.
+    acct('teams', ZOHO.address, 'outlook', { ...cfg, auth: 'microsoft' }, { label: 'Teams', use_mail: false }),
   ];
   const folders = [
     { id: 'inbox', name: 'Inbox', delimiter: '/', special_use: 'Inbox', unread_count: 2, total_count: null, system: true },
@@ -135,6 +139,15 @@
     zev(ZFAMILY, 'Kai: football', at(wd(5), 9), at(wd(5), 10, 30), { show_as: 'free' }),
     zev(ZFAMILY, 'Grandma visiting', floating(wd(5)), floating(wd(7)), { all_day: true, show_as: 'free', reminder_minutes: null }),
   );
+  events.push(
+    ev('tcal', 'Client call (Teams)', at(wd(1), 11), at(wd(1), 11, 30), {
+      account_id: 'teams', online_url: 'https://teams.microsoft.com/l/meetup-join/client',
+      attendees: [{ ...KIM, kind: 'required', response: 'accepted' }], my_response: 'organizer',
+    }),
+    ev('tcal', 'Supplier sync', at(wd(3), 14), at(wd(3), 14, 45), {
+      account_id: 'teams', online_url: 'https://teams.microsoft.com/l/meetup-join/supplier', organizer: DANA, is_organizer: false, my_response: 'accepted',
+    }),
+  );
   // The emailed invitation, as the email describes it.
   const portfolio = () => ({
     ...ev('', 'Portfolio review', at(wd(4), 14), at(wd(4), 15), {
@@ -150,6 +163,7 @@
     { account_id: 'work', id: 'personal', name: 'Personal', color: '#d6679c', can_edit: true, is_default: false, owner: ME, online_meetings: false },
     { account_id: 'zoho', id: ZMAIN, name: 'My Calendar', color: '#8e6fd8', can_edit: true, is_default: true, owner: null, online_meetings: false },
     { account_id: 'zoho', id: ZFAMILY, name: 'Family', color: '#e3a03b', can_edit: true, is_default: false, owner: null, online_meetings: false },
+    { account_id: 'teams', id: 'tcal', name: 'Calendar', color: null, can_edit: true, is_default: true, owner: ZOHO, online_meetings: true },
   ];
   const authError = params.has('autherror');
 
@@ -164,6 +178,12 @@
     get_all_prefs: () => prefs,
     list_message_tags: () => messages.filter(m => m.tags.length).map(m => ({ message_id: m.id, tags: m.tags })),
     list_accounts: () => accounts,
+    account_presets: () => [
+      ['outlook', 'Outlook / Microsoft 365', 'microsoft', null],
+      ['gmail', 'Gmail', 'password', 'Use an app password (needs 2-Step Verification on your Google account).'],
+      ['zoho', 'Zoho Mail', 'password', 'Use an app-specific password if two-factor authentication is on.'],
+      ['imap', 'Other (IMAP)', 'password', null],
+    ].map(([provider, label, auth, help]) => ({ provider, label, config: { ...cfg, auth, calendar_url: null }, help, help_url: null })),
     get_sync_status: ({ accountId }) => ({ account_id: accountId, state: 'idle', folder_id: null, progress: null, error: null, last_synced_at: ago(2) }),
     get_sync_settings: ({ accountId }) => ({ account_id: accountId, sync_lookback: '3_months', sync_mode: '30_min' }),
     list_folders: () => folders,
@@ -246,6 +266,12 @@
       }
       return null;
     },
+    set_account_options: ({ accountId, options }) => {
+      const a = accounts.find(x => x.id === accountId);
+      Object.assign(a, options);
+      for (let i = calendars.length - 1; i >= 0; i--) if (!a.use_calendar && calendars[i].account_id === accountId) calendars.splice(i, 1);
+      return a;
+    },
     set_calendar_url: ({ accountId, url }) => {
       const a = accounts.find(x => x.id === accountId);
       if (a) a.config.calendar_url = url;
@@ -265,7 +291,7 @@
     }, {
       account_id: 'zoho', syncing: false, last_synced_at: ago(3),
       error: authError ? { kind: 'auth', message: "calendar.zoho.com didn't accept the password for its calendars" } : null,
-    }],
+    }, { account_id: 'teams', syncing: false, last_synced_at: ago(2), error: null }],
     create_calendar: ({ accountId, name }) => {
       const c = { account_id: accountId, id: `cal-${nextId++}`, name, color: null, can_edit: true, is_default: false, owner: ME };
       calendars.push(c);

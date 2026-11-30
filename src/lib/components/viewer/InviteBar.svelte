@@ -18,15 +18,21 @@
   let clashes = $state<CalendarEvent[]>([]);
   let ticket = 0;
 
-  const provider = $derived(accountStore.accounts.find(a => a.id === message.account_id)?.provider);
+  const account = $derived(accountStore.accounts.find(a => a.id === message.account_id));
+  const provider = $derived(account?.provider);
   /** Outlook's server says what a meeting email is; other accounts' emails
    *  carry it (read with the body, so wait for that). */
   const ready = $derived(
     provider === 'outlook'
       || (messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null),
   );
-  /** Gmail's calendars need Sign in with Google (not yet): it's shown, not answered. */
-  const canAnswer = $derived(provider !== 'gmail');
+  /** In a calendar (this account's, or another's with the same address):
+   *  answered there.  Otherwise it goes into this account's calendar, which
+   *  Gmail doesn't have yet and an account with its calendar off can't take. */
+  const canAnswer = $derived(!!invite?.in_calendar || (provider !== 'gmail' && !!account?.use_calendar));
+  const whyNot = $derived(
+    provider === 'gmail' ? 'Gmail calendars come with Sign in with Google (planned)' : "This account's calendar is turned off",
+  );
   /** Not in your calendar yet: answers go through the email. */
   const fromEmail = $derived(invite !== null && !invite.in_calendar ? message.id : null);
   const answeredHere = $derived(eventEditor.answered.get(message.id));
@@ -100,7 +106,7 @@
           {describeWhen(e)}{invite.series ? ' · Repeats' : ''}{e.location ? ` · ${e.location}` : ''}
         </span>
         {#if invite.kind === 'request' && !invite.in_calendar}
-          <span class="inv-sub">{canAnswer ? 'Not in your calendar yet' : 'Gmail calendars come with Sign in with Google (planned)'}</span>
+          <span class="inv-sub">{canAnswer ? 'Not in your calendar yet' : whyNot}</span>
         {/if}
         {#if invite.kind === 'request'}
           <span class="inv-sub" class:warn={clashes.length > 0}>
