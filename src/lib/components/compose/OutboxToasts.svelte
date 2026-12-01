@@ -140,7 +140,7 @@
     border-radius: 10px;
     background: var(--bg-elevated);
     box-shadow: var(--shadow-md);
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--text-primary);
     animation: ob-in 140ms ease-out;
   }
@@ -189,7 +189,7 @@
 
   .ob-count {
     position: relative;
-    font-size: calc(10px * var(--text-scale));
+    font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--text-primary);
@@ -223,7 +223,7 @@
   .ob-error { color: var(--color-error); }
 
   .ob-note {
-    font-size: calc(11.5px * var(--text-scale));
+    font-size: 11.5px;
     color: var(--text-tertiary);
   }
 
@@ -240,7 +240,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
   }

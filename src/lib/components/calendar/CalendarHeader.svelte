@@ -106,7 +106,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
   }
@@ -121,7 +121,7 @@
 
   .range-title {
     margin: 0 0 0 4px;
-    font-size: calc(15px * var(--text-scale));
+    font-size: 15px;
     font-weight: 600;
     color: var(--text-primary);
     white-space: nowrap;
@@ -150,7 +150,7 @@
     background: transparent;
     color: var(--text-secondary);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     cursor: pointer;
     white-space: nowrap;
   }

@@ -160,7 +160,7 @@
     border-radius: 6px;
     background: var(--bg-overlay);
     box-shadow: var(--shadow-md);
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--text-primary);
   }
 

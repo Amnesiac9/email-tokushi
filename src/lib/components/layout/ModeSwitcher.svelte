@@ -96,7 +96,7 @@
   }
 
   .switch-title {
-    font-size: calc(10px * var(--text-scale));
+    font-size: 10px;
     font-weight: var(--weight-semibold);
     letter-spacing: 0.08em;
     text-transform: uppercase;

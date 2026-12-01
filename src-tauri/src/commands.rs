@@ -667,6 +667,20 @@ pub fn set_window_theme(app: AppHandle, dark: Option<bool>) {
     let _ = (app, dark);
 }
 
+/// Scale the whole interface (Settings → Appearance → UI size), text,
+/// icons and spacing alike: `1.0` is normal size.
+#[tauri::command]
+#[specta::specta]
+pub fn set_ui_scale(app: AppHandle, scale: f64) {
+    use tauri::Manager;
+    let scale = if scale.is_finite() { scale.clamp(1.0, 2.0) } else { 1.0 };
+    if let Some(w) = app.get_webview_window("main") {
+        if let Err(e) = w.set_zoom(scale) {
+            tracing::warn!(error = %e, "couldn't set the interface size");
+        }
+    }
+}
+
 /// Unread Inbox mail in the accounts that notify, and when the tray icon
 /// has a dot for it.  The count shows in the tooltip (not with `Off`).
 #[tauri::command]

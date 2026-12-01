@@ -93,7 +93,7 @@
 <style>
   .an-title {
     margin: 0 0 12px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     line-height: 1.5;
   }
 
@@ -116,7 +116,7 @@
     height: 30px;
     border: 1px solid var(--border-muted);
     border-radius: 6px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     cursor: pointer;
   }
 
@@ -136,7 +136,7 @@
     align-items: center;
     gap: 8px;
     margin: 10px 0;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .an-check.dim {
@@ -152,7 +152,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     resize: vertical;
   }
 
@@ -161,14 +161,14 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     color: var(--text-tertiary);
   }
 
   .an-error {
     margin: 8px 0 0;
     color: var(--color-error);
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
   }
 
   .an-btn {
@@ -179,7 +179,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     cursor: pointer;
   }
 

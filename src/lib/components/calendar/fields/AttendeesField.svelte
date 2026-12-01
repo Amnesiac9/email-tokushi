@@ -175,7 +175,7 @@
     padding: 1px 4px 1px 8px;
     border-radius: 12px;
     background: var(--accent-dim);
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
   }
 
   .chip.optional {
@@ -199,7 +199,7 @@
   .opt {
     margin-left: 4px;
     color: var(--text-tertiary);
-    font-size: calc(11px * var(--text-scale));
+    font-size: 11px;
   }
 
   .chip-x {
@@ -207,13 +207,13 @@
     background: none;
     color: var(--text-secondary);
     cursor: pointer;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     line-height: 1;
     padding: 0 3px;
   }
 
   .mark {
-    font-size: calc(11px * var(--text-scale));
+    font-size: 11px;
     font-weight: 700;
   }
 
@@ -235,7 +235,7 @@
     background: transparent;
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     outline: none;
   }
 
@@ -277,11 +277,11 @@
   }
 
   .s-name {
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .s-address {
-    font-size: calc(11.5px * var(--text-scale));
+    font-size: 11.5px;
     color: var(--text-tertiary);
   }
 </style>

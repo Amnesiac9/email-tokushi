@@ -165,9 +165,9 @@
     border-radius: 3px;
     background: var(--bg-overlay);
     color: var(--text-secondary);
-    font-size: calc(10px * var(--text-scale));
+    font-size: 10px;
     font-weight: var(--weight-normal);
-    line-height: calc(15px * var(--text-scale));
+    line-height: 15px;
     vertical-align: 1px;
   }
 
@@ -198,7 +198,7 @@
     background: none;
     color: var(--text-secondary);
     font: inherit;
-    font-size: calc(11px * var(--text-scale));
+    font-size: 11px;
     font-weight: var(--weight-normal);
     text-decoration: underline;
     cursor: pointer;

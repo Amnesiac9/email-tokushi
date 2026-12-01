@@ -167,7 +167,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .r-select {
@@ -192,7 +192,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     color: var(--text-secondary);
   }
 
@@ -216,7 +216,7 @@
     background: var(--bg-surface);
     color: var(--text-secondary);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     cursor: pointer;
   }
 
@@ -229,12 +229,12 @@
 
   .r-summary.unknown {
     padding-top: 7px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .r-summary {
     margin: 0;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-tertiary);
   }
 </style>

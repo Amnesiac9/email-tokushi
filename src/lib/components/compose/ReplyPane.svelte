@@ -574,7 +574,7 @@
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--text-secondary);
-    font-size: calc(11px * var(--text-scale));
+    font-size: 11px;
   }
 
   .reply-send-error .reply-warning-dismiss {

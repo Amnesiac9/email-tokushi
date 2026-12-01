@@ -184,7 +184,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: calc(10px * var(--text-scale));
+    font-size: 10px;
     font-weight: var(--weight-normal);
     color: var(--text-tertiary);
   }
