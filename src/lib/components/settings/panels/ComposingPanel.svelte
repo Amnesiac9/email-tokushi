@@ -42,6 +42,26 @@
   </section>
 
   <section class="setting-group">
+    <h3 class="group-title">Emoji</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Turn emoticons into emoji</span>
+        <span class="setting-desc">Typing :) gives 🙂, :D gives 😀, ;) gives 😉, &lt;3 gives ❤️ and so on. Backspace right after puts the text back.</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.autoEmoji}
+            onchange={(e) => settingsStore.setGeneral({ autoEmoji: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <section class="setting-group">
     <h3 class="group-title">Auto-save</h3>
     <div class="setting-row">
       <div class="setting-info">

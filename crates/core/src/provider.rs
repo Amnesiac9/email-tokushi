@@ -260,6 +260,17 @@ pub trait CredentialSource: Send + Sync {
     async fn credential(&self) -> Result<Credential>;
 }
 
+/// Where a message handed to the server for later is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledState {
+    /// Still a draft: prepared, never submitted.
+    Draft,
+    /// Submitted: the server holds it until its time.
+    Waiting,
+    /// Sent (or gone from the server).
+    Gone,
+}
+
 #[async_trait]
 pub trait MailProvider: Send + Sync {
     /// Check that the account can connect and authenticate (add-account flow).
@@ -410,6 +421,37 @@ pub trait MailProvider: Send + Sync {
     /// Send `msg`.  `draft_remote_id` is the server copy of the draft being
     /// sent (from `save_draft`), which providers may send directly.
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
+
+    /// Whether the server can hold a message and send it later itself
+    /// (scheduled send), so it goes even while Tokushi isn't running.
+    fn can_schedule(&self) -> bool {
+        false
+    }
+
+    /// First half of handing a message to the server for later: put it on
+    /// the server as a draft that's to go at `at` (UTC, RFC 3339), without
+    /// sending it.  Returns its server id.  On failure nothing is left
+    /// behind (a draft this created is removed).
+    async fn prepare_scheduled(&self, _msg: &OutgoingMessage, _draft_remote_id: Option<&str>, _at: &str) -> Result<String> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
+
+    /// Second half: submit the prepared message; the server holds it until
+    /// its time.
+    async fn submit_scheduled(&self, _remote_id: &str) -> Result<()> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
+
+    /// Where a message handed to the server is now.
+    async fn scheduled_state(&self, _remote_id: &str) -> Result<ScheduledState> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
+
+    /// Take back a message handed to the server: `true` if it hadn't gone
+    /// (it's deleted from the server), `false` if it already went.
+    async fn unschedule(&self, _remote_id: &str) -> Result<bool> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
 
     /// Search the server, including mail outside the cached window.  Returns
     /// `(folder_id, message)` hits, or `None` if the provider can't search.

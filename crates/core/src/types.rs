@@ -234,6 +234,50 @@ pub struct OutgoingInput {
     /// Local draft to delete after a successful send (its attachments go
     /// with the message).
     pub draft_id:    Option<String>,
+    /// When to send (UTC, RFC 3339); now when absent or past.  Until then
+    /// the message waits in the outbox and can be taken back.
+    pub send_at:     Option<String>,
+    /// Chosen with Send later (rather than the account's short delay): the
+    /// server holds it where it can.
+    #[serde(default)]
+    pub scheduled:   bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxStatus {
+    /// Waiting for its send time.
+    Queued,
+    Sending,
+    Sent,
+    /// Not sent; the draft is kept.
+    Failed,
+}
+
+/// A message in the outbox (see `MailService::send`).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct OutboxItem {
+    pub id:          String,
+    pub account_id:  String,
+    pub draft_id:    Option<String>,
+    /// Local id of the message it replies to or forwards.
+    pub reply_to_id: Option<i64>,
+    /// A reply (it joins the original's conversation).
+    pub is_reply:    bool,
+    pub to_address:  String,
+    pub subject:     String,
+    /// The start of the text.
+    pub preview:     String,
+    /// When it goes (UTC, RFC 3339).
+    pub send_at:     String,
+    /// Chosen with Send later.
+    pub scheduled:   bool,
+    /// The server holds it and sends it itself (Outlook), so it goes even
+    /// while Tokushi isn't running.
+    pub on_server:   bool,
+    pub status:      OutboxStatus,
+    /// Why it failed.
+    pub error:       Option<crate::error::ApiError>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

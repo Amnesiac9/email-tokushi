@@ -54,7 +54,8 @@ an emailed invitation in its Inbox that isn't in the calendar yet:
 shows the invite bar; Accept puts it in the calendar).
 
 Light theme, another size, and mock flags (`?rail` = icon bar setting,
-`?autherror` = calendar sign-in errors on Outlook and Zoho, `?empty` = no accounts):
+`?autherror` = calendar sign-in errors on Outlook and Zoho, `?empty` = no accounts,
+`?senddelay` = the Outlook account delays sending by 10 s):
 
 ```bash
 node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
@@ -75,7 +76,13 @@ Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar
 switcher), `.view-btn`.
 
-The driver exits 1 on an uncaught page error and prints console errors.
+Sending goes through the mock's outbox: queued, sending, then a copy in
+Sent (its `folder_changed` comes 1.5 s later); a To address containing
+`fail` fails instead.  "Re: Sprint retro agenda" is a two-message
+conversation (`.msg-thread-toggle` expands it).
+
+The driver exits 1 on an uncaught page error and prints console errors
+(`TOKUSHI_STACK=1` prints page errors with their stack).
 It stops the Vite it started; `--keep-server` leaves it up for faster
 repeat runs (it prints the `kill -- -PID` to stop it), and a later run
 reuses a server already on the port.

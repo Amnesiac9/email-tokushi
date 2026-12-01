@@ -75,6 +75,8 @@ export interface GeneralSettings {
   minimizeToTray:        boolean;
   /** Look for new releases at startup and once a day (installing always asks first). */
   autoUpdate:            boolean;
+  /** Typing an emoticon such as :) in the editor puts in its emoji (🙂). */
+  autoEmoji:             boolean;
 }
 
 export interface AccountSettings {
@@ -88,9 +90,11 @@ export interface AccountSettings {
   phishingReportTo: string;
   /** New mail here shows notifications and counts toward the tray dot (backend reads it too). */
   notify: boolean;
+  /** Seconds a sent message waits, with a countdown to cancel it (0 = sends at once). */
+  sendDelay: number;
 }
 
-const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '', notify: true };
+const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '', notify: true, sendDelay: 0 };
 
 interface StorageShape {
   defaultAccountId: string | null;
@@ -129,6 +133,7 @@ const DEFAULTS: StorageShape = {
     closeToTray:          true,
     minimizeToTray:       false,
     autoUpdate:           true,
+    autoEmoji:            true,
   },
   accounts: {},
 };

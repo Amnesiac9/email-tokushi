@@ -5,6 +5,7 @@
 // URL flags (driver --query):  ?rail       icon bar instead of the title switcher
 //                               ?autherror  calendar permission missing (Sign in again)
 //                               ?empty      no accounts at all
+//                               ?senddelay  the Outlook account delays sending by 10 s
 //
 // window.__emit(payload) sends a core event to the page, e.g. a reminder:
 //   __emit({ type: 'reminders', reminders: [{ event_id: 1, account_id: 'work', title: 'Standup',
@@ -72,7 +73,10 @@
     msg('work', DANA, 'Logo shortlist for Wednesday', 25, 'Hi Alex, attached are the three directions we liked most. Could you bring printed proofs?', { is_read: false, has_attachments: true, tags: ['Client'] }),
     msg('work', MINA, 'Offsite plan: Hakone', 95, 'Train leaves at 8:10 from Shinjuku. Rooms are booked; dinner is at the ryokan.', { is_read: false, is_pinned: true }),
     msg('work', MINA, 'Invitation: Q1 budget', 40, 'Let\u2019s go through the Q1 budget together before it goes to the partners.', { is_read: false }),
-    msg('work', JUN, 'Re: Sprint retro agenda', 60 * 5, 'Added two items about the release checklist. Feel free to reorder.'),
+    msg('work', JUN, 'Re: Sprint retro agenda', 60 * 5, 'Added two items about the release checklist. Feel free to reorder.',
+      { conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-2@kumo.example>' }),
+    msg('work', ME, 'Sprint retro agenda', 60 * 8, 'Here is a first go at the agenda for Friday.',
+      { folder_id: 'sent', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-1@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
     msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
@@ -170,12 +174,80 @@
   // ── Preferences (Settings) ─────────────────────────────────────────────
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
-  const prefs = Object.keys(general).length ? { settings: { general } } : {};
+  const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};
+  const prefs = Object.keys(general).length || Object.keys(accountPrefs).length
+    ? { settings: { general, accounts: accountPrefs } } : {};
+
+  // ── Outbox: queued messages go at their time, then show up in Sent ──────
+  let outboxId = 1;
+  const outbox = new Map();
+  const sendLater = (item, message) => {
+    const wait = Math.max(0, Date.parse(item.send_at) - Date.now());
+    item.timer = setTimeout(() => {
+      item.status = 'sending';
+      const { timer, message: _, ...shown } = item;
+      window.__emit({ type: 'outbox_changed', item: { ...shown } });
+      setTimeout(() => {
+        outbox.delete(item.id);
+        // An address with "fail" in it: the server refuses it.
+        if (message.to_address.includes('fail')) {
+          window.__emit({ type: 'outbox_changed', item: { ...shown, status: 'failed', error: { kind: 'network', message: '554 5.7.1 Relay access denied' } } });
+          return;
+        }
+        const original = messages.find(m => m.id === message.reply_to_id);
+        messages.push(msg(message.account_id, ME, message.subject, 0, item.preview, {
+          folder_id: 'sent', conversation_id: message.in_reply_to ? original?.conversation_id ?? null : null,
+          to_addresses: message.to_address,
+        }));
+        window.__emit({ type: 'outbox_changed', item: { ...shown, status: 'sent' } });
+        // The server's copy shows up a little later.
+        setTimeout(() => window.__emit({ type: 'folder_changed', account_id: message.account_id, folder_id: 'sent', new_messages: 0 }), 1500);
+      }, 700);
+    }, wait);
+  };
 
   const tagDefs = [{ name: 'Client', color: '#d4694e' }, { name: 'Finance', color: '#4f9a62' }, { name: 'Design', color: '#4f8ad6' }];
 
   const handlers = {
     get_all_prefs: () => prefs,
+    send_message: ({ message }) => {
+      const item = {
+        id: `ob-${outboxId++}`, account_id: message.account_id, draft_id: message.draft_id, reply_to_id: message.reply_to_id,
+        is_reply: !!message.in_reply_to, to_address: message.to_address, subject: message.subject,
+        preview: message.body_text.replace(/\s+/g, ' ').trim().slice(0, 200),
+        send_at: message.send_at ?? new Date().toISOString(), status: 'queued', error: null,
+        scheduled: !!message.scheduled, on_server: false,
+      };
+      outbox.set(item.id, item);
+      item.message = message;
+      sendLater(item, message);
+      // Outlook holds scheduled mail on its server.
+      if (item.scheduled && accounts.find(a => a.id === message.account_id)?.provider === 'outlook') {
+        setTimeout(() => {
+          item.on_server = true;
+          const { timer, message: _, ...shown } = item;
+          window.__emit({ type: 'outbox_changed', item: shown });
+        }, 600);
+      }
+      const { timer, message: _, ...shown } = item;
+      return shown;
+    },
+    reschedule_send: ({ id, sendAt }) => {
+      const item = outbox.get(id);
+      if (!item || item.status !== 'queued') return null;
+      clearTimeout(item.timer);
+      Object.assign(item, { send_at: sendAt, on_server: false });
+      sendLater(item, item.message);
+      const { timer, message: _, ...shown } = item;
+      return shown;
+    },
+    cancel_send: ({ id }) => {
+      const item = outbox.get(id);
+      if (!item || item.status !== 'queued') return false;
+      clearTimeout(item.timer);
+      outbox.delete(id);
+      return true;
+    },
     list_message_tags: () => messages.filter(m => m.tags.length).map(m => ({ message_id: m.id, tags: m.tags })),
     list_accounts: () => accounts,
     account_presets: () => [
@@ -191,7 +263,9 @@
     list_messages: ({ accountId, folderId }) => messages.filter(m => m.account_id === accountId && m.folder_id === folderId),
     list_unified_messages: ({ folders: refs }) =>
       messages.filter(m => refs.some(r => r.account_id === m.account_id && r.folder_id === m.folder_id)),
-    list_conversation: ({ accountId, conversationId }) => messages.filter(m => m.account_id === accountId && m.conversation_id === conversationId),
+    list_conversation: ({ accountId, conversationId }) => messages
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId)
+      .sort((a, b) => b.date.localeCompare(a.date)),
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
     window_support: () => ({ tray: true, minimize_events: true }),

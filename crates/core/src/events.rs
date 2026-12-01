@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::calendar::{CalendarStatus, ReminderNotice};
-use crate::types::{FolderIdChange, SyncStatus};
+use crate::types::{FolderIdChange, OutboxItem, SyncStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -42,6 +42,8 @@ pub enum CoreEvent {
     CalendarChanged { account_id: String },
     /// Event reminders came due (each once).
     Reminders { reminders: Vec<ReminderNotice> },
+    /// A message in the outbox started sending, was sent, or failed.
+    OutboxChanged { item: OutboxItem },
 }
 
 /// A message announced by [`CoreEvent::NewMail`].

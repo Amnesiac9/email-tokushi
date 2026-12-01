@@ -7,6 +7,8 @@
   import { formatListDate, senderName } from '$lib/messageList';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { messageMenu } from '$lib/menus';
+  import { isScheduled, outboxStore, outgoingKey, whenLabel, type Outgoing } from '$lib/stores/outbox.svelte';
+  import { cancelSend } from '$lib/draftActions';
 
   let {
     head,
@@ -21,6 +23,21 @@
   } = $props();
 
   const messages = $derived(messageStore.threadOf(head) ?? members);
+  /** Your replies on their way (newest first, like the thread). */
+  const outgoing = $derived(outboxStore.standIns(messages, m => messageStore.isMine(m)).reverse());
+
+  function status(o: Outgoing): string {
+    switch (o.item.status) {
+      case 'queued': {
+        if (isScheduled(o)) return 'Scheduled';
+        const left = outboxStore.secondsLeft(o);
+        return left > 0 ? `Sending in ${left} s` : 'Sending…';
+      }
+      case 'sending': return 'Sending…';
+      case 'sent':    return 'Sent';
+      default:        return "Couldn't send";
+    }
+  }
 
   /** Messages outside the list's folder get a folder tag. */
   function folderName(m: MessageSummary): string | null {
@@ -31,6 +48,24 @@
 </script>
 
 <div class="thread" role="group" aria-label="Messages in this conversation">
+  {#each outgoing as o (outgoingKey(o))}
+    <div class="thread-msg outgoing" title={o.item.status === 'failed' ? (o.item.error?.message ?? '') : undefined}>
+      <span class="thread-dot"></span>
+      <span class="thread-sender">
+        You
+        <span class="thread-folder thread-status {o.item.status}">{status(o)}</span>
+        {#if isScheduled(o)}
+          <button type="button" class="thread-cancel" disabled={o.cancelling} title="Don't send it yet: back to a draft" onclick={() => cancelSend(o)}>Edit</button>
+        {:else if o.item.status === 'queued' && outboxStore.secondsLeft(o) > 0}
+          <button type="button" class="thread-cancel" disabled={o.cancelling} onclick={() => cancelSend(o)}>Cancel</button>
+        {/if}
+      </span>
+      <span class="thread-time" title={new Date(o.item.send_at).toLocaleString()}>
+        {isScheduled(o) ? whenLabel(o.item.send_at, clock.today) : formatListDate(o.item.send_at, settingsStore.general.dateFormat, clock.today)}
+      </span>
+      <span class="thread-preview">{o.item.preview}</span>
+    </div>
+  {/each}
   {#each messages as m (m.id)}
     {@const where = folderName(m)}
     <div
@@ -135,6 +170,41 @@
     line-height: 15px;
     vertical-align: 1px;
   }
+
+  .thread-msg.outgoing { cursor: default; }
+  .thread-msg.outgoing:hover { background: none; }
+
+  .thread-status {
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .thread-status.sent {
+    background: color-mix(in srgb, var(--color-success) 16%, transparent);
+    color: var(--color-success);
+  }
+
+  .thread-status.failed {
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    color: var(--color-error);
+  }
+
+  .thread-cancel {
+    margin-left: 4px;
+    padding: 0 4px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11px;
+    font-weight: var(--weight-normal);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .thread-cancel:hover { color: var(--text-primary); }
 
   .thread-time {
     grid-row: 1;
