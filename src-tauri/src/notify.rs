@@ -244,9 +244,10 @@ fn show(app: &AppHandle, notice: Notice, request: OpenRequest) {
 }
 
 /// Installers register the bundle identifier on the Start menu shortcut.
-/// Dev builds have no shortcut: they register `<identifier>.dev` for the
-/// current user instead (`HKCU\Software\Classes\AppUserModelId`), and fall
-/// back to PowerShell's id if that fails.
+/// Dev builds have no shortcut: they register theirs (`com.tokushi.mail.dev`,
+/// see `context` in lib.rs) for the current user instead
+/// (`HKCU\Software\Classes\AppUserModelId`), and fall back to PowerShell's
+/// id if that fails.
 #[cfg(windows)]
 fn windows_app_id(app: &AppHandle) -> &'static str {
     use std::sync::OnceLock;
@@ -254,11 +255,10 @@ fn windows_app_id(app: &AppHandle) -> &'static str {
 
     static APP_ID: OnceLock<String> = OnceLock::new();
     APP_ID.get_or_init(|| {
-        let identifier = &app.config().identifier;
-        if !tauri::is_dev() {
-            return identifier.clone();
+        let id = app.config().identifier.clone();
+        if !cfg!(debug_assertions) {
+            return id;
         }
-        let id = format!("{identifier}.dev");
         let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons").join("128x128.png");
         let registered = windows_registry::CURRENT_USER
             .create(format!(r"Software\Classes\AppUserModelId\{id}"))

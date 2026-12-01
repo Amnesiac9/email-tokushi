@@ -202,8 +202,25 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running Tokushi");
+}
+
+/// The app's config.  Dev builds (debug: `npm run tauri dev`, `cargo run`)
+/// get the identifier `com.tokushi.mail.dev`, and with it their own data
+/// folder, webview data and single-instance lock: a dev build's newer
+/// database never stops an installed release from starting (it refuses
+/// migrations it doesn't know), and both can run at once.  The demo has its
+/// own (`tauri.demo.conf.json`).
+fn context() -> tauri::Context {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(all(debug_assertions, not(feature = "demo")))]
+    {
+        let config = context.config_mut();
+        config.identifier = format!("{}.dev", config.identifier);
+    }
+    context
 }
 
 /// The database, secret store and mail providers: the real ones, or the
@@ -215,11 +232,27 @@ fn open_backend(app: &tauri::App) -> anyhow::Result<(Store, Arc<dyn SecretStore>
     {
         let data_dir = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data_dir)?;
+        private_dir(&data_dir);
         let store = tauri::async_runtime::block_on(Store::open(&data_dir))?;
         let secrets: Arc<dyn SecretStore> = Arc::new(tokushi_auth::KeyringStore);
         let factory = Arc::new(providers::Providers { secrets: secrets.clone() });
         Ok((store, secrets, factory))
     }
+}
+
+/// The data folder (mail, and the webview's cache of remote images) is
+/// readable only by you.  Windows' per-user AppData already is.
+#[cfg(not(feature = "demo"))]
+fn private_dir(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+            tracing::warn!("couldn't make {} private: {e}", dir.display());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Desktop docks (GNOME on Wayland especially) take a window's icon from the

@@ -721,3 +721,47 @@ async fn an_address_can_be_added_once_per_kind_of_account() {
     let ms = store.account("ms").await.unwrap().unwrap();
     assert_eq!((ms.label.as_deref(), ms.use_mail, ms.use_calendar), (Some("Teams"), false, true));
 }
+
+/// A new database is readable only by you (SQLite gives `-wal` and `-shm`
+/// the database's mode), and one an earlier version left readable by others
+/// is tightened when opened.
+#[cfg(unix)]
+#[tokio::test]
+async fn database_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    const FILES: [&str; 3] = ["tokushi.db", "tokushi.db-wal", "tokushi.db-shm"];
+    let dir = std::env::temp_dir().join(format!("tokushi-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mode = |f: &str| std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o777;
+
+    let first = Store::open(&dir).await.unwrap();
+    first
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@example.com".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
+        })
+        .await
+        .unwrap();
+    for f in FILES {
+        assert_eq!(mode(f), 0o600, "{f}");
+    }
+
+    for f in FILES {
+        std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let second = Store::open(&dir).await.unwrap();
+    assert_eq!(second.accounts().await.unwrap().len(), 1);
+    for f in FILES {
+        assert_eq!(mode(f), 0o600, "{f}");
+    }
+    first.pool.close().await;
+    second.pool.close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
