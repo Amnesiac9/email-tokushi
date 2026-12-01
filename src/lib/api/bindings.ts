@@ -342,7 +342,8 @@ export type CoreEvent =
 { type: "mark_read_progress"; account_id: string; folder_id: string; done: number; total: number; finished: boolean; stopped: boolean; error: string | null } | 
 /**
  *  Unread mail just arrived in an account's Inbox (not mail downloaded by
- *  a first sync, a back-fill or "Load older"), for notifications.
+ *  a first sync, a back-fill or "Load older", nor what came in while
+ *  Tokushi was closed), for notifications.
  */
 { type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] } | 
 /**  An account's calendar sync started, finished or failed. */

@@ -25,10 +25,12 @@ impl EventSink for Recorder {
 
 /// Two folders; Inbox has 250 messages on first sync, and one of them is
 /// gone on every later (reconciling) sync.  With `push`, the server reports
-/// one Inbox change once Inbox has synced, then stays quiet.
+/// one Inbox change once Inbox has synced, then stays quiet.  With
+/// `arrivals`, every later Inbox sync brings one new unread message.
 #[derive(Default)]
 struct FakeProvider {
     push:        bool,
+    arrivals:    bool,
     pushed:      AtomicBool,
     inbox_syncs: AtomicUsize,
 }
@@ -69,7 +71,13 @@ impl MailProvider for FakeProvider {
         if req.folder.id != "INBOX" {
             return Ok(serde_json::json!({}));
         }
-        self.inbox_syncs.fetch_add(1, Ordering::SeqCst);
+        let n = self.inbox_syncs.fetch_add(1, Ordering::SeqCst);
+        if self.arrivals && req.cursor.is_some() {
+            let mut m = msg(1000 + n as u32);
+            m.date = chrono::Utc::now().to_rfc3339();
+            sink.upsert_arrivals(vec![m]).await?;
+            return Ok(serde_json::json!({ "synced": true }));
+        }
         if req.cursor.is_none() {
             let all: Vec<_> = (1..=250).map(msg).collect();
             sink.progress(0, Some(250));
@@ -344,4 +352,52 @@ async fn only_new_unread_recent_inbox_mail_is_announced() {
         .collect();
     assert_eq!(announced, [("INBOX".to_string(), vec!["m2".to_string()])]);
     assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 4, "everything is stored either way");
+}
+
+#[tokio::test]
+async fn mail_that_came_in_while_closed_is_not_announced() {
+    let store = Store::in_memory().await.unwrap();
+    store
+        .insert_account(&Account {
+            id: "a".into(),
+            email: "a@x.y".into(),
+            display_name: "A".into(),
+            provider: ProviderKind::Imap,
+            config: preset_config(ProviderKind::Imap),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
+        })
+        .await
+        .unwrap();
+    store
+        .set_sync_settings(&SyncSettings { account_id: "a".into(), sync_lookback: SyncLookback::All, sync_mode: SyncMode::OneDay })
+        .await
+        .unwrap();
+    // Synced in an earlier session.
+    store.replace_folders("a", &[folder("INBOX", Some("Inbox")), folder("Archive", None)]).await.unwrap();
+    store.set_folder_cursor("a", "INBOX", Some(&serde_json::json!({ "synced": true })), "2099-01-01T00:00:00+00:00").await.unwrap();
+
+    let events = Arc::new(Recorder::default());
+    let manager = SyncManager::new(store.clone(), events.clone());
+    let provider = Arc::new(FakeProvider { push: true, arrivals: true, ..Default::default() });
+    manager.start("a", provider.clone()).await;
+
+    // The start-up sync catches up quietly; the pushed change is news.
+    wait_for(&events, |ev| ev.iter().any(|e| matches!(e, CoreEvent::NewMail { .. }))).await;
+    let announced: Vec<String> = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            CoreEvent::NewMail { messages, .. } => Some(messages.iter().map(|m| m.subject.clone()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(announced, ["m1001"]);
+    assert_eq!(store.count_messages("a", "INBOX").await.unwrap(), 2, "the catch-up is stored");
+
+    manager.stop("a").await;
 }

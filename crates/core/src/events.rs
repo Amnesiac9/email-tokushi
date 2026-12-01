@@ -34,7 +34,8 @@ pub enum CoreEvent {
         error:      Option<String>,
     },
     /// Unread mail just arrived in an account's Inbox (not mail downloaded by
-    /// a first sync, a back-fill or "Load older"), for notifications.
+    /// a first sync, a back-fill or "Load older", nor what came in while
+    /// Tokushi was closed), for notifications.
     NewMail { account_id: String, folder_id: String, messages: Vec<NewMessage> },
     /// An account's calendar sync started, finished or failed.
     CalendarStatus { status: CalendarStatus },
