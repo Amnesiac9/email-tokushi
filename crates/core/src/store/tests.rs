@@ -621,6 +621,46 @@ async fn conversations_span_folders_but_not_trash() {
 }
 
 #[tokio::test]
+async fn conversation_drafts_are_the_ones_saved_elsewhere() {
+    let store = store_with_account().await;
+    let special = |id: &str, use_: &str| Folder { special_use: Some(use_.into()), ..folder(id) };
+    store.replace_folders("a", &[special("INBOX", "Inbox"), special("Drafts", "Drafts")]).await.unwrap();
+    let in_thread = |id: &str, date: &str| RemoteMessage { conversation_id: Some("<root@x>".into()), ..remote(id, date) };
+    store.upsert_remote("a", "INBOX", &[in_thread("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
+    store
+        .upsert_remote("a", "Drafts", &[
+            in_thread("phone", "2026-01-02T00:00:00+00:00"),
+            in_thread("ours", "2026-01-03T00:00:00+00:00"),
+            remote("other", "2026-01-04T00:00:00+00:00"),
+        ])
+        .await
+        .unwrap();
+    // "ours" is the server copy of a draft written here.
+    store
+        .upsert_draft(&DraftInput {
+            id: "d1".into(),
+            account_id: "a".into(),
+            reply_to_id: None,
+            folder_id: None,
+            to_address: "x@y.z".into(),
+            cc_address: String::new(),
+            bcc_address: String::new(),
+            subject: "hi".into(),
+            body_html: None,
+            body_text: "body".into(),
+            in_reply_to: None,
+            is_html_capable: true,
+        })
+        .await
+        .unwrap();
+    store.set_draft_remote_id("d1", "ours").await.unwrap();
+
+    let drafts = store.conversation_drafts("a", "<root@x>").await.unwrap();
+    let subjects: Vec<&str> = drafts.iter().map(|m| m.subject.as_str()).collect();
+    assert_eq!(subjects, ["msg phone"]);
+}
+
+#[tokio::test]
 async fn unified_lists_span_accounts() {
     let store = store_with_account().await;
     store

@@ -11,6 +11,14 @@ export type AppTheme = 'system' | 'light' | 'dark';
 /** How email bodies are rendered: match the app theme, or force light / dark. */
 export type EmailTheme = 'app' | 'light' | 'dark';
 
+/** Interface sizes (Appearance → UI size): the whole window scales, text and all. */
+export const UI_SCALES: { value: number; label: string }[] = [
+  { value: 1,    label: '100%' },
+  { value: 1.15, label: '115%' },
+  { value: 1.3,  label: '130%' },
+  { value: 1.5,  label: '150%' },
+];
+
 // On Linux, tao copies the desktop portal's color-scheme into GTK, which
 // WebKitGTK reports here (live changes included).
 const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
@@ -64,6 +72,8 @@ export interface GeneralSettings {
   /** Colour tint (src/lib/themes.ts), independent of light / dark. */
   colorTheme:            ColorTheme;
   emailTheme:            EmailTheme;
+  /** Scale of the whole interface (one of `UI_SCALES`; 1 = normal). */
+  uiScale:               number;
   /** Switch between Mail and Calendar with the sidebar's title, or an icon bar down the left edge. */
   modeSwitcher:          'title' | 'rail';
   /** Next to each account: its provider's logo, its first letter, or nothing. */
@@ -127,6 +137,7 @@ const DEFAULTS: StorageShape = {
     appTheme:             'system',
     colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
+    uiScale:              1,
     modeSwitcher:         'title',
     accountIcons:         'logos',
     listSort:             'newest',
@@ -146,6 +157,11 @@ function load(): StorageShape {
   // Brass was briefly called Graphite.
   if ((general.colorTheme as string) === 'graphite') general.colorTheme = 'brass';
   if (!THEMES.some(t => t.id === general.colorTheme)) general.colorTheme = DEFAULT_THEME;
+  // Briefly a text-only size.
+  const textScale = (general as Partial<{ textScale: number }>).textScale;
+  if (textScale !== undefined && (stored?.general as Partial<GeneralSettings> | undefined)?.uiScale === undefined) general.uiScale = textScale;
+  delete (general as Partial<{ textScale: number }>).textScale;
+  if (!UI_SCALES.some(s => s.value === general.uiScale)) general.uiScale = 1;
   // Placeholder from before notifications worked (off by default; never read).
   delete (general as Partial<{ notificationsEnabled: boolean }>).notificationsEnabled;
   return {

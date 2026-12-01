@@ -77,14 +77,25 @@
       { conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-2@kumo.example>' }),
     msg('work', ME, 'Sprint retro agenda', 60 * 8, 'Here is a first go at the agenda for Friday.',
       { folder_id: 'sent', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-1@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
+    // A reply drafted on another device (in Drafts; the retro conversation shows it).
+    msg('work', ME, 'Re: Sprint retro agenda', 60 * 2, 'Thanks Jun, both make sense. I would also add',
+      { folder_id: 'drafts', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-draft@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
     msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
     msg('home', { name: 'Kai Rivera', address: 'kai@family.example' }, 'Dinner on Sunday', 60 * 30, 'Mum says 6 pm. Bring dessert?'),
+    // A fixed-width newsletter, wider than the reading pane (shrinks to fit).
+    msg('home', { name: 'Hoshi Books', address: 'news@hoshibooks.example' }, 'Winter reading list', 60 * 52, 'Twelve books for long evenings, picked by our staff.', {
+      html: `<table width="900" cellpadding="0" cellspacing="0" style="min-width: 900px; font-family: Georgia, serif; border-collapse: collapse"><tr>
+        <td colspan="3" style="background:#2d3e50; color:#fff; padding:28px; font-size:28px">Hoshi Books · Winter reading list</td></tr><tr>
+        ${['The Calendar Year', 'Snow Country Days', 'A Lantern in Kyoto'].map(t => `<td width="300" style="padding:20px; vertical-align:top; border:1px solid #ddd"><div style="height:120px; background:#c8a882"></div><h3>${t}</h3><p>Picked by our staff for long evenings. Read the first chapter on our site.</p></td>`).join('')}
+        </tr><tr><td colspan="3" style="padding:16px; text-align:right; color:#888">Unsubscribe at the far right edge →</td></tr></table>`,
+    }),
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
   ];
-  const body = m => `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
+  const takenOver = new Set();
+  const body = m => m.html ?? `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
 
   // ── Calendar ───────────────────────────────────────────────────────────
   let evId = 1;
@@ -175,6 +186,7 @@
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
   const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};
+  if (params.has('signature')) accountPrefs.work = { ...accountPrefs.work, signature: '<p>Alex Rivera<br>Kumo Studio</p>', signatureMode: 'new' };
   const prefs = Object.keys(general).length || Object.keys(accountPrefs).length
     ? { settings: { general, accounts: accountPrefs } } : {};
 
@@ -264,8 +276,22 @@
     list_unified_messages: ({ folders: refs }) =>
       messages.filter(m => refs.some(r => r.account_id === m.account_id && r.folder_id === m.folder_id)),
     list_conversation: ({ accountId, conversationId }) => messages
-      .filter(m => m.account_id === accountId && m.conversation_id === conversationId)
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id !== 'drafts')
       .sort((a, b) => b.date.localeCompare(a.date)),
+    list_conversation_drafts: ({ accountId, conversationId }) => messages
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id === 'drafts' && !takenOver.has(m.id))
+      .sort((a, b) => b.date.localeCompare(a.date)),
+    // A draft from Drafts continued here: a local draft standing for it.
+    edit_server_draft: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      takenOver.add(m.id);
+      return {
+        id: `server-${m.id}`, account_id: m.account_id, reply_to_id: null, folder_id: null,
+        to_address: m.to_addresses, cc_address: m.cc_addresses, bcc_address: '', subject: m.subject,
+        body_html: body(m), body_text: m.preview, in_reply_to: m.conversation_id ? '<retro-2@kumo.example>' : null, is_html_capable: true,
+        attachments: [], created_at: m.date, updated_at: m.date,
+      };
+    },
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
     window_support: () => ({ tray: true, minimize_events: true }),

@@ -1052,6 +1052,12 @@ impl MailService {
         Ok(self.store.conversation(account_id, conversation_id).await?)
     }
 
+    /// Drafts in a conversation saved elsewhere (another device or app),
+    /// newest first.
+    pub async fn conversation_drafts(&self, account_id: &str, conversation_id: &str) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.conversation_drafts(account_id, conversation_id).await?)
+    }
+
     /// Ask the server too, caching hits that aren't cached yet (e.g. older
     /// than the sync window; they're pruned again by a later sync).  Returns
     /// how many were added, or `None` if the provider can't search.
@@ -1628,6 +1634,83 @@ impl MailService {
             }
         });
         Ok(())
+    }
+
+    /// Edit a draft saved elsewhere (another device or app): it becomes a
+    /// local draft whose server copy is that message, so saving and sending
+    /// update it instead of adding another.  Its body is kept whole (a reply's
+    /// quote included, so it isn't quoted again), with its inline images and
+    /// files.  A draft already taken over is returned as it is.
+    pub async fn edit_server_draft(&self, message_id: i64) -> ApiResult<Draft> {
+        let msg = self.cached(message_id).await?;
+        let account_id = msg.summary.account_id.clone();
+        let drafts_folder = self.store.folder_by_special_use(&account_id, "Drafts").await?;
+        if drafts_folder.as_ref().map(|f| &f.id) != Some(&msg.summary.folder_id) {
+            return Err(ApiError::invalid("Only messages in Drafts can be edited."));
+        }
+        let draft_id = match self.store.draft_with_remote(&account_id, &msg.remote_id).await? {
+            Some(id) => id,
+            None => self.take_over_draft(message_id, &msg).await?,
+        };
+        self.store
+            .drafts(&account_id)
+            .await?
+            .into_iter()
+            .find(|d| d.id == draft_id)
+            .ok_or_else(|| ApiError::not_found("Draft not found"))
+    }
+
+    async fn take_over_draft(&self, message_id: i64, msg: &CachedMessage) -> ApiResult<String> {
+        let m = &msg.summary;
+        let body = self.message_body(message_id).await?;
+        let images = self.store.images(message_id).await.unwrap_or_default();
+        let html = body.html.map(|h| crate::inline::embed_cid_images(&h, &images));
+        let text = body.text.clone().or_else(|| html.as_deref().map(crate::preview::html_to_text)).unwrap_or_default();
+        // The message it answers: the newest one before it in its conversation.
+        let in_reply_to = match &m.conversation_id {
+            Some(conversation) => self
+                .store
+                .conversation(&m.account_id, conversation)
+                .await?
+                .into_iter()
+                .find(|o| o.date <= m.date && o.internet_message_id.is_some())
+                .and_then(|o| o.internet_message_id),
+            None => None,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        self.store
+            .upsert_draft(&DraftInput {
+                id: id.clone(),
+                account_id: m.account_id.clone(),
+                reply_to_id: None,
+                folder_id: None,
+                to_address: m.to_addresses.clone(),
+                cc_address: m.cc_addresses.clone(),
+                bcc_address: String::new(),
+                subject: m.subject.clone(),
+                is_html_capable: html.is_some(),
+                body_html: html,
+                body_text: text,
+                in_reply_to,
+            })
+            .await?;
+        // Its files come along, or the next save would drop them from the server copy.
+        if m.has_attachments {
+            let copied = async {
+                let provider = self.provider(&m.account_id).await?;
+                let mref = MessageRef { folder_id: m.folder_id.clone(), remote_id: msg.remote_id.clone() };
+                for file in provider.fetch_attachments(&mref).await? {
+                    self.store.add_draft_attachment(&id, &file).await?;
+                }
+                ApiResult::Ok(())
+            };
+            if let Err(e) = copied.await {
+                let _ = self.store.delete_draft(&m.account_id, &id).await;
+                return Err(e);
+            }
+        }
+        self.store.set_draft_remote_id(&id, &msg.remote_id).await?;
+        Ok(id)
     }
 
     /// Attach a file (base64 data) to a draft.

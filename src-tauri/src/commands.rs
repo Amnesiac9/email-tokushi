@@ -266,6 +266,25 @@ pub async fn list_conversation(
     state.service.conversation(&account_id, &conversation_id).await
 }
 
+/// Drafts in a conversation saved elsewhere (another device or app), newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_conversation_drafts(
+    state: State<'_, AppState>,
+    account_id: String,
+    conversation_id: String,
+) -> Res<Vec<MessageSummary>> {
+    state.service.conversation_drafts(&account_id, &conversation_id).await
+}
+
+/// Edit a draft saved elsewhere (another device or app) here: returns the
+/// local draft that now stands for it.
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_server_draft(state: State<'_, AppState>, message_id: i64) -> Res<Draft> {
+    state.service.edit_server_draft(message_id).await
+}
+
 /// Full-text search of the account's cached mail across folders.
 #[tauri::command]
 #[specta::specta]
@@ -665,6 +684,20 @@ pub fn set_window_theme(app: AppHandle, dark: Option<bool>) {
     }
     #[cfg(not(windows))]
     let _ = (app, dark);
+}
+
+/// Scale the whole interface (Settings → Appearance → UI size), text,
+/// icons and spacing alike: `1.0` is normal size.
+#[tauri::command]
+#[specta::specta]
+pub fn set_ui_scale(app: AppHandle, scale: f64) {
+    use tauri::Manager;
+    let scale = if scale.is_finite() { scale.clamp(1.0, 2.0) } else { 1.0 };
+    if let Some(w) = app.get_webview_window("main") {
+        if let Err(e) = w.set_zoom(scale) {
+            tracing::warn!(error = %e, "couldn't set the interface size");
+        }
+    }
 }
 
 /// Unread Inbox mail in the accounts that notify, and when the tray icon

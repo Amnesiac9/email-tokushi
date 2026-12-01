@@ -257,6 +257,29 @@ impl Store {
         Ok(list)
     }
 
+    /// Drafts in a conversation that weren't written here (another device,
+    /// another app), newest first: in the Drafts folder, and no local
+    /// draft's server copy.
+    pub async fn conversation_drafts(&self, account_id: &str, conversation_id: &str) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM messages
+             WHERE account_id = ? AND conversation_id = ?
+               AND folder_id IN (SELECT id FROM folders WHERE account_id = ? AND special_use = 'Drafts')
+               AND remote_id NOT IN (SELECT remote_id FROM drafts WHERE account_id = ? AND remote_id IS NOT NULL)
+             ORDER BY date_received DESC, id DESC"
+        );
+        let rows = sqlx::query_as::<_, SummaryRow>(&sql)
+            .bind(account_id)
+            .bind(conversation_id)
+            .bind(account_id)
+            .bind(account_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
+        self.attach_tags(&mut list).await?;
+        Ok(list)
+    }
+
     /// Fill in `thread_count` (copies of one message in several folders,
     /// e.g. Gmail labels, count once).
     async fn attach_thread_counts(&self, list: &mut [MessageSummary]) -> Result<()> {

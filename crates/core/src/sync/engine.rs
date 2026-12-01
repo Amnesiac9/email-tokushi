@@ -42,6 +42,9 @@ pub struct AccountEngine {
     pub(super) last_reconciled: HashMap<String, Instant>,
     /// Folders the server refuses to open (e.g. IMAP `\Noselect` parents).
     pub(super) unselectable: HashSet<String>,
+    /// Folders synced since the engine started.  The first sync catches up
+    /// on mail that came in while Tokushi was closed: not announced.
+    pub(super) caught_up: HashSet<String>,
 }
 
 impl AccountEngine {
@@ -306,7 +309,7 @@ impl AccountEngine {
             self.status.clone(),
             &self.account_id,
             &folder.id,
-            is_inbox(folder),
+            is_inbox(folder) && self.caught_up.contains(&folder.id),
         );
         let request = SyncRequest { folder, cursor, since, full_reconcile: full };
 
@@ -318,6 +321,7 @@ impl AccountEngine {
             .set_folder_cursor(&self.account_id, &folder.id, Some(&new_cursor), &now_rfc3339())
             .await?;
         sink.finish();
+        self.caught_up.insert(folder.id.clone());
         if full {
             self.last_reconciled.insert(folder.id.clone(), Instant::now());
         }

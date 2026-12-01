@@ -11,6 +11,14 @@
   import { uiStore } from '$lib/stores/ui.svelte';
 
   const nav = $derived(uiStore.settingsNav);
+  let content = $state<HTMLDivElement>();
+
+  // Each tab opens at its top, not where the last one was scrolled to (with
+  // the UI size above 100%, WebKitGTK wouldn't clamp it to a shorter tab).
+  $effect(() => {
+    void nav;
+    if (content) content.scrollTop = 0;
+  });
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') uiStore.closeSettings();
@@ -39,7 +47,7 @@
     <!-- Body: nav + content -->
     <div class="settings-body">
       <SettingsNav />
-      <div class="settings-content">
+      <div class="settings-content" bind:this={content}>
         {#if nav.type === 'account'}
           {#key nav.accountId}
             <AccountSettingsPanel accountId={nav.accountId} />

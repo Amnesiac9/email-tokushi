@@ -7,6 +7,7 @@
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
 
   let { draft }: { draft: Draft } = $props();
 
@@ -290,6 +291,7 @@
         autofocus={focusEditor}
         placeholder={draft.kind === 'new' ? 'Write your email…' : draft.kind === 'forward' ? 'Add a message…' : 'Write your reply…'}
         signature={settingsStore.getAccountSettings(draft.accountId).signature}
+        onSetUpSignature={() => uiStore.openSettings({ type: 'account', accountId: draft.accountId })}
         onAttach={(files) => draftStore.attachFiles(draft.id, files)}
         onUpdate={(html, text) => {
           draftStore.updateDraft(draft.id, { bodyHtml: html, bodyText: text });

@@ -33,6 +33,13 @@ export const commands = {
 	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
 	/**  Every cached message of a conversation (Sent included), newest first. */
 	listConversation: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation", { accountId, conversationId }, options),
+	/**  Drafts in a conversation saved elsewhere (another device or app), newest first. */
+	listConversationDrafts: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation_drafts", { accountId, conversationId }, options),
+	/**
+	 *  Edit a draft saved elsewhere (another device or app) here: returns the
+	 *  local draft that now stands for it.
+	 */
+	editServerDraft: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<Draft>("edit_server_draft", { messageId }, options),
 	/**
 	 *  Mark every message in a folder read: the cache now, the server in the
 	 *  background (`mark_read_progress` events).
@@ -188,6 +195,11 @@ export const commands = {
 	 */
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
 	/**
+	 *  Scale the whole interface (Settings → Appearance → UI size), text,
+	 *  icons and spacing alike: `1.0` is normal size.
+	 */
+	setUiScale: (scale: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_ui_scale", { scale }, options),
+	/**
 	 *  Unread Inbox mail in the accounts that notify, and when the tray icon
 	 *  has a dot for it.  The count shows in the tooltip (not with `Off`).
 	 */
@@ -342,7 +354,8 @@ export type CoreEvent =
 { type: "mark_read_progress"; account_id: string; folder_id: string; done: number; total: number; finished: boolean; stopped: boolean; error: string | null } | 
 /**
  *  Unread mail just arrived in an account's Inbox (not mail downloaded by
- *  a first sync, a back-fill or "Load older"), for notifications.
+ *  a first sync, a back-fill or "Load older", nor what came in while
+ *  Tokushi was closed), for notifications.
  */
 { type: "new_mail"; account_id: string; folder_id: string; messages: NewMessage[] } | 
 /**  An account's calendar sync started, finished or failed. */

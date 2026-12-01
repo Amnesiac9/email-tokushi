@@ -1,6 +1,6 @@
 <script lang="ts">
   import AppShell from '$lib/components/layout/AppShell.svelte';
-  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { settingsStore, UI_SCALES } from '$lib/stores/settings.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { api } from '$lib/api';
   import { DEFAULT_THEME } from '$lib/themes';
@@ -17,6 +17,11 @@
     api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
   });
 
+  // Interface size (the webview zooms: text, icons and spacing alike).
+  $effect(() => {
+    api.setUiScale(settingsStore.general.uiScale).catch(e => console.error('Failed to set the interface size:', e));
+  });
+
   // Dot on the tray icon (the backend sees new mail arrive and the window come to the front).
   $effect(() => {
     const { trayUnread, trayDot } = settingsStore.general;
@@ -25,11 +30,34 @@
       .catch(e => console.error('Failed to update the tray icon:', e));
   });
 
-  /** Ctrl+Q quits, even when closing the window only hides it in the tray. */
+  /** Step through the interface sizes (Ctrl+= / Ctrl+-); Ctrl+0 resets. */
+  function stepScale(step: -1 | 0 | 1) {
+    const i = UI_SCALES.findIndex(s => s.value === settingsStore.general.uiScale);
+    const next = step === 0 ? 0 : Math.min(UI_SCALES.length - 1, Math.max(0, i + step));
+    if (UI_SCALES[next].value !== settingsStore.general.uiScale) {
+      settingsStore.setGeneral({ uiScale: UI_SCALES[next].value });
+    }
+  }
+
+  /**
+   * Ctrl+Q quits, even when closing the window only hides it in the tray.
+   * Ctrl+= / Ctrl+- / Ctrl+0 change the interface size.
+   */
   function onKeydown(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'q') {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (!e.shiftKey && key === 'q') {
       e.preventDefault();
       api.quitApp().catch(err => console.error('Failed to quit:', err));
+    } else if (key === '=' || key === '+') {
+      e.preventDefault();
+      stepScale(1);
+    } else if (key === '-' || key === '_') {
+      e.preventDefault();
+      stepScale(-1);
+    } else if (!e.shiftKey && key === '0') {
+      e.preventDefault();
+      stepScale(0);
     }
   }
 
