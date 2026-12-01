@@ -13,10 +13,10 @@ export type EmailTheme = 'app' | 'light' | 'dark';
 
 /** Interface sizes (Appearance → UI size): the whole window scales, text and all. */
 export const UI_SCALES: { value: number; label: string }[] = [
-  { value: 1,    label: 'Default' },
-  { value: 1.15, label: 'Large' },
-  { value: 1.3,  label: 'Larger' },
-  { value: 1.5,  label: 'Largest' },
+  { value: 1,    label: '100%' },
+  { value: 1.15, label: '115%' },
+  { value: 1.3,  label: '130%' },
+  { value: 1.5,  label: '150%' },
 ];
 
 // On Linux, tao copies the desktop portal's color-scheme into GTK, which
