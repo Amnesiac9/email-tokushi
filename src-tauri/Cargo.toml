@@ -28,7 +28,10 @@ tauri                        = { version = "2", features = ["tray-icon", "image-
 tauri-plugin-opener          = "2"
 tauri-plugin-deep-link       = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater         = "~2.12"  # 2.13+ needs tauri 2.12
+# 2.13+ needs tauri 2.12.  Without `zip`: releases ship the installers
+# themselves (.exe, .msi, .AppImage), not zipped ones, and its zip crate
+# has open advisories.
+tauri-plugin-updater         = { version = "~2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-process         = "~2.3"   # 2.4+ needs tauri 2.12
 tauri-specta                 = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta                       = { workspace = true }
