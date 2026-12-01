@@ -1,8 +1,9 @@
 import {
-  api, errorMessage, isErrorKind,
-  type Draft as DraftRow, type DraftAttachment, type MessageSummary,
+  api, errorMessage,
+  type Draft as DraftRow, type DraftAttachment, type DraftInput, type MessageSummary, type OutgoingInput,
 } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
+import { outboxStore, sendProblem, type Outgoing } from '$lib/stores/outbox.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { normalizeEmailColors } from '$lib/emailColors';
 import { replyAllRecipients } from '$lib/addresses';
@@ -38,6 +39,9 @@ export interface Draft {
   isDirty:               boolean;
   /** Bumped when the body is replaced programmatically (editor remounts). */
   editorRevision?:       number;
+  /** Why it couldn't be sent (shown in the compose pane). */
+  sendError?:            string | null;
+  sendErrorDetail?:      string | null;
 }
 
 // ── HTML pre-processing for outbound email ────────────────────────────────────
@@ -107,6 +111,47 @@ function textToHtml(text: string): string {
   return text.split(/\r?\n/).map(line => `<p>${esc(line)}</p>`).join('');
 }
 
+/** A saved draft as the store holds it. */
+function fromRow(r: DraftRow): Draft {
+  return {
+    id:                    r.id,
+    accountId:             r.account_id,
+    kind:                  r.reply_to_id === null ? 'new' : r.in_reply_to ? 'reply' : 'forward',
+    replyToId:             r.reply_to_id ?? null,
+    folderId:              r.folder_id ?? null,
+    toAddress:             r.to_address,
+    ccAddress:             r.cc_address,
+    bccAddress:            r.bcc_address,
+    attachments:           r.attachments,
+    subject:               r.subject,
+    bodyHtml:              r.body_html ?? '',
+    bodyText:              r.body_text,
+    inReplyTo:             r.in_reply_to ?? null,
+    isHtmlCapable:         r.is_html_capable,
+    plainTextWarningShown: false,
+    savedAt:               Date.now(),
+    isDirty:               false,
+  };
+}
+
+/** What the backend saves for a draft. */
+function draftInput(draft: Draft): DraftInput {
+  return {
+    id:              draft.id,
+    account_id:      draft.accountId,
+    reply_to_id:     draft.replyToId,
+    folder_id:       draft.folderId,
+    to_address:      draft.toAddress,
+    cc_address:      draft.ccAddress,
+    bcc_address:     draft.bccAddress,
+    subject:         draft.subject,
+    body_html:       draft.bodyHtml || null,
+    body_text:       draft.bodyText,
+    in_reply_to:     draft.inReplyTo,
+    is_html_capable: draft.isHtmlCapable,
+  };
+}
+
 /** A file's contents as base64 (no `data:` prefix). */
 function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -132,12 +177,12 @@ class DraftStore {
   showCloseDialog  = $state(false);
   pendingCloseId   = $state<string | null>(null);
 
-  // Send state
-  sending         = $state(false);
-  sendError       = $state<string | null>(null);
-  sendErrorDetail = $state<string | null>(null);
   /** A problem that isn't a failed send (e.g. a file that couldn't be attached). */
   notice          = $state<string | null>(null);
+
+  constructor() {
+    outboxStore.onReturn(o => this.takeBack(o));
+  }
 
   // ── Derived ────────────────────────────────────────────────────────────────
   activeDraft = $derived(
@@ -167,26 +212,7 @@ class DraftStore {
       const rows: DraftRow[] = await api.loadDrafts(accountId);
       // Replace any existing drafts for this account with the persisted set.
       const otherAccountDrafts = this.drafts.filter(d => d.accountId !== accountId);
-      const loaded: Draft[] = rows.map(r => ({
-        id:                    r.id,
-        accountId:             r.account_id,
-        kind:                  r.reply_to_id === null ? 'new' : r.in_reply_to ? 'reply' : 'forward',
-        replyToId:             r.reply_to_id ?? null,
-        folderId:              r.folder_id ?? null,
-        toAddress:             r.to_address,
-        ccAddress:             r.cc_address,
-        bccAddress:            r.bcc_address,
-        attachments:           r.attachments,
-        subject:               r.subject,
-        bodyHtml:              r.body_html ?? '',
-        bodyText:              r.body_text,
-        inReplyTo:             r.in_reply_to ?? null,
-        isHtmlCapable:         r.is_html_capable,
-        plainTextWarningShown: false,
-        savedAt:               Date.now(),
-        isDirty:               false,
-      }));
-      this.drafts = [...otherAccountDrafts, ...loaded];
+      this.drafts = [...otherAccountDrafts, ...rows.map(fromRow)];
     } catch (e) {
       console.error('[draftStore] loadForAccount failed:', e);
     }
@@ -448,20 +474,7 @@ class DraftStore {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
 
-    await api.saveDraft({
-      id:              draft.id,
-      account_id:      draft.accountId,
-      reply_to_id:     draft.replyToId,
-      folder_id:       draft.folderId,
-      to_address:      draft.toAddress,
-      cc_address:      draft.ccAddress,
-      bcc_address:     draft.bccAddress,
-      subject:         draft.subject,
-      body_html:       draft.bodyHtml || null,
-      body_text:       draft.bodyText,
-      in_reply_to:     draft.inReplyTo,
-      is_html_capable: draft.isHtmlCapable,
-    });
+    await api.saveDraft(draftInput(draft));
 
     draft.isDirty = false;
     draft.savedAt = Date.now();
@@ -570,47 +583,80 @@ class DraftStore {
 
   // ── Send ──────────────────────────────────────────────────────────────────
 
-  /** Send the open draft from its own account. */
-  async send() {
+  /**
+   * Send the open draft from its own account: the compose pane closes and
+   * the outbox takes it, to send after the account's delay (if it has one)
+   * or, with `at` (Send later), at that time.
+   */
+  async send(at?: Date) {
     const draft = this.activeDraft;
-    if (!draft) return;
-
-    this.sending         = true;
-    this.sendError       = null;
-    this.sendErrorDetail = null;
-
-    try {
-      await api.sendMessage({
-        account_id:  draft.accountId,
-        to_address:  draft.toAddress,
-        cc_address:  draft.ccAddress,
-        bcc_address: draft.bccAddress,
-        subject:     draft.subject,
-        body_html:   draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
-        body_text:   draft.bodyText || '(no content)',
-        in_reply_to: draft.inReplyTo,
-        reply_to_id: draft.replyToId,
-        draft_id:    draft.id,
-      });
-
-      // Remove from local store (backend already deleted from DB)
-      const timer = this.autoSaveTimers.get(draft.id);
-      if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(draft.id); }
-      const idx = this.drafts.findIndex(d => d.id === draft.id);
-      if (idx !== -1) this.drafts.splice(idx, 1);
-
-      this.activeDraftId    = null;
-      this.composeFullscreen = false;
-    } catch (err) {
-      this.sendError = isErrorKind(err, 'auth')
-        ? 'Your message could not be sent: the account needs you to sign in again (Settings → account → Sign in again).'
-        : isErrorKind(err, 'network')
-          ? 'Your message could not be sent. Check your connection and try again.'
-          : 'Your message could not be sent.';
-      this.sendErrorDetail = errorMessage(err);
-    } finally {
-      this.sending = false;
+    if (!draft || (draft.attaching ?? 0) > 0) return;
+    if (![draft.toAddress, draft.ccAddress, draft.bccAddress].some(a => a.trim())) {
+      draft.sendError = 'Add someone to send it to.';
+      draft.sendErrorDetail = null;
+      return;
     }
+    const delay = settingsStore.getAccountSettings(draft.accountId).sendDelay;
+    const input: OutgoingInput = {
+      account_id:  draft.accountId,
+      to_address:  draft.toAddress,
+      cc_address:  draft.ccAddress,
+      bcc_address: draft.bccAddress,
+      subject:     draft.subject,
+      body_html:   draft.isHtmlCapable && draft.bodyHtml ? prepareHtmlForSending(draft.bodyHtml) : null,
+      body_text:   draft.bodyText || '(no content)',
+      in_reply_to: draft.inReplyTo,
+      reply_to_id: draft.replyToId,
+      draft_id:    draft.id,
+      send_at:     at ? at.toISOString() : delay > 0 ? new Date(Date.now() + delay * 1000).toISOString() : null,
+      scheduled:   !!at,
+    };
+    const sent: Draft = { ...$state.snapshot(draft), sendError: null, sendErrorDetail: null };
+
+    const timer = this.autoSaveTimers.get(draft.id);
+    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(draft.id); }
+    this.drafts = this.drafts.filter(d => d.id !== draft.id);
+    this.activeDraftId    = null;
+    this.composeFullscreen = false;
+
+    // A message that waits can outlast a restart: what comes back then (on
+    // Edit, Cancel or a failure) is the saved draft, so save it as sent.
+    if (input.send_at) {
+      await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before queuing failed:', e));
+    }
+    await outboxStore.send(sent, input);
+  }
+
+  clearSendError(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (draft) { draft.sendError = null; draft.sendErrorDetail = null; }
+  }
+
+  /**
+   * A message the outbox gave back (cancelled, or it failed): its draft
+   * returns as a tab (with the error), unsaved changes included.
+   */
+  private async takeBack(o: Outgoing) {
+    let draft: Draft | null = o.draft ? $state.snapshot(o.draft) as Draft : null;
+    if (!draft && o.item.draft_id) {
+      // Queued before a restart: the saved copy.
+      const rows = await api.loadDrafts(o.item.account_id).catch(() => []);
+      const row = rows.find(r => r.id === o.item.draft_id);
+      draft = row ? fromRow(row) : null;
+    }
+    if (!draft) return;
+    const failed = o.item.status === 'failed';
+    const shown = this.drafts.find(d => d.id === draft.id);
+    if (shown) {
+      // Already listed (loaded at startup): just say why it's back.
+      if (failed) { shown.sendError = sendProblem(o.item.error); shown.sendErrorDetail = o.item.error?.message ?? null; }
+      return;
+    }
+    draft.sendError       = failed ? sendProblem(o.item.error) : null;
+    draft.sendErrorDetail = failed ? (o.item.error?.message ?? null) : null;
+    draft.isDirty         = !!o.draft;
+    this.drafts.push(draft);
+    if (o.draft) this.scheduleAutoSave(draft.id);
   }
 }
 

@@ -6,6 +6,7 @@ mod people;
 mod drafts;
 mod folders;
 mod messages;
+mod outbox;
 mod prefs;
 
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ use sqlx::SqlitePool;
 
 pub use calendars::utc_text;
 pub use messages::{CachedMessage, PrunedFolder};
+pub use outbox::OutboxEntry;
 
 #[derive(Clone)]
 pub struct Store {

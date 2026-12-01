@@ -12,7 +12,7 @@ name = "tokushi_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.7.6", features = [] }  # goes with tauri 2.12
 
 [dependencies]
 tokushi-core = { workspace = true }
@@ -24,12 +24,17 @@ chrono        = { workspace = true }
 # Fictional accounts for screenshots (`npm run demo`); never in a release.
 tokushi-demo  = { workspace = true, optional = true }
 
-tauri                        = { version = "2", features = ["tray-icon", "image-png"] }
+# 2.13 replaces the Linux stack (GTK / WebKitGTK bindings, wry, tao, tray):
+# stay on 2.12 until it has settled.
+tauri                        = { version = "~2.12.7", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener          = "2"
 tauri-plugin-deep-link       = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater         = "~2.12"  # 2.13+ needs tauri 2.12
-tauri-plugin-process         = "~2.3"   # 2.4+ needs tauri 2.12
+# Without `zip`: releases ship the installers
+# themselves (.exe, .msi, .AppImage), not zipped ones, and its zip crate
+# has open advisories.
+tauri-plugin-updater         = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
+tauri-plugin-process         = "2.4"
 tauri-specta                 = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta                       = { workspace = true }
 specta-typescript            = "0.0.15"

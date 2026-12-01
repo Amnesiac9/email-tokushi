@@ -23,7 +23,7 @@ use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, ReportKind, SyncStatus, TagDefinition,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -55,6 +55,8 @@ pub struct MailService {
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
     /// Folders being marked read on the server.
     read_jobs: ReadJobs,
+    /// Messages found cut off mid-send at startup (failed), for the UI.
+    outbox_notices: std::sync::Mutex<Vec<crate::types::OutboxItem>>,
 }
 
 /// (account, folder) → its Mark all as read job.
@@ -138,6 +140,7 @@ impl MailService {
             calendar_providers: RwLock::new(HashMap::new()),
             draft_uploads: Arc::default(),
             read_jobs: Arc::default(),
+            outbox_notices: Default::default(),
         }
     }
 
@@ -1604,8 +1607,11 @@ impl MailService {
         tokio::spawn(async move {
             let _guard = lock.lock().await;
             let result = async {
-                // Sent or discarded while waiting: nothing to upload.
+                // Sent, being sent or discarded while waiting: nothing to upload.
                 let Some(remote_id) = store.draft_remote_id(&draft_id).await? else { return Ok(()) };
+                if store.draft_sending(&draft_id).await? {
+                    return Ok(());
+                }
                 let saved = provider.save_draft(&drafts_folder.id, &draft_id, remote_id.as_deref(), &message).await?;
                 if let Some(saved) = saved {
                     if !store.set_draft_remote_id(&draft_id, &saved).await? {
@@ -1708,60 +1714,6 @@ impl MailService {
         };
         let images = self.store.images(id).await.unwrap_or_default();
         crate::reply::quote_original(message, &original.summary, &body, &images);
-    }
-
-    /// Send a message.  Returns the outbox id.
-    pub async fn send(&self, input: OutgoingInput) -> ApiResult<String> {
-        let account = self.account(&input.account_id).await?;
-        let outbox_id = uuid::Uuid::new_v4().to_string();
-        self.store.outbox_insert(&outbox_id, &input).await?;
-
-        let provider = self.provider(&account.id).await?;
-        let attachments = match &input.draft_id {
-            Some(id) => self.store.draft_files(id).await?,
-            None => Vec::new(),
-        };
-        let mut message = OutgoingMessage {
-            from_name: account.display_name.clone(),
-            from_address: account.email.clone(),
-            to_address: input.to_address.clone(),
-            cc_address: input.cc_address.clone(),
-            bcc_address: input.bcc_address.clone(),
-            subject: input.subject.clone(),
-            body_html: input.body_html.clone(),
-            body_text: input.body_text.clone(),
-            in_reply_to: input.in_reply_to.clone(),
-            attachments,
-            ..OutgoingMessage::default()
-        };
-        self.quote_original(input.reply_to_id, &mut message).await;
-        crate::inline::extract_data_images(&mut message);
-        let draft_remote_id = match &input.draft_id {
-            Some(id) => self.store.draft_remote_id(id).await?.flatten(),
-            None => None,
-        };
-        match provider.send(&message, draft_remote_id.as_deref()).await {
-            Ok(()) => {
-                self.store.outbox_set_status(&outbox_id, "sent", None).await?;
-                if let Some(draft_id) = &input.draft_id {
-                    self.store.delete_draft(&account.id, draft_id).await?;
-                    // A server draft that was sent is gone; any other copy
-                    // (IMAP keeps one in Drafts) is removed.
-                    if draft_remote_id.is_none() {
-                        self.delete_server_draft(&account.id, draft_id, None).await;
-                    }
-                }
-                if let Some(sent) = self.store.folder_by_special_use(&account.id, "Sent").await? {
-                    self.sync.trigger(&account.id, Trigger::Folder(sent.id)).await;
-                }
-                Ok(outbox_id)
-            }
-            Err(e) => {
-                let message = format!("{e:#}");
-                self.store.outbox_set_status(&outbox_id, "failed", Some(&message)).await?;
-                Err(e.into())
-            }
-        }
     }
 
     // ── Preferences and tags ─────────────────────────────────────────────────
@@ -2043,6 +1995,9 @@ mod attachment_block_tests {
         assert!(!blocks_attachments(&json!({})));
     }
 }
+
+#[path = "outbox.rs"]
+mod outbox;
 
 #[cfg(test)]
 #[path = "service_tests.rs"]

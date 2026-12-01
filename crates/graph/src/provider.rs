@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
     CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, JobProgress, MailProvider, MessageRef,
-    OutgoingMessage, RemoteMessage, Reported, SyncRequest, SyncSink,
+    OutgoingMessage, RemoteMessage, Reported, ScheduledState, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
@@ -19,8 +19,8 @@ use tokushi_core::{ErrorKind, MailError};
 use crate::calendar::GraphCalendar;
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet, MAX_CONCURRENT};
 use crate::model::{
-    file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
-    unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
+    deferred_send_patch, has_deferred_send, file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
+    unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, DEFERRED_SEND_TIME, MESSAGE_SELECT, PINNED_TIME,
 };
 use crate::sync;
 
@@ -849,6 +849,79 @@ impl MailProvider for GraphProvider {
     /// Calendars share this client (and its request limit).
     fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
         Some(Arc::new(GraphCalendar::new(self.client.clone())))
+    }
+
+    fn can_schedule(&self) -> bool {
+        true
+    }
+
+    /// The draft gets a send time (`PidTagDeferredSendTime`), read back to
+    /// be sure: a draft sent without it would go at once.
+    async fn prepare_scheduled(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>, at: &str) -> Result<String> {
+        let mut existing = None;
+        if let Some(id) = draft_remote_id {
+            if self.update_draft(id, msg).await.map_err(send_error)? {
+                self.attach_inline_images(id, &msg.inline_images).await;
+                existing = Some(id.to_string());
+            }
+        }
+        let (id, created) = match existing {
+            Some(id) => (id, false),
+            None => (self.create_draft(msg).await.map_err(send_error)?, true),
+        };
+        let url = format!("/me/messages/{}", segment(&id));
+        let timed = async {
+            self.client.patch(&url, &deferred_send_patch(at)).await.map_err(send_error)?;
+            let expand = format!("singleValueExtendedProperties($filter=id eq '{DEFERRED_SEND_TIME}')");
+            let check = self.client.get_value(&url_with(&url, &[("$select", "id"), ("$expand", &expand)]), &[]).await?;
+            if !has_deferred_send(&check) {
+                return Err(anyhow!(MailError::Invalid("Outlook didn't keep the send time".into())));
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = timed {
+            if created {
+                if let Err(e) = self.client.delete(&url).await {
+                    tracing::warn!(error = %format!("{e:#}"), "couldn't remove a draft made for scheduling");
+                }
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    async fn submit_scheduled(&self, remote_id: &str) -> Result<()> {
+        self.send_draft(remote_id).await
+    }
+
+    /// By folder: Drafts (never submitted), Sent Items or gone (sent), else
+    /// waiting (Outlook keeps it in the Outbox).
+    async fn scheduled_state(&self, remote_id: &str) -> Result<ScheduledState> {
+        let url = url_with(&format!("/me/messages/{}", segment(remote_id)), &[("$select", "parentFolderId")]);
+        let message = match self.client.get_value(&url, &[]).await {
+            Ok(v) => v,
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => return Ok(ScheduledState::Gone),
+            Err(e) => return Err(e),
+        };
+        let Some(folder) = message["parentFolderId"].as_str() else { return Ok(ScheduledState::Gone) };
+        Ok(match self.well_known().await?.get(folder).map(String::as_str) {
+            Some("Drafts") => ScheduledState::Draft,
+            Some("Sent") => ScheduledState::Gone,
+            _ => ScheduledState::Waiting,
+        })
+    }
+
+    /// Deleted unless it already went (it's in Sent Items, or gone).
+    async fn unschedule(&self, remote_id: &str) -> Result<bool> {
+        if self.scheduled_state(remote_id).await? == ScheduledState::Gone {
+            return Ok(false);
+        }
+        match self.client.delete(&format!("/me/messages/{}", segment(remote_id))).await {
+            Ok(()) => Ok(true),
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {

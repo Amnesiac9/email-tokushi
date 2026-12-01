@@ -94,7 +94,7 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width, height }, colorScheme: opts.scheme });
 const pageErrors = [];
 const consoleErrors = [];
-page.on('pageerror', e => pageErrors.push(e.message));
+page.on('pageerror', e => pageErrors.push(process.env.TOKUSHI_STACK ? e.stack : e.message));
 page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 await page.addInitScript(readFileSync(path.join(HERE, 'mock.js'), 'utf8'));
 

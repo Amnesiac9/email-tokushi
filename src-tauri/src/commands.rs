@@ -11,7 +11,7 @@ use tokushi_core::calendar::{
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
 };
 use tokushi_core::ApiError;
 
@@ -545,11 +545,33 @@ pub async fn delete_draft(state: State<'_, AppState>, account_id: String, id: St
     state.service.delete_draft(&account_id, &id).await
 }
 
-/// Send a message; returns the outbox id.
+/// Queue a message in the outbox (it goes at `message.send_at`).
 #[tauri::command]
 #[specta::specta]
-pub async fn send_message(state: State<'_, AppState>, message: OutgoingInput) -> Res<String> {
+pub async fn send_message(state: State<'_, AppState>, message: OutgoingInput) -> Res<OutboxItem> {
     state.service.send(message).await
+}
+
+/// Take back a queued message; `false` when it's already being sent.
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_send(state: State<'_, AppState>, id: String) -> Res<bool> {
+    state.service.cancel_send(&id).await
+}
+
+/// Send a queued message at another time (now: send it now); `null` when
+/// it's too late to change.
+#[tauri::command]
+#[specta::specta]
+pub async fn reschedule_send(state: State<'_, AppState>, id: String, send_at: String) -> Res<Option<OutboxItem>> {
+    state.service.reschedule_send(&id, &send_at).await
+}
+
+/// Messages waiting in the outbox or being sent.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_outbox(state: State<'_, AppState>) -> Res<Vec<OutboxItem>> {
+    state.service.outbox().await
 }
 
 // ── Preferences and tags ─────────────────────────────────────────────────────

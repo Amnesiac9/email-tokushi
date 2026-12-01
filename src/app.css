@@ -347,6 +347,7 @@
 :root {
   --font-sans: system-ui, -apple-system, "Segoe UI", Ubuntu, "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
+  --font-emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif;
 
   --text-xs:   11px;
   --text-sm:   12.5px;

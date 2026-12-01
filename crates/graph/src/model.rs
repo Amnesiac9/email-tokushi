@@ -22,6 +22,22 @@ pub const PINNED_TIME: &str = "4500-09-01T00:00:00Z";
 pub const PINNED_FILTER: &str =
     "singleValueExtendedProperties/Any(ep: ep/id eq 'SystemTime 0x0F02' and cast(ep/value, Edm.DateTimeOffset) gt 4000-01-01T00:00:00Z)";
 
+/// `PidTagDeferredSendTime`: when Exchange should send a message.  A
+/// message sent with it waits on the server (in the Outbox) until then.
+pub const DEFERRED_SEND_TIME: &str = "SystemTime 0x3FEF";
+
+/// PATCH body giving a draft its send time (UTC, RFC 3339).
+pub fn deferred_send_patch(at: &str) -> Value {
+    json!({ "singleValueExtendedProperties": [{ "id": DEFERRED_SEND_TIME, "value": at }] })
+}
+
+/// Whether a message (read with the property expanded) has a send time.
+pub fn has_deferred_send(message: &Value) -> bool {
+    message["singleValueExtendedProperties"]
+        .as_array()
+        .is_some_and(|props| props.iter().any(|p| p["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(DEFERRED_SEND_TIME)) && p["value"].is_string()))
+}
+
 /// PATCH body that pins (or, with the received time, unpins) a message.
 pub fn renew_time_patch(value: &str) -> Value {
     json!({ "singleValueExtendedProperties": [
@@ -297,6 +313,18 @@ pub fn unused_name(name: &str, taken: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_time_is_set_and_read_back() {
+        assert_eq!(
+            deferred_send_patch("2026-12-01T08:00:00Z"),
+            json!({ "singleValueExtendedProperties": [{ "id": "SystemTime 0x3FEF", "value": "2026-12-01T08:00:00Z" }] })
+        );
+        let read = json!({ "id": "x", "singleValueExtendedProperties": [{ "id": "SystemTime 0x3fef", "value": "2026-12-01T08:00:00Z" }] });
+        assert!(has_deferred_send(&read));
+        assert!(!has_deferred_send(&json!({ "id": "x", "singleValueExtendedProperties": [] })));
+        assert!(!has_deferred_send(&json!({ "id": "x" })));
+    }
 
     #[test]
     fn deleted_folders_get_a_free_name() {

@@ -12,7 +12,7 @@ use crate::events::{CoreEvent, EventSink};
 use crate::provider::*;
 use crate::secrets::MemorySecrets;
 use crate::store::Store;
-use crate::types::{Flags, Folder, MessageQuery, ReportKind};
+use crate::types::{DraftInput, Flags, Folder, MessageQuery, OutboxStatus, OutgoingInput, ReportKind};
 
 struct NoEvents;
 
@@ -70,6 +70,17 @@ struct FakeProvider {
     deleted:    Mutex<Vec<(String, Option<String>)>>,
     /// Mark all as read goes on (1 of 10 done) until it's stopped.
     slow_mark_read: bool,
+    /// The server can hold scheduled mail (Outlook).
+    can_schedule: bool,
+    /// Scheduled mail the server sent already when it's taken back.
+    already_went: bool,
+    /// The first submission reaches the server but its reply is lost.
+    lose_submit_reply: std::sync::atomic::AtomicBool,
+    /// `prepare_scheduled` calls (send times), submitted ids, and
+    /// `unschedule` calls (ids).
+    scheduled:  Mutex<Vec<String>>,
+    submitted:  Mutex<Vec<String>>,
+    unscheduled: Mutex<Vec<String>>,
 }
 
 impl FakeProvider {
@@ -150,6 +161,34 @@ impl MailProvider for FakeProvider {
         }
         self.sent.lock().unwrap().push(msg.clone());
         Ok(())
+    }
+    fn can_schedule(&self) -> bool {
+        self.can_schedule
+    }
+    async fn prepare_scheduled(&self, _: &OutgoingMessage, _: Option<&str>, at: &str) -> Result<String> {
+        let mut scheduled = self.scheduled.lock().unwrap();
+        scheduled.push(at.into());
+        Ok(format!("srv-{}", scheduled.len()))
+    }
+    async fn submit_scheduled(&self, remote_id: &str) -> Result<()> {
+        self.submitted.lock().unwrap().push(remote_id.into());
+        if self.lose_submit_reply.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!(crate::MailError::Network("connection reset".into()));
+        }
+        Ok(())
+    }
+    async fn scheduled_state(&self, remote_id: &str) -> Result<ScheduledState> {
+        Ok(if self.already_went {
+            ScheduledState::Gone
+        } else if self.submitted.lock().unwrap().iter().any(|s| s == remote_id) {
+            ScheduledState::Waiting
+        } else {
+            ScheduledState::Draft
+        })
+    }
+    async fn unschedule(&self, remote_id: &str) -> Result<bool> {
+        self.unscheduled.lock().unwrap().push(remote_id.into());
+        Ok(!self.already_went)
     }
     async fn fetch_raw(&self, msg: &MessageRef) -> Result<Vec<u8>> {
         Ok(format!("raw {}", msg.remote_id).into_bytes())
@@ -459,6 +498,292 @@ async fn deleting_a_folder_sends_it_to_trash_unless_it_is_there() {
         [("Work".to_string(), Some("Deleted".to_string())), ("Deleted/Old".to_string(), None)]
     );
     assert_eq!(folder_ids(&service).await, ["Deleted", "INBOX"]);
+}
+
+// ── Outbox (delayed send) ────────────────────────────────────────────────────
+
+impl Recorder {
+    /// Each outbox event's (id, status).
+    fn outbox(&self) -> Vec<(String, OutboxStatus)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                CoreEvent::OutboxChanged { item } => Some((item.id.clone(), item.status)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Wait for the outbox event that ends `id`'s sending.
+    async fn until_done(&self, id: &str) -> CoreEvent {
+        for _ in 0..300 {
+            let found = self.0.lock().unwrap().iter().find_map(|e| match e {
+                CoreEvent::OutboxChanged { item } if item.id == id && item.status != OutboxStatus::Sending => {
+                    Some(e.clone())
+                }
+                _ => None,
+            });
+            if let Some(event) = found {
+                return event;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{id} was never sent or failed");
+    }
+}
+
+fn draft(id: &str) -> DraftInput {
+    DraftInput {
+        id: id.into(),
+        account_id: "a".into(),
+        reply_to_id: None,
+        folder_id: None,
+        to_address: "b@x.y".into(),
+        cc_address: String::new(),
+        bcc_address: String::new(),
+        subject: "Hello".into(),
+        body_html: None,
+        body_text: "Hi there".into(),
+        in_reply_to: None,
+        is_html_capable: false,
+    }
+}
+
+/// `draft`'s message, sent `in_ms` from now (`None`: now).
+fn outgoing(draft_id: &str, in_ms: Option<i64>) -> OutgoingInput {
+    OutgoingInput {
+        account_id: "a".into(),
+        to_address: "b@x.y".into(),
+        cc_address: String::new(),
+        bcc_address: String::new(),
+        subject: "Hello".into(),
+        body_html: None,
+        body_text: "Hi there".into(),
+        in_reply_to: None,
+        reply_to_id: None,
+        draft_id: Some(draft_id.into()),
+        send_at: in_ms.map(|ms| (chrono::Utc::now() + chrono::Duration::milliseconds(ms)).to_rfc3339()),
+        scheduled: false,
+    }
+}
+
+/// `draft`'s message, scheduled for `in_minutes` from now.
+fn scheduled(draft_id: &str, in_minutes: i64) -> OutgoingInput {
+    OutgoingInput { scheduled: true, ..outgoing(draft_id, Some(in_minutes * 60_000)) }
+}
+
+/// Wait for `check` to hold (a few seconds at most).
+async fn eventually(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..300 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+async fn draft_ids(service: &MailService) -> Vec<String> {
+    service.drafts("a").await.unwrap().into_iter().map(|d| d.id).collect()
+}
+
+async fn outbox_setup(provider: FakeProvider) -> (Arc<MailService>, Arc<FakeProvider>, Arc<Recorder>) {
+    let events = Arc::new(Recorder::default());
+    let (service, provider, _) = setup_with_events(provider, &standard_folders(), "INBOX", events.clone()).await;
+    service.store().upsert_draft(&draft("d1")).await.unwrap();
+    (Arc::new(service), provider, events)
+}
+
+#[tokio::test]
+async fn a_delayed_message_waits_then_goes_and_takes_its_draft() {
+    let (service, provider, events) = outbox_setup(FakeProvider::default()).await;
+
+    let item = service.send(outgoing("d1", Some(300))).await.unwrap();
+    assert_eq!(item.status, OutboxStatus::Queued);
+    assert_eq!((item.preview.as_str(), item.draft_id.as_deref()), ("Hi there", Some("d1")));
+    assert!(draft_ids(&service).await.is_empty(), "a queued draft isn't listed");
+    assert_eq!(service.outbox().await.unwrap().len(), 1);
+    let again = service.send(outgoing("d1", None)).await.unwrap_err();
+    assert_eq!(again.kind, ErrorKind::Invalid, "the same draft can't be queued twice");
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(provider.sent.lock().unwrap().is_empty(), "not before its time");
+    events.until_done(&item.id).await;
+    assert_eq!(events.outbox(), [(item.id.clone(), OutboxStatus::Sending), (item.id.clone(), OutboxStatus::Sent)]);
+    assert_eq!(provider.sent.lock().unwrap().len(), 1);
+    assert!(service.outbox().await.unwrap().is_empty());
+    assert!(service.store().draft_remote_id("d1").await.unwrap().is_none(), "the draft is gone");
+}
+
+#[tokio::test]
+async fn a_cancelled_message_stays_a_draft() {
+    let (service, provider, events) = outbox_setup(FakeProvider::default()).await;
+
+    let item = service.send(outgoing("d1", Some(200))).await.unwrap();
+    assert!(service.cancel_send(&item.id).await.unwrap());
+    assert_eq!(draft_ids(&service).await, ["d1"]);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert!(provider.sent.lock().unwrap().is_empty() && events.outbox().is_empty());
+    assert!(!service.cancel_send(&item.id).await.unwrap(), "nothing left to cancel");
+}
+
+#[tokio::test]
+async fn a_failed_send_keeps_the_draft_and_can_be_tried_again() {
+    let (service, _, events) = outbox_setup(FakeProvider { send_fails: true, ..Default::default() }).await;
+
+    let item = service.send(outgoing("d1", None)).await.unwrap();
+    let CoreEvent::OutboxChanged { item: failed } = events.until_done(&item.id).await else { unreachable!() };
+    assert_eq!(failed.status, OutboxStatus::Failed);
+    assert_eq!(failed.error.map(|e| e.kind), Some(ErrorKind::Network));
+    assert_eq!(draft_ids(&service).await, ["d1"]);
+    assert!(service.outbox().await.unwrap().is_empty(), "failed isn't pending");
+    assert!(!service.cancel_send(&item.id).await.unwrap(), "too late to cancel");
+
+    let retry = service.send(outgoing("d1", Some(60_000))).await.unwrap();
+    assert!(service.store().outbox_entry(&item.id).await.unwrap().is_none(), "the failed try is replaced");
+    assert!(service.cancel_send(&retry.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_outbox_picks_up_after_a_restart() {
+    let (service, provider, events) = outbox_setup(FakeProvider::default()).await;
+    service.store().upsert_draft(&draft("d2")).await.unwrap();
+    let store = service.store();
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    store.outbox_insert("waiting", &outgoing("d1", None), &past).await.unwrap();
+    store.outbox_insert("interrupted", &outgoing("d2", None), &past).await.unwrap();
+    assert!(store.outbox_claim("interrupted").await.unwrap());
+
+    let waiting = service.recover_outbox().await;
+    service.resume_outbox(waiting);
+    events.until_done("waiting").await;
+    assert_eq!(provider.sent.lock().unwrap().len(), 1, "only the waiting one is sent");
+    let interrupted = store.outbox_entry("interrupted").await.unwrap().unwrap().item;
+    assert_eq!(interrupted.status, OutboxStatus::Failed);
+    assert_eq!(draft_ids(&service).await, ["d2"], "its draft is back");
+    let listed = service.outbox().await.unwrap();
+    assert!(listed.iter().any(|i| i.id == "interrupted" && i.status == OutboxStatus::Failed), "the UI hears of it");
+}
+
+#[tokio::test]
+async fn a_hand_over_cut_short_waits_again_after_a_restart() {
+    let (service, _, _) = outbox_setup(FakeProvider::default()).await;
+    let store = service.store();
+    let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    store.outbox_insert("s", &scheduled("d1", 60), &later).await.unwrap();
+    assert!(store.outbox_claim("s").await.unwrap());
+
+    let waiting = service.recover_outbox().await;
+    assert_eq!(waiting, ["s"]);
+    assert_eq!(store.outbox_entry("s").await.unwrap().unwrap().item.status, OutboxStatus::Queued);
+    assert!(service.outbox().await.unwrap().iter().all(|i| i.status != OutboxStatus::Failed));
+}
+
+#[tokio::test]
+async fn a_lost_reply_to_a_hand_over_does_not_schedule_it_twice() {
+    let provider = FakeProvider { can_schedule: true, lose_submit_reply: true.into(), ..Default::default() };
+    let (service, provider, _) = outbox_setup(provider).await;
+    let store = service.store();
+    let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    store.outbox_insert("s", &scheduled("d1", 60), &later).await.unwrap();
+
+    let entry = store.outbox_entry("s").await.unwrap().unwrap();
+    assert!(service.hand_over("s", &entry).await.is_err(), "the reply was lost");
+    let entry = store.outbox_entry("s").await.unwrap().unwrap();
+    assert_eq!((entry.item.status, entry.remote_id.as_deref(), entry.held), (OutboxStatus::Queued, Some("srv-1"), false));
+    assert_eq!(store.draft_remote_id("d1").await.unwrap(), Some(Some("srv-1".into())), "the draft is that copy now");
+
+    service.hand_over("s", &entry).await.unwrap();
+    assert_eq!(provider.scheduled.lock().unwrap().len(), 1, "prepared once");
+    assert_eq!(*provider.submitted.lock().unwrap(), ["srv-1"], "submitted once: the server had it");
+    assert!(store.outbox_entry("s").await.unwrap().unwrap().item.on_server);
+}
+
+#[tokio::test]
+async fn a_prepared_message_never_submitted_is_sent_by_tokushi_when_due() {
+    let (service, provider, events) = outbox_setup(FakeProvider { can_schedule: true, ..Default::default() }).await;
+    let store = service.store();
+    let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    store.outbox_insert("s", &scheduled("d1", 60), &later).await.unwrap();
+    assert!(store.outbox_claim("s").await.unwrap());
+    store.outbox_prepared("s", "srv-5").await.unwrap();
+    store.outbox_requeue("s", Some(&past), None).await.unwrap();
+
+    let waiting = service.recover_outbox().await;
+    service.resume_outbox(waiting);
+    events.until_done("s").await;
+    assert_eq!(provider.sent.lock().unwrap().len(), 1, "still a draft on the server: Tokushi sends it");
+}
+
+#[tokio::test]
+async fn scheduled_mail_waits_on_the_server_and_comes_back_when_cancelled() {
+    let (service, provider, events) = outbox_setup(FakeProvider { can_schedule: true, ..Default::default() }).await;
+
+    let item = service.send(scheduled("d1", 60)).await.unwrap();
+    assert!(item.scheduled && !item.on_server);
+    eventually("handed to the server", || provider.scheduled.lock().unwrap().len() == 1).await;
+    let at = provider.scheduled.lock().unwrap()[0].clone();
+    assert!(at.ends_with('Z') && !at.contains('.'), "UTC to the second: {at}");
+    eventually("reported on the server", || events.0.lock().unwrap().iter().any(|e| matches!(e, CoreEvent::OutboxChanged { item } if item.on_server))).await;
+    assert!(provider.sent.lock().unwrap().is_empty(), "Tokushi doesn't send it");
+    assert!(service.outbox().await.unwrap()[0].on_server);
+
+    assert!(service.cancel_send(&item.id).await.unwrap());
+    assert_eq!(*provider.unscheduled.lock().unwrap(), ["srv-1"]);
+    assert_eq!(draft_ids(&service).await, ["d1"], "the draft is back");
+    assert!(service.outbox().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn taking_back_scheduled_mail_that_went_counts_it_sent() {
+    let provider = FakeProvider { can_schedule: true, already_went: true, ..Default::default() };
+    let (service, _, events) = outbox_setup(provider).await;
+
+    let item = service.send(scheduled("d1", 60)).await.unwrap();
+    eventually("on the server", || events.0.lock().unwrap().iter().any(|e| matches!(e, CoreEvent::OutboxChanged { item } if item.on_server))).await;
+    assert!(!service.cancel_send(&item.id).await.unwrap(), "too late");
+    events.until_done(&item.id).await;
+    assert!(events.outbox().contains(&(item.id.clone(), OutboxStatus::Sent)));
+    assert!(draft_ids(&service).await.is_empty() && service.outbox().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn scheduled_mail_elsewhere_is_sent_by_tokushi_and_can_be_sent_now() {
+    let (service, provider, events) = outbox_setup(FakeProvider::default()).await;
+
+    let item = service.send(scheduled("d1", 60)).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(provider.scheduled.lock().unwrap().is_empty() && provider.sent.lock().unwrap().is_empty());
+    assert!(!service.outbox().await.unwrap()[0].on_server);
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = service.reschedule_send(&item.id, &now).await.unwrap().expect("still waiting");
+    assert_eq!(moved.status, OutboxStatus::Queued);
+    events.until_done(&item.id).await;
+    assert_eq!(provider.sent.lock().unwrap().len(), 1, "sent now");
+}
+
+#[tokio::test]
+async fn mail_the_server_holds_counts_as_sent_when_due() {
+    let (service, provider, events) = outbox_setup(FakeProvider { can_schedule: true, ..Default::default() }).await;
+    let store = service.store();
+    let later = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    store.outbox_insert("held", &scheduled("d1", 60), &later).await.unwrap();
+    assert!(store.outbox_claim("held").await.unwrap());
+    store.outbox_prepared("held", "srv-9").await.unwrap();
+    store.outbox_held("held").await.unwrap();
+    store.outbox_requeue("held", Some(&past), None).await.unwrap();
+
+    let waiting = service.recover_outbox().await;
+    service.resume_outbox(waiting);
+    events.until_done("held").await;
+    assert_eq!(events.outbox(), [("held".to_string(), OutboxStatus::Sent)]);
+    assert!(provider.sent.lock().unwrap().is_empty(), "the server sent it");
+    assert!(draft_ids(&service).await.is_empty(), "its draft is gone");
 }
 
 #[test]

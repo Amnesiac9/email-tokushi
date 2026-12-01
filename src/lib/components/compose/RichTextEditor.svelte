@@ -3,8 +3,10 @@
   import { Editor } from '@tiptap/core';
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
+  import EmojiPicker from './EmojiPicker.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { documentExtensions } from './editorExtensions';
+  import { documentExtensions, Emoticons } from './editorExtensions';
+  import { settingsStore } from '$lib/stores/settings.svelte';
 
   let {
     onUpdate,
@@ -45,6 +47,10 @@
   let currentColor  = $state<string | null>(null);
   let currentFont   = $state('');
 
+  // Emoji panel
+  let showEmoji  = $state(false);
+  let emojiBtnEl = $state<HTMLButtonElement | null>(null);
+
   // Color picker popover
   let showColorPicker = $state(false);
   let colorBtnEl      = $state<HTMLButtonElement | null>(null);
@@ -75,14 +81,22 @@
 
     editor = new Editor({
       element: editorEl,
-      extensions: [...documentExtensions(), Placeholder.configure({ placeholder })],
+      extensions: [
+        ...documentExtensions(),
+        Placeholder.configure({ placeholder }),
+        ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
+      ],
       content: initialHtml || '',
       editable: !disabled,
       onUpdate({ editor: e }) {
         onUpdate(e.getHTML(), e.getText());
       },
       onSelectionUpdate() { refreshActiveStates(); },
-      onTransaction()     { refreshActiveStates(); },
+      // Focus changes don't change the toolbar, and the blur when the pane
+      // closes comes in the middle of Svelte's update, where state can't change.
+      onTransaction({ transaction }) {
+        if (!transaction.getMeta('blur') && !transaction.getMeta('focus')) refreshActiveStates();
+      },
     });
     if (autofocus) editor.commands.focus('start');
   });
@@ -90,6 +104,10 @@
   // ── Insert signature / image, attach files ─────────────────────────────────
   let imageInput  = $state<HTMLInputElement | null>(null);
   let attachInput = $state<HTMLInputElement | null>(null);
+
+  function insertEmoji(char: string) {
+    editor?.chain().focus().insertContent(char).run();
+  }
 
   function insertSignature() {
     if (!editor || !signature) return;
@@ -283,7 +301,17 @@
         </svg>
       </button>
 
-      <!-- Insert image, signature; attach files -->
+      <!-- Insert emoji, image, signature; attach files -->
+      <button
+        tabindex="-1"
+        bind:this={emojiBtnEl}
+        class="toolbar-btn"
+        class:active={showEmoji}
+        onmousedown={cmd(() => (showEmoji = !showEmoji))}
+        title="Emoji"
+      >
+        <Icon name="smile" size={13} />
+      </button>
       <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(() => imageInput?.click())} title="Insert image">
         <Icon name="image" size={13} />
       </button>
@@ -318,6 +346,14 @@
     ></textarea>
   {/if}
 </div>
+
+{#if showEmoji && emojiBtnEl}
+  <EmojiPicker
+    anchorEl={emojiBtnEl}
+    onpick={insertEmoji}
+    onclose={() => { showEmoji = false; editor?.commands.focus(); }}
+  />
+{/if}
 
 <!-- Color picker popover (outside rte-root so it escapes overflow) -->
 {#if showColorPicker && colorBtnEl}

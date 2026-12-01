@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use super::Store;
 use crate::provider::FileAttachment;
-use crate::types::{Draft, DraftAttachment, DraftInput, OutgoingInput};
+use crate::types::{Draft, DraftAttachment, DraftInput};
 
 #[derive(sqlx::FromRow)]
 struct DraftRow {
@@ -96,6 +96,8 @@ impl Store {
             .execute(&self.pool)
             .await?;
         sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
+        // A failed attempt to send it is moot now.
+        sqlx::query("DELETE FROM outbox WHERE draft_id = ? AND status = 'failed'").bind(id).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -103,7 +105,12 @@ impl Store {
         let rows: Vec<DraftRow> = sqlx::query_as(
             "SELECT id, account_id, reply_to_id, folder_id, to_address, cc_address, bcc_address, subject,
                     body_html, body_text, in_reply_to, is_html_capable, created_at, updated_at
-             FROM drafts WHERE account_id = ? ORDER BY updated_at DESC",
+             FROM drafts
+             -- Drafts waiting to be sent aren't drafts to the user.
+             WHERE account_id = ?
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.draft_id = drafts.id AND o.status IN ('queued', 'sending'))
+             ORDER BY updated_at DESC",
         )
         .bind(account_id)
         .fetch_all(&self.pool)
@@ -191,39 +198,5 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|(name, content_type, data)| FileAttachment { name, content_type, data }).collect())
-    }
-
-    // ── Outbox ───────────────────────────────────────────────────────────────
-
-    pub async fn outbox_insert(&self, id: &str, m: &OutgoingInput) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO outbox (id, account_id, to_address, subject, body_html, body_text, in_reply_to, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'sending')",
-        )
-        .bind(id)
-        .bind(&m.account_id)
-        .bind(&m.to_address)
-        .bind(&m.subject)
-        .bind(&m.body_html)
-        .bind(&m.body_text)
-        .bind(&m.in_reply_to)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn outbox_set_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<()> {
-        sqlx::query(
-            "UPDATE outbox SET status = ?, error_msg = ?,
-                    sent_at = CASE WHEN ? = 'sent' THEN datetime('now') ELSE sent_at END
-             WHERE id = ?",
-        )
-        .bind(status)
-        .bind(error)
-        .bind(status)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 }
