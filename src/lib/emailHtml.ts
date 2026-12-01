@@ -17,9 +17,13 @@ import { THEMES, type EmailDarkPalette } from '$lib/themes';
 // Image and table caps are plain defaults (no !important) so an email's own
 // sizing wins: logos are often `width:100%; max-width:48px`, and layouts
 // `width:100%; max-width:600px`.  Heights are left alone (spacer images
-// rely on their height attribute).
+// rely on their height attribute).  Layouts wider than the frame anyway
+// (a fixed width, a wide table) shrink to fit (`FRAME_BRIDGE`), or scroll
+// sideways at their original size.
 const LAYOUT_RESET = [
-  'html, body { max-width: 100% !important; overflow-x: hidden !important; }',
+  'html, body { max-width: 100% !important; }',
+  'html { overflow-x: hidden !important; }',
+  'html.__tokushi_original { overflow-x: auto !important; }',
   'body { user-select: text !important; -webkit-user-select: text !important; }',
   'img  { max-width: 100%; }',
   'a    { overflow-wrap: break-word; }',
@@ -132,7 +136,10 @@ function remoteContent(doc: Document): { any: boolean; images: boolean } {
 //    frame appeared under a pointer that never "entered" it;
 //  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F) pressed while it has focus;
 //  - link clicks (the sandboxed frame can't navigate; the app opens them),
-//    and the link under the pointer, so its real address can be shown.
+//    and the link under the pointer, so its real address can be shown;
+//  - whether the email is wider than the frame.  It's shrunk to fit unless
+//    the app asks for the original size (`tokushiOriginal`), which scrolls
+//    sideways instead.
 // Only real user input is passed on (`isTrusted`).
 const FRAME_BRIDGE = `(function () {
   function post(m) { parent.postMessage(m, '*'); }
@@ -177,6 +184,29 @@ const FRAME_BRIDGE = `(function () {
   }, true);
   document.addEventListener('mouseleave', function () {
     if (shown) { shown = null; post({ tokushiLinkHover: null }); }
+  });
+  var original = false, wide = false, queued = false;
+  function fit() {
+    queued = false;
+    var root = document.documentElement, body = document.body;
+    if (!body) return;
+    // Measure at full size: the zoom lays the email out at its own width.
+    body.style.removeProperty('zoom');
+    root.classList.toggle('__tokushi_original', original);
+    var over = root.scrollWidth > root.clientWidth + 2;
+    if (over && !original) body.style.setProperty('zoom', String(root.clientWidth / root.scrollWidth), 'important');
+    if (over !== wide) { wide = over; post({ tokushiWide: wide }); }
+  }
+  function refit() {
+    if (!queued) { queued = true; requestAnimationFrame(fit); }
+  }
+  document.addEventListener('DOMContentLoaded', fit);
+  window.addEventListener('load', fit);
+  window.addEventListener('resize', refit);
+  window.addEventListener('message', function (e) {
+    if (e.source !== parent || !e.data || typeof e.data.tokushiOriginal !== 'boolean') return;
+    original = e.data.tokushiOriginal;
+    fit();
   });
 })();`;
 
