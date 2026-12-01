@@ -1,5 +1,6 @@
 <script lang="ts">
   // The card that opens beside a clicked event.
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import Icon from '../ui/Icon.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -11,7 +12,8 @@
   import { eventTitle, RESPONSE_LABELS, SHOW_AS_LABELS } from '$lib/calendar/eventStyle';
   import type { Attendee, ResponseStatus } from '$lib/api';
 
-  const WIDTH = 340;
+  // Wider with larger text (Appearance → Text size).
+  const WIDTH = $derived(Math.round(340 * settingsStore.general.textScale));
   const GAP = 8;
 
   const peek = $derived(calendarStore.peek!);
@@ -243,7 +245,7 @@
     border-radius: 10px;
     box-shadow: var(--shadow-md);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--text-scale));
     overflow: hidden;
   }
 
@@ -266,9 +268,9 @@
   h2 {
     flex: 1;
     margin: 0;
-    font-size: 15px;
+    font-size: calc(15px * var(--text-scale));
     font-weight: 600;
-    line-height: 20px;
+    line-height: calc(20px * var(--text-scale));
     overflow-wrap: anywhere;
   }
 
@@ -316,7 +318,7 @@
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    line-height: 17px;
+    line-height: calc(17px * var(--text-scale));
     color: var(--text-primary);
   }
 
@@ -342,7 +344,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--text-scale));
     color: var(--text-tertiary);
   }
 
@@ -354,7 +356,7 @@
     background: var(--accent);
     color: var(--on-accent);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     font-weight: 600;
     cursor: pointer;
   }
@@ -391,7 +393,7 @@
     width: 14px;
     flex-shrink: 0;
     text-align: center;
-    font-size: 11px;
+    font-size: calc(11px * var(--text-scale));
     font-weight: 700;
     color: var(--text-tertiary);
   }
@@ -433,7 +435,7 @@
   .chip {
     padding: 1px 8px;
     border-radius: 10px;
-    font-size: 11px;
+    font-size: calc(11px * var(--text-scale));
     background: color-mix(in srgb, var(--chip) 22%, transparent);
     border: 1px solid color-mix(in srgb, var(--chip) 45%, transparent);
   }
@@ -470,7 +472,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     cursor: pointer;
   }
 
@@ -499,7 +501,7 @@
     gap: 6px;
     padding: 8px 14px;
     border-top: 1px solid var(--border-subtle);
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     color: var(--text-secondary);
     min-width: 0;
   }

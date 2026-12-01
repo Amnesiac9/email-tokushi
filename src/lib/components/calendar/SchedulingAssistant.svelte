@@ -135,7 +135,7 @@
     padding: 10px 12px;
     border-radius: 8px;
     background: var(--bg-inset);
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
   }
 
   .a-head {
@@ -191,7 +191,7 @@
 
   .a-name {
     height: 26px;
-    line-height: 26px;
+    line-height: calc(26px * var(--text-scale));
     padding-right: 8px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -218,7 +218,7 @@
     top: 2px;
     transform: translateX(-2px);
     color: var(--text-tertiary);
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--text-scale));
     white-space: nowrap;
   }
 
@@ -257,7 +257,7 @@
     position: absolute;
     left: 6px;
     top: 5px;
-    font-size: 11px;
+    font-size: calc(11px * var(--text-scale));
     color: var(--text-tertiary);
   }
 

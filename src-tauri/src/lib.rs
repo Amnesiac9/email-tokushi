@@ -113,7 +113,6 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_window_behavior,
             window_support,
             set_window_theme,
-            set_ui_scale,
             set_tray_unread,
             quit_app,
         ])

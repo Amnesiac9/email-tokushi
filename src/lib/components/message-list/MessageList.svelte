@@ -624,7 +624,7 @@
     border: none;
     background: none;
     color: var(--text-tertiary);
-    font-size: 14px;
+    font-size: calc(14px * var(--text-scale));
     line-height: 1;
     cursor: pointer;
   }
@@ -661,7 +661,7 @@
     border: none;
     background: none;
     color: var(--text-tertiary);
-    font-size: 15px;
+    font-size: calc(15px * var(--text-scale));
     line-height: 1;
     cursor: pointer;
     padding: 0 2px;
@@ -1021,7 +1021,7 @@
     border: none;
     color: var(--text-secondary);
     cursor: pointer;
-    font-size: 14px;
+    font-size: calc(14px * var(--text-scale));
     line-height: 1;
   }
 

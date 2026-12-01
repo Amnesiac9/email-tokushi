@@ -1036,6 +1036,6 @@
     min-height: 44px;
     resize: vertical;
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
   }
 </style>

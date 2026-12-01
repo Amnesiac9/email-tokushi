@@ -98,7 +98,7 @@
     border-radius: 10px;
     background: var(--bg-elevated);
     box-shadow: var(--shadow-md);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--text-scale));
     color: var(--text-primary);
   }
 
@@ -181,7 +181,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     cursor: pointer;
   }
 
@@ -210,7 +210,7 @@
     background: var(--bg-elevated);
     color: var(--text-secondary);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     cursor: pointer;
   }
 </style>

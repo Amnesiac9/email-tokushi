@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { clock } from '$lib/stores/clock.svelte';
   // Send later: quick times or a date and time.  With `scheduled`, the same
   // panel manages a waiting message (send now, edit, change the time).
@@ -29,7 +30,8 @@
     onclose:    () => void;
   } = $props();
 
-  const WIDTH = 300;
+  // Wider with larger text (Appearance → Text size).
+  const WIDTH = $derived(Math.round(300 * settingsStore.general.textScale));
   const pad = (n: number) => String(n).padStart(2, '0');
   const dayText = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
@@ -311,7 +313,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: 13px;
+    font-size: calc(13px * var(--text-scale));
     font-variant-numeric: tabular-nums;
   }
 

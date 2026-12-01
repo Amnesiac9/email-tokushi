@@ -338,9 +338,9 @@
     border-radius: 8px;
     background: var(--bg-overlay);
     color: var(--text-secondary);
-    font-size: 10px;
+    font-size: calc(10px * var(--text-scale));
     font-weight: var(--weight-semibold);
-    line-height: 15px;
+    line-height: calc(15px * var(--text-scale));
     text-align: center;
     vertical-align: 1px;
   }
@@ -438,7 +438,7 @@
   }
 
   .tag-dot-overflow {
-    font-size: 7px;
+    font-size: calc(7px * var(--text-scale));
     line-height: 1;
     color: var(--text-tertiary);
   }
@@ -455,8 +455,8 @@
     border-radius: 3px;
     background: var(--bg-overlay);
     color: var(--text-secondary);
-    font-size: 10px;
-    line-height: 15px;
+    font-size: calc(10px * var(--text-scale));
+    line-height: calc(15px * var(--text-scale));
     vertical-align: 1px;
   }
 

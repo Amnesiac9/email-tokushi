@@ -155,7 +155,7 @@
     display: flex;
     gap: 8px;
     margin: -4px 16px 8px;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     color: var(--color-error);
   }
 
@@ -180,7 +180,7 @@
     border-radius: 8px;
     background: var(--accent-dim);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--text-scale));
     flex-shrink: 0;
   }
 
@@ -228,7 +228,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     cursor: pointer;
   }
 

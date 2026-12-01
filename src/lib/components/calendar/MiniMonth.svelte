@@ -69,7 +69,7 @@
 
   .mm-title {
     flex: 1;
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--text-scale));
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -100,8 +100,8 @@
 
   .mm-weekday {
     text-align: center;
-    font-size: 10.5px;
-    line-height: 20px;
+    font-size: calc(10.5px * var(--text-scale));
+    line-height: calc(20px * var(--text-scale));
     color: var(--text-tertiary);
   }
 
@@ -110,7 +110,7 @@
     border: none;
     background: transparent;
     font: inherit;
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--text-scale));
     color: var(--text-primary);
     cursor: pointer;
     border-radius: 0;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import AppShell from '$lib/components/layout/AppShell.svelte';
-  import { settingsStore, UI_SCALES } from '$lib/stores/settings.svelte';
+  import { settingsStore, TEXT_SCALES } from '$lib/stores/settings.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { api } from '$lib/api';
   import { DEFAULT_THEME } from '$lib/themes';
@@ -17,9 +17,9 @@
     api.setWindowTheme(dark).catch(e => console.error('Failed to set the title bar theme:', e));
   });
 
-  // Interface size (the webview zooms: text, icons and spacing alike).
+  // Text size: app.css scales every font size by `--text-scale`.
   $effect(() => {
-    api.setUiScale(settingsStore.general.uiScale).catch(e => console.error('Failed to set the interface size:', e));
+    document.documentElement.style.setProperty('--text-scale', String(settingsStore.general.textScale));
   });
 
   // Dot on the tray icon (the backend sees new mail arrive and the window come to the front).
@@ -30,18 +30,18 @@
       .catch(e => console.error('Failed to update the tray icon:', e));
   });
 
-  /** Step through the interface sizes (Ctrl+= / Ctrl+-); Ctrl+0 resets. */
+  /** Step through the text sizes (Ctrl+= / Ctrl+-); Ctrl+0 resets. */
   function stepScale(step: -1 | 0 | 1) {
-    const i = UI_SCALES.findIndex(s => s.value === settingsStore.general.uiScale);
-    const next = step === 0 ? 0 : Math.min(UI_SCALES.length - 1, Math.max(0, i + step));
-    if (UI_SCALES[next].value !== settingsStore.general.uiScale) {
-      settingsStore.setGeneral({ uiScale: UI_SCALES[next].value });
+    const i = TEXT_SCALES.findIndex(s => s.value === settingsStore.general.textScale);
+    const next = step === 0 ? 0 : Math.min(TEXT_SCALES.length - 1, Math.max(0, i + step));
+    if (TEXT_SCALES[next].value !== settingsStore.general.textScale) {
+      settingsStore.setGeneral({ textScale: TEXT_SCALES[next].value });
     }
   }
 
   /**
    * Ctrl+Q quits, even when closing the window only hides it in the tray.
-   * Ctrl+= / Ctrl+- / Ctrl+0 change the interface size.
+   * Ctrl+= / Ctrl+- / Ctrl+0 change the text size.
    */
   function onKeydown(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;

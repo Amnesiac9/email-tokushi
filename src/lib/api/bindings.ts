@@ -188,11 +188,6 @@ export const commands = {
 	 */
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
 	/**
-	 *  Scale the whole interface (Settings → Appearance → UI size), text,
-	 *  icons and spacing alike: `1.0` is normal size.
-	 */
-	setUiScale: (scale: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_ui_scale", { scale }, options),
-	/**
 	 *  Unread Inbox mail in the accounts that notify, and when the tray icon
 	 *  has a dot for it.  The count shows in the tooltip (not with `Off`).
 	 */
