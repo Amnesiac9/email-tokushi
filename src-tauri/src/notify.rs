@@ -124,9 +124,17 @@ pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages
             Err(_) => String::new(),
         };
         let notice = Notice::new(content, &account, &messages);
-        let message_id = (messages.len() == 1).then(|| messages[0].id);
+        // Several at once: clicking opens the newest.
+        let message_id = newest(&messages).map(|m| m.id);
         show(&app, notice, OpenRequest { account_id, folder_id, message_id, event_start: None });
     });
+}
+
+/// The most recently received message (by date; the later id on a tie or
+/// an unreadable date).
+fn newest(messages: &[NewMessage]) -> Option<&NewMessage> {
+    let received = |m: &NewMessage| chrono::DateTime::parse_from_rfc3339(&m.date).ok().map(|d| d.to_utc());
+    messages.iter().max_by(|a, b| received(a).cmp(&received(b)).then(a.id.cmp(&b.id)))
 }
 
 fn focused(app: &AppHandle) -> bool {
@@ -414,7 +422,18 @@ mod tests {
             from_address: address.into(),
             subject: subject.into(),
             preview: preview.into(),
+            date: "2026-11-30T10:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn several_new_messages_open_the_newest() {
+        let at = |id: i64, date: &str| NewMessage { date: date.into(), ..msg(id, "A", "a@x.y", "s", "") };
+        let batch = [at(7, "2026-11-30T09:00:00Z"), at(5, "2026-11-30T10:30:00+01:00"), at(6, "2026-11-30T09:45:00Z")];
+        assert_eq!(newest(&batch).map(|m| m.id), Some(6), "09:45 UTC is after 10:30 +01:00 (09:30 UTC)");
+        assert_eq!(newest(&[at(3, "x"), at(4, "x")]).map(|m| m.id), Some(4), "unreadable dates: the later id");
+        assert_eq!(newest(&[at(1, "2026-11-30T09:00:00Z")]).map(|m| m.id), Some(1));
+        assert!(newest(&[]).is_none());
     }
 
     fn notice(title: &str, body: &str) -> Notice {

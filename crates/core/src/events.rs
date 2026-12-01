@@ -53,6 +53,8 @@ pub struct NewMessage {
     pub from_address: String,
     pub subject:      String,
     pub preview:      String,
+    /// When it was received (RFC 3339).
+    pub date:         String,
 }
 
 /// Where the core sends events (the Tauri shell forwards them to the webview).
