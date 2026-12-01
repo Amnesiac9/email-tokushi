@@ -648,6 +648,8 @@ export type NewMessage = {
 	from_address: string,
 	subject: string,
 	preview: string,
+	/**  When it was received (RFC 3339). */
+	date: string,
 };
 
 /**  Input for adding a password-authenticated (IMAP/SMTP) account. */

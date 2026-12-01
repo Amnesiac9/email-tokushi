@@ -108,6 +108,7 @@ impl SyncSink for StoreSink {
                     from_address: m.from_address.clone(),
                     subject: m.subject.clone(),
                     preview: m.preview.clone(),
+                    date: m.date.clone(),
                 })
             })
             .collect();
