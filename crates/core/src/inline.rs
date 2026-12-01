@@ -5,6 +5,34 @@
 
 use crate::provider::{InlineImage, OutgoingMessage};
 
+/// Point `cid:` references at the images they name (`images`: lower-case
+/// Content-ID → `data:` URI), so a received draft's inline images show and
+/// edit like pasted ones.  Unknown ids are left as they are.
+pub fn embed_cid_images(html: &str, images: &std::collections::HashMap<String, String>) -> String {
+    if images.is_empty() {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("cid:").map(|i| from + i) {
+        let start = at + 4;
+        let end = html[start..]
+            .find(|c: char| c == '"' || c == '\'' || c == ')' || c == '>' || c.is_whitespace())
+            .map_or(html.len(), |i| start + i);
+        let id = lower[start..end].trim_start_matches('<').trim_end_matches('>');
+        if let Some(uri) = images.get(id) {
+            out.push_str(&html[last..at]);
+            out.push_str(uri);
+            last = end;
+        }
+        from = end.max(start);
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
 /// Move `<img src="data:image/...;base64,...">` images into
 /// `message.inline_images`, pointing the HTML at them with `cid:`.  Ids
 /// come from the image data, so the same image saved twice (draft
@@ -67,6 +95,16 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cid_references_become_their_images() {
+        let images = std::collections::HashMap::from([("logo@x".to_string(), "data:image/png;base64,AAA".to_string())]);
+        let html = r#"<img src="cid:Logo@x"><img src='cid:other@x'><div style="background:url(cid:logo@x)">"#;
+        assert_eq!(
+            embed_cid_images(html, &images),
+            r#"<img src="data:image/png;base64,AAA"><img src='cid:other@x'><div style="background:url(data:image/png;base64,AAA)">"#
+        );
+    }
 
     fn html(body: &str) -> OutgoingMessage {
         OutgoingMessage { body_html: Some(body.into()), ..OutgoingMessage::default() }

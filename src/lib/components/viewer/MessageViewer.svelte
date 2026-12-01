@@ -11,6 +11,7 @@
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { outboxStore } from '$lib/stores/outbox.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
@@ -80,6 +81,23 @@
     });
     const forwarded = /^\s*(fw|fwd)\s*:/i.test(reply.subject);
     return `You ${forwarded ? 'forwarded' : 'replied to'} this message on ${when}.`;
+  }
+
+  // ── A draft in this conversation saved on another device or app ─────────────
+  /** The newest, unless a draft written here already shows for this message. */
+  const otherDrafts = $derived.by(() => {
+    const m = messageStore.selectedMessage;
+    if (!m || draftForThisMessage || folderStore.findSpecial(m.account_id, 'Drafts')?.id === m.folder_id) return [];
+    return messageStore.draftsOf(m);
+  });
+
+  function draftLabel(drafts: MessageSummary[]): string {
+    const when = new Date(drafts[0].date).toLocaleString([], {
+      weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+    return drafts.length > 1
+      ? `${drafts.length} unsent drafts in this conversation, the latest saved ${when}.`
+      : `An unsent draft in this conversation, saved ${when}.`;
   }
 
   /** Open your reply, with its conversation expanded so it shows in the list. */
@@ -214,6 +232,15 @@
         </svg>
         <span>{replyLabel(reply)}</span>
         <button class="replied-view" onclick={() => viewReply(reply)}>View reply</button>
+      </div>
+    {/if}
+
+    {#if otherDrafts.length > 0}
+      {@const drafts = otherDrafts}
+      <div class="replied-bar" title="Saved on another device or in another app">
+        <Icon name="draft" size={13} />
+        <span>{draftLabel(drafts)}</span>
+        <button class="replied-view" onclick={() => draftStore.editServerDraft(drafts[0])}>Continue editing</button>
       </div>
     {/if}
 

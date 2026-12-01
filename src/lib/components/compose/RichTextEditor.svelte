@@ -16,6 +16,7 @@
     initialHtml   = '',
     autofocus     = false,
     signature     = '',
+    onSetUpSignature,
     onAttach,
     after,
   }: {
@@ -26,8 +27,10 @@
     initialHtml?:   string;
     /** Put the cursor at the start of the text once the editor is ready. */
     autofocus?:     boolean;
-    /** HTML the "Insert signature" button inserts (no button when empty). */
+    /** HTML the "Insert signature" button inserts. */
     signature?:     string;
+    /** "Insert signature" without a signature: where to write one (no button without either). */
+    onSetUpSignature?: () => void;
     /** Files picked with "Attach file" (no button without it). */
     onAttach?:      (files: File[]) => void;
     /** Shown under the text, scrolling with it (e.g. the quoted original). */
@@ -110,8 +113,11 @@
   }
 
   function insertSignature() {
-    if (!editor || !signature) return;
-    editor.chain().focus().insertContent(signature).run();
+    if (!signature) { onSetUpSignature?.(); return; }
+    if (!editor) return;
+    // After text: a blank line first, as new emails start.
+    const after = editor.state.selection.$from.parent.textContent.length > 0;
+    editor.chain().focus().insertContent(after ? `<p></p>${signature}` : signature).run();
   }
 
   /** Inline images go in as data; they're sent as proper inline parts. */
@@ -315,8 +321,13 @@
       <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(() => imageInput?.click())} title="Insert image">
         <Icon name="image" size={13} />
       </button>
-      {#if signature}
-        <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(insertSignature)} title="Insert signature">
+      {#if signature || onSetUpSignature}
+        <button
+          tabindex="-1"
+          class="toolbar-btn"
+          onmousedown={cmd(insertSignature)}
+          title={signature ? 'Insert signature' : 'Insert signature (none yet: set one up in this account\'s settings)'}
+        >
           <Icon name="signature" size={13} />
         </button>
       {/if}

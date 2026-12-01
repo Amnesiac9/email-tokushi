@@ -5,6 +5,8 @@ import {
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { outboxStore, sendProblem, type Outgoing } from '$lib/stores/outbox.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
+import { messageStore } from '$lib/stores/messages.svelte';
+import { undoStore } from '$lib/stores/undo.svelte';
 import { normalizeEmailColors } from '$lib/emailColors';
 import { replyAllRecipients } from '$lib/addresses';
 import { asEditorHtml } from '$lib/components/compose/editorExtensions';
@@ -112,11 +114,22 @@ function textToHtml(text: string): string {
 }
 
 /** A saved draft as the store holds it. */
+/**
+ * A saved draft's kind.  One continued from elsewhere answers a message
+ * (`in_reply_to`) without one to place it under: its subject tells a
+ * forward from a reply.
+ */
+function kindOf(r: DraftRow): DraftKind {
+  if (r.reply_to_id !== null) return r.in_reply_to ? 'reply' : 'forward';
+  if (!r.in_reply_to) return 'new';
+  return /^\s*(fw|fwd)\s*:/i.test(r.subject) ? 'forward' : 'reply';
+}
+
 function fromRow(r: DraftRow): Draft {
   return {
     id:                    r.id,
     accountId:             r.account_id,
-    kind:                  r.reply_to_id === null ? 'new' : r.in_reply_to ? 'reply' : 'forward',
+    kind:                  kindOf(r),
     replyToId:             r.reply_to_id ?? null,
     folderId:              r.folder_id ?? null,
     toAddress:             r.to_address,
@@ -414,6 +427,24 @@ class DraftStore {
   }
 
   /** Make a backgrounded draft active (opens the compose pane). */
+  /**
+   * Continue a draft saved elsewhere (another device or app; `msg` is in
+   * Drafts) in the editor.  It becomes a local draft whose saves and send
+   * update that server copy.
+   */
+  async editServerDraft(msg: MessageSummary) {
+    try {
+      const row = await api.editServerDraft(msg.id);
+      if (!this.drafts.some(d => d.id === row.id)) this.drafts.push(fromRow(row));
+      if (this.activeDraftId && this.activeDraftId !== row.id) await this.backgroundActive();
+      this.restoreDraft(row.id);
+      // It's no longer a draft from elsewhere.
+      if (msg.conversation_id) messageStore.loadThread(msg.account_id, msg.conversation_id);
+    } catch (e) {
+      undoStore.error = `Couldn't open the draft: ${errorMessage(e)}`;
+    }
+  }
+
   restoreDraft(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (draft) {

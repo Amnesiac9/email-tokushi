@@ -134,6 +134,11 @@ class MessageStore {
    * first, one copy each.
    */
   threads  = $state<Record<string, MessageSummary[]>>({});
+  /**
+   * Drafts in those conversations saved elsewhere (another device or app;
+   * drafts written here are in `draftStore`), by `threadKey`, newest first.
+   */
+  threadDrafts = $state<Record<string, MessageSummary[]>>({});
   /** Conversations expanded in the list (`threadKey`s). */
   expanded = new SvelteSet<string>();
   /** Messages whose remote images the user chose to show this session. */
@@ -215,6 +220,11 @@ class MessageStore {
     return this.withConversations(ids);
   }
 
+  /** Drafts in a message's conversation saved on another device or app, newest first. */
+  draftsOf(m: MessageSummary): MessageSummary[] {
+    return m.conversation_id ? (this.threadDrafts[threadKey(m)] ?? []) : [];
+  }
+
   /** A message's conversation, once loaded. */
   threadOf(m: MessageSummary): MessageSummary[] | undefined {
     return m.conversation_id ? this.threads[threadKey(m)] : undefined;
@@ -256,8 +266,12 @@ class MessageStore {
     if (!this.covers(accountId)) return;
     const key = threadKey({ account_id: accountId, conversation_id: conversationId });
     try {
-      const list = await api.listConversation(accountId, conversationId);
+      const [list, drafts] = await Promise.all([
+        api.listConversation(accountId, conversationId),
+        api.listConversationDrafts(accountId, conversationId),
+      ]);
       if (!this.covers(accountId)) return;
+      this.threadDrafts[key] = drafts;
       // One copy per message (Gmail keeps copies under several labels),
       // preferring the one in the list's folder.
       const byKey = new Map<string, MessageSummary>();
@@ -486,6 +500,7 @@ class MessageStore {
     this.olderError = null;
     if (this.unified || this.context?.accountId !== accountId) {
       this.threads = {};
+      this.threadDrafts = {};
       this.expanded.clear();
     }
     this.context = { accountId, folderId, query: this.currentQuery() };
@@ -498,6 +513,7 @@ class MessageStore {
   async loadUnified(sources: FolderRef[]) {
     if (!this.unified) {
       this.threads = {};
+      this.threadDrafts = {};
       this.expanded.clear();
     }
     this.context = { accountId: '', folderId: UNIFIED_FOLDER, sources, query: this.currentQuery() };
@@ -569,7 +585,11 @@ class MessageStore {
    * vanished on the server, so it isn't yanked away mid-read.
    */
   async refresh(accountId: string, folderId: string) {
-    if (!this.shows(accountId, folderId)) return;
+    if (!this.shows(accountId, folderId)) {
+      // A draft saved elsewhere arrived or went: the open conversations say so.
+      if (this.covers(accountId) && folderStore.findSpecial(accountId, 'Drafts')?.id === folderId) this.refreshThreads();
+      return;
+    }
     await this.reload();
   }
 
@@ -860,6 +880,7 @@ class MessageStore {
   clear() {
     this.clearSelection();
     this.threads = {};
+    this.threadDrafts = {};
     this.expanded.clear();
     this.searchText      = '';
     this.serverSearching = false;

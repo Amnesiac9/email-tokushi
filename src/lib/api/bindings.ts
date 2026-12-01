@@ -33,6 +33,13 @@ export const commands = {
 	listMessages: (accountId: string, folderId: string, query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_messages", { accountId, folderId, query, offset, limit }, options),
 	/**  Every cached message of a conversation (Sent included), newest first. */
 	listConversation: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation", { accountId, conversationId }, options),
+	/**  Drafts in a conversation saved elsewhere (another device or app), newest first. */
+	listConversationDrafts: (accountId: string, conversationId: string, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_conversation_drafts", { accountId, conversationId }, options),
+	/**
+	 *  Edit a draft saved elsewhere (another device or app) here: returns the
+	 *  local draft that now stands for it.
+	 */
+	editServerDraft: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<Draft>("edit_server_draft", { messageId }, options),
 	/**
 	 *  Mark every message in a folder read: the cache now, the server in the
 	 *  background (`mark_read_progress` events).
