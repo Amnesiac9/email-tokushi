@@ -2,12 +2,20 @@ name: CI
 
 # Only on PRs into main: main is protected and takes changes through PRs
 # with these checks passing, so a run after the merge would repeat the PR's.
+# Not while the PR is a draft: marking it ready for review runs them.
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A newer push to the PR replaces a run still going.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +44,7 @@ jobs:
           git diff --exit-code -- src/lib/api/bindings.ts THIRD-PARTY-NOTICES.md
 
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
