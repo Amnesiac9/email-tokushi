@@ -94,6 +94,7 @@
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
   ];
+  const takenOver = new Set();
   const body = m => m.html ?? `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
 
   // ── Calendar ───────────────────────────────────────────────────────────
@@ -278,8 +279,19 @@
       .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id !== 'drafts')
       .sort((a, b) => b.date.localeCompare(a.date)),
     list_conversation_drafts: ({ accountId, conversationId }) => messages
-      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id === 'drafts')
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id === 'drafts' && !takenOver.has(m.id))
       .sort((a, b) => b.date.localeCompare(a.date)),
+    // A draft from Drafts continued here: a local draft standing for it.
+    edit_server_draft: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      takenOver.add(m.id);
+      return {
+        id: `server-${m.id}`, account_id: m.account_id, reply_to_id: null, folder_id: null,
+        to_address: m.to_addresses, cc_address: m.cc_addresses, bcc_address: '', subject: m.subject,
+        body_html: body(m), body_text: m.preview, in_reply_to: m.conversation_id ? '<retro-2@kumo.example>' : null, is_html_capable: true,
+        attachments: [], created_at: m.date, updated_at: m.date,
+      };
+    },
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
     window_support: () => ({ tray: true, minimize_events: true }),

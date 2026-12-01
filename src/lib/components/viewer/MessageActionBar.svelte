@@ -10,16 +10,22 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { folderStore } from '$lib/stores/folders.svelte';
 
   /** The reading pane's actions: the chosen ones on the bar, the rest under "More". */
   let { message }: { message: MessageSummary } = $props();
 
+  /** A draft (in Drafts): Continue editing takes the place of Reply, Reply all and Forward. */
+  const isDraft = $derived(folderStore.findSpecial(message.account_id, 'Drafts')?.id === message.folder_id);
+  const REPLIES: ViewerActionId[] = ['reply', 'replyAll', 'forward'];
+  const offered = $derived(VIEWER_ACTIONS.filter(a => !(isDraft && REPLIES.includes(a.id))));
+
   const shown = $derived(
     settingsStore.general.viewerActions
-      .map(id => VIEWER_ACTIONS.find(a => a.id === id))
+      .map(id => offered.find(a => a.id === id))
       .filter((a): a is (typeof VIEWER_ACTIONS)[number] => !!a)
   );
-  const hidden = $derived(VIEWER_ACTIONS.filter(a => !settingsStore.general.viewerActions.includes(a.id)));
+  const hidden = $derived(offered.filter(a => !settingsStore.general.viewerActions.includes(a.id)));
 
   const flags = $derived(messageFlagsStore.getFlags(message.id));
   const replyDraft = $derived(draftStore.drafts.find(d => d.replyToId === message.id && d.kind === 'reply'));
@@ -81,6 +87,17 @@
 </script>
 
 <div class="action-bar" role="toolbar" aria-label="Message actions">
+  {#if isDraft}
+    <button
+      type="button"
+      class="action-btn wide draft"
+      title="Continue editing this draft"
+      onclick={() => draftStore.editServerDraft(message)}
+    >
+      <Icon name="draft" size={13} />
+      <span>Continue editing</span>
+    </button>
+  {/if}
   {#each shown as action (action.id)}
     {@const label = action.id === 'reply' && replyDraft ? 'Edit draft' : actionLabel(action.id, message)}
     <button

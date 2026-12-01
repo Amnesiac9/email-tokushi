@@ -11,7 +11,6 @@
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
-  import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { outboxStore } from '$lib/stores/outbox.svelte';
@@ -99,14 +98,6 @@
     return drafts.length > 1
       ? `${drafts.length} unsent drafts in this conversation, the latest saved ${when}.`
       : `An unsent draft in this conversation, saved ${when}.`;
-  }
-
-  /** Show the draft in its account's Drafts folder. */
-  async function viewDraft(d: MessageSummary) {
-    accountStore.activeAccountId = d.account_id;
-    folderStore.setActive(d.folder_id);
-    await messageStore.load(d.account_id, d.folder_id);
-    messageStore.select(d.id);
   }
 
   /** Open your reply, with its conversation expanded so it shows in the list. */
@@ -249,7 +240,7 @@
       <div class="replied-bar" title="Saved on another device or in another app">
         <Icon name="draft" size={13} />
         <span>{draftLabel(drafts)}</span>
-        <button class="replied-view" onclick={() => viewDraft(drafts[0])}>View draft</button>
+        <button class="replied-view" onclick={() => draftStore.editServerDraft(drafts[0])}>Continue editing</button>
       </div>
     {/if}
 

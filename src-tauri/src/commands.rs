@@ -277,6 +277,14 @@ pub async fn list_conversation_drafts(
     state.service.conversation_drafts(&account_id, &conversation_id).await
 }
 
+/// Edit a draft saved elsewhere (another device or app) here: returns the
+/// local draft that now stands for it.
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_server_draft(state: State<'_, AppState>, message_id: i64) -> Res<Draft> {
+    state.service.edit_server_draft(message_id).await
+}
+
 /// Full-text search of the account's cached mail across folders.
 #[tauri::command]
 #[specta::specta]

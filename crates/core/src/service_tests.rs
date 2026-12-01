@@ -794,3 +794,28 @@ fn attached_message_names_are_safe_file_names() {
     assert_eq!(eml_name("..."), "message.eml");
     assert_eq!(eml_name(&"x".repeat(200)).len(), 84);
 }
+
+#[tokio::test]
+async fn a_draft_saved_elsewhere_is_taken_over_once() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts"))];
+    let (service, _, id) = setup(FakeProvider::default(), &folders, "Drafts").await;
+    let images = std::collections::HashMap::from([("logo".to_string(), "data:image/png;base64,AAA".to_string())]);
+    let body = crate::types::MessageBody { html: Some(r#"<p>Hi</p><img src="cid:logo">"#.into()), text: None };
+    service.store().cache_body(id, &body, &images).await.unwrap();
+
+    let draft = service.edit_server_draft(id).await.unwrap();
+    assert_eq!(draft.subject, "Win a prize");
+    assert_eq!(draft.reply_to_id, None, "its quote is already in the body");
+    assert_eq!(draft.body_html.as_deref(), Some(r#"<p>Hi</p><img src="data:image/png;base64,AAA">"#));
+    assert_eq!(service.store().draft_with_remote("a", "1").await.unwrap(), Some(draft.id.clone()), "saves update its server copy");
+
+    let again = service.edit_server_draft(id).await.unwrap();
+    assert_eq!(again.id, draft.id);
+    assert_eq!(service.drafts("a").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn only_drafts_are_taken_over() {
+    let (service, _, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    assert!(service.edit_server_draft(id).await.is_err());
+}
