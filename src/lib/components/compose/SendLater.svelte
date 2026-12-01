@@ -7,7 +7,6 @@
   import { onMount, onDestroy } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import DateField from '$lib/components/calendar/fields/DateField.svelte';
-  import TimeField from '$lib/components/calendar/fields/TimeField.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { whenLabel, type Outgoing } from '$lib/stores/outbox.svelte';
 
@@ -62,13 +61,52 @@
   }
   const start = initial();
   let day  = $state(dayText(start));
-  let time = $state(`${pad(start.getHours())}:${pad(Math.floor(start.getMinutes() / 15) * 15)}`);
+  /** The time as typed: any minute ("8:07", "8:07 pm", "20:07", "807"). */
+  let timeText = $state(clockText(start.getHours() * 60 + start.getMinutes()));
+  const minutes = $derived(parseClock(timeText));
   const custom = $derived.by(() => {
+    if (minutes === null) return null;
     const [y, m, d] = day.split('-').map(Number);
-    const [h, min] = time.split(':').map(Number);
-    return new Date(y, m - 1, d, h, min);
+    return new Date(y, m - 1, d, Math.floor(minutes / 60), minutes % 60);
   });
-  const customPast = $derived(custom.getTime() <= Date.now());
+  /** Kept current while the panel is open, for "that time has passed". */
+  let now = $state(Date.now());
+  const customPast = $derived(!!custom && custom.getTime() <= now);
+
+  /** Minutes after midnight in the locale's format ("8:07 AM", "20:07"). */
+  function clockText(total: number): string {
+    return new Date(2000, 0, 1, Math.floor(total / 60), total % 60).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  /** A typed time of day as minutes after midnight, or null. */
+  function parseClock(text: string): number | null {
+    const t = text.trim().toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ');
+    const m = t.match(/^(\d{1,2})(?:[:h]?(\d{2}))? ?(am|pm|a|p)?$/);
+    if (!m) return null;
+    let h = Number(m[1]);
+    const min = m[2] ? Number(m[2]) : 0;
+    if (min > 59) return null;
+    if (m[3]) {
+      if (h < 1 || h > 12) return null;
+      h = (h % 12) + (m[3].startsWith('p') ? 12 : 0);
+    } else if (h > 23) {
+      return null;
+    }
+    return h * 60 + min;
+  }
+
+  /** Arrow keys move the time a minute (Shift: 15 minutes). */
+  function onTimeKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter' && custom && !customPast) {
+      e.preventDefault();
+      pick(custom);
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 15 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+    timeText = clockText((((minutes ?? 0) + step) % 1440 + 1440) % 1440);
+  }
 
   const outlook = $derived(accountStore.accounts.find(a => a.id === accountId)?.provider === 'outlook');
   const note = $derived.by(() => {
@@ -115,13 +153,17 @@
   }
 
   onMount(() => {
+    ticker = setInterval(() => (now = Date.now()), 15_000);
     reposition();
     requestAnimationFrame(reposition);
     document.addEventListener('mousedown', onDocMousedown);
     document.addEventListener('keydown', onDocKeydown, true);
   });
 
+  let ticker: ReturnType<typeof setInterval> | undefined;
+
   onDestroy(() => {
+    clearInterval(ticker);
     document.removeEventListener('mousedown', onDocMousedown);
     document.removeEventListener('keydown', onDocKeydown, true);
   });
@@ -170,14 +212,25 @@
   <div class="sl-heading">Pick a date and time</div>
   <div class="sl-custom" class:up={above}>
     <DateField label="Send on" value={day} onchange={(v) => (day = v)} />
-    <TimeField label="Send at" value={time} onchange={(v) => (time = v)} />
+    <input
+      class="sl-time"
+      class:invalid={minutes === null}
+      type="text"
+      aria-label="Send at"
+      title="Any time, e.g. 8:07 AM or 20:07 (↑ / ↓ change it by a minute)"
+      spellcheck="false"
+      autocomplete="off"
+      bind:value={timeText}
+      onkeydown={onTimeKeydown}
+      onblur={() => { if (minutes !== null) timeText = clockText(minutes); }}
+    />
   </div>
   <button
     type="button"
     class="sl-btn primary sl-schedule"
-    disabled={customPast}
-    title={customPast ? 'Pick a time that hasn’t passed' : undefined}
-    onclick={() => pick(custom)}
+    disabled={!custom || customPast}
+    title={!custom ? 'Type a time, e.g. 8:07 AM' : customPast ? 'Pick a time that hasn’t passed' : undefined}
+    onclick={() => custom && pick(custom)}
   >
     <Icon name="clock" size={12} /> {scheduled ? 'Change time' : 'Schedule'}
   </button>
@@ -248,6 +301,26 @@
     top: auto;
     bottom: calc(100% + 4px);
   }
+
+  .sl-time {
+    width: 96px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sl-time:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .sl-time.invalid { border-color: var(--color-error); }
 
   .sl-btn {
     display: inline-flex;
