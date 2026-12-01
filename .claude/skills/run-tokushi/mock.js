@@ -81,10 +81,17 @@
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
     msg('home', { name: 'Kai Rivera', address: 'kai@family.example' }, 'Dinner on Sunday', 60 * 30, 'Mum says 6 pm. Bring dessert?'),
+    // A fixed-width newsletter, wider than the reading pane (shrinks to fit).
+    msg('home', { name: 'Hoshi Books', address: 'news@hoshibooks.example' }, 'Winter reading list', 60 * 52, 'Twelve books for long evenings, picked by our staff.', {
+      html: `<table width="900" cellpadding="0" cellspacing="0" style="min-width: 900px; font-family: Georgia, serif; border-collapse: collapse"><tr>
+        <td colspan="3" style="background:#2d3e50; color:#fff; padding:28px; font-size:28px">Hoshi Books · Winter reading list</td></tr><tr>
+        ${['The Calendar Year', 'Snow Country Days', 'A Lantern in Kyoto'].map(t => `<td width="300" style="padding:20px; vertical-align:top; border:1px solid #ddd"><div style="height:120px; background:#c8a882"></div><h3>${t}</h3><p>Picked by our staff for long evenings. Read the first chapter on our site.</p></td>`).join('')}
+        </tr><tr><td colspan="3" style="padding:16px; text-align:right; color:#888">Unsubscribe at the far right edge →</td></tr></table>`,
+    }),
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
   ];
-  const body = m => `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
+  const body = m => m.html ?? `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
 
   // ── Calendar ───────────────────────────────────────────────────────────
   let evId = 1;
