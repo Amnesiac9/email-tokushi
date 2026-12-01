@@ -349,13 +349,16 @@
   --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", "Fira Code", monospace;
   --font-emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif;
 
-  --text-xs:   11px;
-  --text-sm:   12.5px;
-  --text-base: 14px;
-  --text-md:   15px;
-  --text-lg:   17px;
-  --text-xl:   20px;
-  --text-2xl:  24px;
+  /* Text size setting (Appearance → Text size; App.svelte sets it). */
+  --text-scale: 1;
+
+  --text-xs:   calc(11px * var(--text-scale));
+  --text-sm:   calc(12.5px * var(--text-scale));
+  --text-base: calc(14px * var(--text-scale));
+  --text-md:   calc(15px * var(--text-scale));
+  --text-lg:   calc(17px * var(--text-scale));
+  --text-xl:   calc(20px * var(--text-scale));
+  --text-2xl:  calc(24px * var(--text-scale));
 
   --weight-normal:   400;
   --weight-medium:   500;

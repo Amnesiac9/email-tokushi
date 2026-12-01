@@ -414,11 +414,11 @@
   }
 
   .dow {
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
   }
 
   .dnum {
-    font-size: 18px;
+    font-size: calc(18px * var(--text-scale));
     font-weight: 500;
     color: var(--text-primary);
   }
@@ -440,7 +440,7 @@
   }
 
   .allday-label {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--text-scale));
     color: var(--text-tertiary);
     text-align: right;
     padding: 6px 8px 0 0;
@@ -479,7 +479,7 @@
     position: absolute;
     right: 8px;
     transform: translateY(-50%);
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--text-scale));
     color: var(--text-tertiary);
     white-space: nowrap;
   }
@@ -558,7 +558,7 @@
     border-radius: 4px;
     background: color-mix(in srgb, var(--ev) 45%, var(--bg-base));
     box-shadow: var(--shadow-md);
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     font-weight: 600;
     color: var(--text-primary);
     pointer-events: none;
@@ -575,7 +575,7 @@
   }
 
   .ghost-time {
-    font-size: 11px;
+    font-size: calc(11px * var(--text-scale));
     font-weight: 400;
     color: var(--text-secondary);
   }
@@ -642,9 +642,9 @@
   }
 
   .ev-title {
-    font-size: 12px;
+    font-size: calc(12px * var(--text-scale));
     font-weight: 600;
-    line-height: 15px;
+    line-height: calc(15px * var(--text-scale));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -661,8 +661,8 @@
   }
 
   .ev-meta {
-    font-size: 11px;
-    line-height: 14px;
+    font-size: calc(11px * var(--text-scale));
+    line-height: calc(14px * var(--text-scale));
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;

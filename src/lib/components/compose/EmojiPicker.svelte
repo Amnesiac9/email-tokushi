@@ -2,6 +2,7 @@
   // Emoji panel for the editor: search, groups (tabs scroll to them),
   // recently used.  Clicking an emoji puts it in and keeps the panel open;
   // Enter in the search puts in the first match and closes it.
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { onMount, onDestroy, tick } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { loadEmoji, recentEmoji, rememberEmoji, searchEmoji, type Emoji, type EmojiGroup } from '$lib/emoji';
@@ -16,7 +17,8 @@
     onclose:  () => void;
   } = $props();
 
-  const WIDTH = 344;
+  // Wider with larger text (Appearance → Text size).
+  const WIDTH = $derived(Math.round(344 * settingsStore.general.textScale));
 
   let groups  = $state<EmojiGroup[]>([]);
   let failed  = $state(false);
@@ -275,7 +277,7 @@
     background: none;
     color: var(--text-secondary);
     font-family: var(--font-emoji);
-    font-size: 16px;
+    font-size: calc(16px * var(--text-scale));
     cursor: pointer;
     filter: grayscale(0.6);
     opacity: 0.75;
@@ -306,7 +308,7 @@
     padding: 7px 4px 4px;
     background: var(--bg-overlay);
     color: var(--text-tertiary);
-    font-size: 11px;
+    font-size: calc(11px * var(--text-scale));
     font-weight: var(--weight-semibold);
   }
 
@@ -325,7 +327,7 @@
     border-radius: 6px;
     background: none;
     font-family: var(--font-emoji);
-    font-size: 22px;
+    font-size: calc(22px * var(--text-scale));
     line-height: 1;
     cursor: pointer;
   }
@@ -356,7 +358,7 @@
 
   .ep-footer-emoji {
     font-family: var(--font-emoji);
-    font-size: 20px;
+    font-size: calc(20px * var(--text-scale));
   }
 
   .ep-footer-name {
