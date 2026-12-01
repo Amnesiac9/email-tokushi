@@ -237,6 +237,10 @@ pub struct OutgoingInput {
     /// When to send (UTC, RFC 3339); now when absent or past.  Until then
     /// the message waits in the outbox and can be taken back.
     pub send_at:     Option<String>,
+    /// Chosen with Send later (rather than the account's short delay): the
+    /// server holds it where it can.
+    #[serde(default)]
+    pub scheduled:   bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -266,6 +270,11 @@ pub struct OutboxItem {
     pub preview:     String,
     /// When it goes (UTC, RFC 3339).
     pub send_at:     String,
+    /// Chosen with Send later.
+    pub scheduled:   bool,
+    /// The server holds it and sends it itself (Outlook), so it goes even
+    /// while Tokushi isn't running.
+    pub on_server:   bool,
     pub status:      OutboxStatus,
     /// Why it failed.
     pub error:       Option<crate::error::ApiError>,

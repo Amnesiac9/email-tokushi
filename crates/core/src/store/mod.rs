@@ -19,6 +19,7 @@ use sqlx::SqlitePool;
 
 pub use calendars::utc_text;
 pub use messages::{CachedMessage, PrunedFolder};
+pub use outbox::OutboxEntry;
 
 #[derive(Clone)]
 pub struct Store {

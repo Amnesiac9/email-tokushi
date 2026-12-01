@@ -185,7 +185,7 @@
     const wait = Math.max(0, Date.parse(item.send_at) - Date.now());
     item.timer = setTimeout(() => {
       item.status = 'sending';
-      const { timer, ...shown } = item;
+      const { timer, message: _, ...shown } = item;
       window.__emit({ type: 'outbox_changed', item: { ...shown } });
       setTimeout(() => {
         outbox.delete(item.id);
@@ -216,10 +216,29 @@
         is_reply: !!message.in_reply_to, to_address: message.to_address, subject: message.subject,
         preview: message.body_text.replace(/\s+/g, ' ').trim().slice(0, 200),
         send_at: message.send_at ?? new Date().toISOString(), status: 'queued', error: null,
+        scheduled: !!message.scheduled, on_server: false,
       };
       outbox.set(item.id, item);
+      item.message = message;
       sendLater(item, message);
-      const { timer, ...shown } = item;
+      // Outlook holds scheduled mail on its server.
+      if (item.scheduled && accounts.find(a => a.id === message.account_id)?.provider === 'outlook') {
+        setTimeout(() => {
+          item.on_server = true;
+          const { timer, message: _, ...shown } = item;
+          window.__emit({ type: 'outbox_changed', item: shown });
+        }, 600);
+      }
+      const { timer, message: _, ...shown } = item;
+      return shown;
+    },
+    reschedule_send: ({ id, sendAt }) => {
+      const item = outbox.get(id);
+      if (!item || item.status !== 'queued') return null;
+      clearTimeout(item.timer);
+      Object.assign(item, { send_at: sendAt, on_server: false });
+      sendLater(item, item.message);
+      const { timer, message: _, ...shown } = item;
       return shown;
     },
     cancel_send: ({ id }) => {

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
   import QuotePreview from './QuotePreview.svelte';
+  import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -16,6 +17,9 @@
     ? `Send (Ctrl+Enter): it waits ${sendDelay < 60 ? `${sendDelay} seconds` : sendDelay === 60 ? '1 minute' : `${sendDelay / 60} minutes`}, so you can cancel it`
     : 'Send (Ctrl+Enter)');
   const titleIcon = $derived(draft.kind === 'reply' ? 'reply' : draft.kind === 'forward' ? 'forward' : 'draft');
+
+  let showSendLater = $state(false);
+  let sendLaterBtn  = $state<HTMLButtonElement | null>(null);
 
   // Cc / Bcc rows: shown when they have something, or when asked for.
   let showCc  = $state(false);
@@ -125,15 +129,29 @@
 
     <span class="reply-header-gap"></span>
 
-    <button
-      class="reply-send-btn"
-      disabled={(draft.attaching ?? 0) > 0}
-      title={(draft.attaching ?? 0) > 0 ? 'Waiting for attachments…' : sendTitle}
-      onclick={() => draftStore.send()}
-    >
-      <Icon name="send" size={13} />
-      Send
-    </button>
+    <div class="reply-send-group">
+      <button
+        class="reply-send-btn"
+        disabled={(draft.attaching ?? 0) > 0}
+        title={(draft.attaching ?? 0) > 0 ? 'Waiting for attachments…' : sendTitle}
+        onclick={() => draftStore.send()}
+      >
+        <Icon name="send" size={13} />
+        Send
+      </button>
+      <button
+        bind:this={sendLaterBtn}
+        class="reply-send-btn reply-send-more"
+        class:open={showSendLater}
+        disabled={(draft.attaching ?? 0) > 0}
+        title="Send later"
+        aria-label="Send later"
+        aria-expanded={showSendLater}
+        onclick={() => (showSendLater = !showSendLater)}
+      >
+        <Icon name="arrowDown" size={12} strokeWidth={2.5} />
+      </button>
+    </div>
     <button
       class="toolbar-btn"
       onclick={() => draftStore.toggleFullscreen()}
@@ -282,6 +300,15 @@
   </div>
 
 </div>
+
+{#if showSendLater && sendLaterBtn}
+  <SendLater
+    anchorEl={sendLaterBtn}
+    accountId={draft.accountId}
+    onpick={(at) => draftStore.send(at)}
+    onclose={() => (showSendLater = false)}
+  />
+{/if}
 
 <style>
   .reply-pane {
@@ -602,6 +629,30 @@
   }
 
   .reply-send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* Send | ▾ (Send later) */
+  .reply-send-group {
+    display: flex;
+    flex-shrink: 0;
+  }
+
+  .reply-send-group .reply-send-btn:first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .reply-send-more {
+    margin-left: -1px;
+    padding: 5px 6px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .reply-send-more.open {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: var(--accent);
+  }
 
   /* ── Modal ── */
   :global(.modal-btn) {

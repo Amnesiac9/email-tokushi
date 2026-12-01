@@ -7,7 +7,7 @@
   import { formatListDate, senderName } from '$lib/messageList';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { messageMenu } from '$lib/menus';
-  import { outboxStore, outgoingKey, type Outgoing } from '$lib/stores/outbox.svelte';
+  import { isScheduled, outboxStore, outgoingKey, whenLabel, type Outgoing } from '$lib/stores/outbox.svelte';
   import { cancelSend } from '$lib/draftActions';
 
   let {
@@ -29,6 +29,7 @@
   function status(o: Outgoing): string {
     switch (o.item.status) {
       case 'queued': {
+        if (isScheduled(o)) return 'Scheduled';
         const left = outboxStore.secondsLeft(o);
         return left > 0 ? `Sending in ${left} s` : 'Sending…';
       }
@@ -53,12 +54,14 @@
       <span class="thread-sender">
         You
         <span class="thread-folder thread-status {o.item.status}">{status(o)}</span>
-        {#if o.item.status === 'queued' && outboxStore.secondsLeft(o) > 0}
+        {#if isScheduled(o)}
+          <button type="button" class="thread-cancel" disabled={o.cancelling} title="Don't send it yet: back to a draft" onclick={() => cancelSend(o)}>Edit</button>
+        {:else if o.item.status === 'queued' && outboxStore.secondsLeft(o) > 0}
           <button type="button" class="thread-cancel" disabled={o.cancelling} onclick={() => cancelSend(o)}>Cancel</button>
         {/if}
       </span>
       <span class="thread-time" title={new Date(o.item.send_at).toLocaleString()}>
-        {formatListDate(o.item.send_at, settingsStore.general.dateFormat, clock.today)}
+        {isScheduled(o) ? whenLabel(o.item.send_at) : formatListDate(o.item.send_at, settingsStore.general.dateFormat, clock.today)}
       </span>
       <span class="thread-preview">{o.item.preview}</span>
     </div>

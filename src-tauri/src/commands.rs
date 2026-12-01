@@ -559,6 +559,14 @@ pub async fn cancel_send(state: State<'_, AppState>, id: String) -> Res<bool> {
     state.service.cancel_send(&id).await
 }
 
+/// Send a queued message at another time (now: send it now); `null` when
+/// it's too late to change.
+#[tauri::command]
+#[specta::specta]
+pub async fn reschedule_send(state: State<'_, AppState>, id: String, send_at: String) -> Res<Option<OutboxItem>> {
+    state.service.reschedule_send(&id, &send_at).await
+}
+
 /// Messages waiting in the outbox or being sent.
 #[tauri::command]
 #[specta::specta]

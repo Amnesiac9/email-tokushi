@@ -120,6 +120,11 @@ export const commands = {
 	sendMessage: (message: OutgoingInput, options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem>("send_message", { message }, options),
 	/**  Take back a queued message; `false` when it's already being sent. */
 	cancelSend: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_send", { id }, options),
+	/**
+	 *  Send a queued message at another time (now: send it now); `null` when
+	 *  it's too late to change.
+	 */
+	rescheduleSend: (id: string, sendAt: string, options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem | null>("reschedule_send", { id, sendAt }, options),
 	/**  Messages waiting in the outbox or being sent. */
 	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem[]>("list_outbox", undefined, options),
 	getAllPrefs: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: Value }>("get_all_prefs", undefined, options),
@@ -689,6 +694,13 @@ export type OutboxItem = {
 	preview: string,
 	/**  When it goes (UTC, RFC 3339). */
 	send_at: string,
+	/**  Chosen with Send later. */
+	scheduled: boolean,
+	/**
+	 *  The server holds it and sends it itself (Outlook), so it goes even
+	 *  while Tokushi isn't running.
+	 */
+	on_server: boolean,
 	status: OutboxStatus,
 	/**  Why it failed. */
 	error: ApiError | null,
@@ -726,6 +738,11 @@ export type OutgoingInput = {
 	 *  the message waits in the outbox and can be taken back.
 	 */
 	send_at: string | null,
+	/**
+	 *  Chosen with Send later (rather than the account's short delay): the
+	 *  server holds it where it can.
+	 */
+	scheduled?: boolean,
 };
 
 /**

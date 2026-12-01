@@ -3,7 +3,7 @@
 // comes back with the error).  Shown in toasts (OutboxToasts) and, for
 // replies, in their conversation in the list (ThreadMessages).
 
-import { api, BackendError, type ApiError, type MessageSummary, type OutboxItem, type OutgoingInput } from '$lib/api';
+import { api, BackendError, errorMessage, type ApiError, type MessageSummary, type OutboxItem, type OutgoingInput } from '$lib/api';
 import type { Draft } from '$lib/stores/draft.svelte';
 
 export interface Outgoing {
@@ -15,6 +15,8 @@ export interface Outgoing {
   queuedAt:    number;
   /** When it was sent (ms). */
   sentAt?:     number;
+  /** Scheduled in this session: "Scheduled for …" shows until then (ms). */
+  announceUntil?: number;
   cancelling?: boolean;
   /** Its toast was closed. */
   dismissed?:  boolean;
@@ -22,6 +24,8 @@ export interface Outgoing {
 
 /** How long "Sent" shows in a toast. */
 const SENT_TOAST_MS = 3000;
+/** How long "Scheduled for …" shows in a toast. */
+const SCHEDULED_TOAST_MS = 8000;
 /** How long a sent reply stands in for the server's copy in its conversation. */
 const STAND_IN_MS = 3 * 60_000;
 /** A server copy dated this much before the send still counts as it (clock skew). */
@@ -36,6 +40,24 @@ export function sendProblem(error: ApiError | null): string {
   return "It wasn't sent.";
 }
 
+/** When a scheduled message goes: "Tomorrow, 8:00 AM", "Tue, 8:00 AM", "Dec 9, 8:00 AM". */
+export function whenLabel(iso: string, now = new Date()): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(now)) / 86_400_000);
+  if (days === 0) return `Today, ${time}`;
+  if (days === 1) return `Tomorrow, ${time}`;
+  if (days > 1 && days < 7) return `${at.toLocaleDateString([], { weekday: 'short' })}, ${time}`;
+  const year = at.getFullYear() === now.getFullYear() ? undefined : 'numeric';
+  return `${at.toLocaleDateString([], { month: 'short', day: 'numeric', year })}, ${time}`;
+}
+
+/** Whether an entry waits for a time chosen with Send later. */
+export function isScheduled(o: Outgoing): boolean {
+  return o.item.scheduled && o.item.status === 'queued';
+}
+
 /** The key the list and toasts use for an entry. */
 export function outgoingKey(o: Outgoing): string {
   return o.item.draft_id ?? o.item.id;
@@ -45,6 +67,8 @@ class OutboxStore {
   list = $state<Outgoing[]>([]);
   /** Ticks while something counts down or was just sent. */
   now  = $state(Date.now());
+  /** A cancel or a change of time that failed (shown until closed). */
+  problem = $state<string | null>(null);
 
   private ticker: ReturnType<typeof setInterval> | null = null;
   /** `send_message` calls in flight, by draft id (Cancel may need their id). */
@@ -52,10 +76,18 @@ class OutboxStore {
   private returnDraft: ((o: Outgoing) => void | Promise<void>) | null = null;
   private started = false;
 
-  /** Entries with a toast: counting down, sending, just sent, or failed (until closed). */
-  toasts = $derived(this.list.filter(o => !o.dismissed && (
-    o.item.status !== 'sent' || this.now - (o.sentAt ?? 0) < SENT_TOAST_MS
-  )));
+  /**
+   * Entries with a toast: counting down, just scheduled, sending, just
+   * sent, or failed (until closed).
+   */
+  toasts = $derived(this.list.filter(o => {
+    if (o.dismissed) return false;
+    if (isScheduled(o)) return this.now < (o.announceUntil ?? 0);
+    return o.item.status !== 'sent' || this.now - (o.sentAt ?? 0) < SENT_TOAST_MS;
+  }));
+
+  /** Messages waiting for a time chosen with Send later, soonest first. */
+  scheduled = $derived(this.list.filter(isScheduled).sort((a, b) => a.item.send_at.localeCompare(b.item.send_at)));
 
   /** Where cancelled and failed messages' drafts go back to (the draft store). */
   onReturn(cb: (o: Outgoing) => void | Promise<void>) {
@@ -88,11 +120,16 @@ class OutboxStore {
       subject:     input.subject,
       preview:     input.body_text.replace(/\s+/g, ' ').trim().slice(0, 200),
       send_at:     input.send_at ?? new Date().toISOString(),
+      scheduled:   !!input.scheduled,
+      on_server:   false,
       status:      'queued',
       error:       null,
     };
     // A new try replaces a failed one.
-    this.list = [...this.list.filter(o => o.item.draft_id !== draft.id), { item: standIn, draft, queuedAt: Date.now() }];
+    const queuedAt = Date.now();
+    this.list = [...this.list.filter(o => o.item.draft_id !== draft.id), {
+      item: standIn, draft, queuedAt, announceUntil: standIn.scheduled ? queuedAt + SCHEDULED_TOAST_MS : undefined,
+    }];
     this.tick();
     const call = api.sendMessage(input).catch(e => {
       this.apply({ ...standIn, status: 'failed', error: apiError(e) });
@@ -116,7 +153,25 @@ class OutboxStore {
       await this.returnDraft?.(o);
       return true;
     } catch (e) {
-      console.error('[outbox] cancel failed:', e);
+      this.problem = `Couldn't take back "${o.item.subject || '(no subject)'}": ${errorMessage(e)}`;
+      return false;
+    } finally {
+      o.cancelling = false;
+    }
+  }
+
+  /** Send a waiting message at another time; `false` when it's too late. */
+  async reschedule(o: Outgoing, at: Date): Promise<boolean> {
+    if (o.item.status !== 'queued' || o.cancelling) return false;
+    o.cancelling = true;
+    try {
+      const id = o.item.id || (await this.calls.get(o.item.draft_id ?? ''))?.id;
+      const item = id ? await api.rescheduleSend(id, at.toISOString()) : null;
+      if (!item) return false;
+      this.apply(item);
+      return true;
+    } catch (e) {
+      this.problem = `Couldn't change when "${o.item.subject || '(no subject)'}" goes: ${errorMessage(e)}`;
       return false;
     } finally {
       o.cancelling = false;
@@ -189,7 +244,8 @@ class OutboxStore {
     this.ticker = setInterval(() => {
       this.now = Date.now();
       const busy = this.list.some(o =>
-        o.item.status === 'queued' || o.item.status === 'sending'
+        (o.item.status === 'queued' && (!o.item.scheduled || this.now < (o.announceUntil ?? 0)))
+        || o.item.status === 'sending'
         || (o.item.status === 'sent' && this.now - (o.sentAt ?? 0) < SENT_TOAST_MS));
       if (!busy && this.ticker) {
         clearInterval(this.ticker);

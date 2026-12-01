@@ -2,8 +2,9 @@
   // Sending, at the bottom of the window: the countdown before a delayed
   // send (with Cancel, which reopens the draft), sending, sent, and failures.
   import Icon from '../ui/Icon.svelte';
-  import { outboxStore, outgoingKey, sendProblem, type Outgoing } from '$lib/stores/outbox.svelte';
+  import { isScheduled, outboxStore, outgoingKey, sendProblem, whenLabel, type Outgoing } from '$lib/stores/outbox.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
+  import { accountStore } from '$lib/stores/accounts.svelte';
   import { cancelSend, openDraft } from '$lib/draftActions';
 
   const R = 9;
@@ -13,6 +14,11 @@
     return draftStore.drafts.find(d => d.id === o.item.draft_id);
   }
 
+  /** Outlook holds scheduled mail on its server; elsewhere Tokushi has to be running. */
+  function heldByOutlook(o: Outgoing): boolean {
+    return o.item.on_server || accountStore.accounts.find(a => a.id === o.item.account_id)?.provider === 'outlook';
+  }
+
   function openFailed(o: Outgoing) {
     const draft = draftOf(o);
     if (draft) openDraft(draft);
@@ -20,11 +26,36 @@
   }
 </script>
 
-{#if outboxStore.toasts.length}
+{#if outboxStore.toasts.length || outboxStore.problem}
   <div class="outbox" role="region" aria-label="Sending">
+    {#if outboxStore.problem}
+      <div class="ob failed" role="alert">
+        <span class="ob-icon"><Icon name="alert" size={16} /></span>
+        <div class="ob-text"><span class="ob-wrap">{outboxStore.problem}</span></div>
+        <button class="ob-x" aria-label="Close" title="Close" onclick={() => (outboxStore.problem = null)}>
+          <Icon name="close" size={12} strokeWidth={2.5} />
+        </button>
+      </div>
+    {/if}
     {#each outboxStore.toasts as o (outgoingKey(o))}
       {@const status = o.item.status}
-      {@const left = status === 'queued' ? outboxStore.secondsLeft(o) : 0}
+      {@const scheduled = isScheduled(o)}
+      {@const left = status === 'queued' && !scheduled ? outboxStore.secondsLeft(o) : 0}
+      {#if scheduled}
+        <div class="ob" role="status">
+          <span class="ob-icon"><Icon name="clock" size={16} /></span>
+          <div class="ob-text">
+            <span class="ob-state">Scheduled for {whenLabel(o.item.send_at)}</span>
+            <span class="ob-subject">{o.item.subject.trim() || '(no subject)'}</span>
+            <span class="ob-note" class:warn={!heldByOutlook(o)}>
+              {heldByOutlook(o)
+                ? 'Outlook sends it then, even if Tokushi is closed.'
+                : 'Tokushi sends it then, so it has to be running (the tray is fine).'}
+            </span>
+          </div>
+          <button class="ob-btn" disabled={o.cancelling} onclick={() => cancelSend(o)}>Undo</button>
+        </div>
+      {:else}
       <div class="ob" class:failed={status === 'failed'} role={status === 'failed' ? 'alert' : 'status'}>
         <span class="ob-icon" class:sent={status === 'sent'}>
           {#if left > 0}
@@ -80,6 +111,7 @@
           </button>
         {/if}
       </div>
+      {/if}
     {/each}
   </div>
 {/if}
@@ -88,7 +120,8 @@
   .outbox {
     position: fixed;
     left: 50%;
-    bottom: 16px;
+    /* Clear of the draft tabs along the bottom of the reading pane. */
+    bottom: 44px;
     z-index: 450;
     width: min(380px, calc(100vw - 32px));
     transform: translateX(-50%);
@@ -187,6 +220,15 @@
   }
 
   .ob-error { color: var(--color-error); }
+
+  .ob-note {
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+  }
+
+  .ob-note.warn { color: var(--color-warning); }
+
+  .ob-wrap { line-height: 1.4; }
 
   .ob-btn {
     flex-shrink: 0;

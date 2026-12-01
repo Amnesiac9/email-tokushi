@@ -12,6 +12,7 @@
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
+  import { outboxStore } from '$lib/stores/outbox.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import { emailDocument } from '$lib/emailHtml';
   import type { MessageSummary } from '$lib/api';
@@ -307,8 +308,8 @@
     </div>
   {/if}
 
-  <!-- Draft tabs: visible whenever there are any drafts in the store -->
-  {#if draftStore.drafts.length > 0}
+  <!-- Draft tabs: visible whenever there are drafts or scheduled mail -->
+  {#if draftStore.drafts.length > 0 || outboxStore.scheduled.length > 0}
     <DraftTabs />
   {/if}
 </div>

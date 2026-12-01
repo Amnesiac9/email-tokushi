@@ -1,6 +1,6 @@
 import {
   api, errorMessage,
-  type Draft as DraftRow, type DraftAttachment, type MessageSummary, type OutgoingInput,
+  type Draft as DraftRow, type DraftAttachment, type DraftInput, type MessageSummary, type OutgoingInput,
 } from '$lib/api';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { outboxStore, sendProblem, type Outgoing } from '$lib/stores/outbox.svelte';
@@ -131,6 +131,24 @@ function fromRow(r: DraftRow): Draft {
     plainTextWarningShown: false,
     savedAt:               Date.now(),
     isDirty:               false,
+  };
+}
+
+/** What the backend saves for a draft. */
+function draftInput(draft: Draft): DraftInput {
+  return {
+    id:              draft.id,
+    account_id:      draft.accountId,
+    reply_to_id:     draft.replyToId,
+    folder_id:       draft.folderId,
+    to_address:      draft.toAddress,
+    cc_address:      draft.ccAddress,
+    bcc_address:     draft.bccAddress,
+    subject:         draft.subject,
+    body_html:       draft.bodyHtml || null,
+    body_text:       draft.bodyText,
+    in_reply_to:     draft.inReplyTo,
+    is_html_capable: draft.isHtmlCapable,
   };
 }
 
@@ -456,20 +474,7 @@ class DraftStore {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
 
-    await api.saveDraft({
-      id:              draft.id,
-      account_id:      draft.accountId,
-      reply_to_id:     draft.replyToId,
-      folder_id:       draft.folderId,
-      to_address:      draft.toAddress,
-      cc_address:      draft.ccAddress,
-      bcc_address:     draft.bccAddress,
-      subject:         draft.subject,
-      body_html:       draft.bodyHtml || null,
-      body_text:       draft.bodyText,
-      in_reply_to:     draft.inReplyTo,
-      is_html_capable: draft.isHtmlCapable,
-    });
+    await api.saveDraft(draftInput(draft));
 
     draft.isDirty = false;
     draft.savedAt = Date.now();
@@ -580,9 +585,10 @@ class DraftStore {
 
   /**
    * Send the open draft from its own account: the compose pane closes and
-   * the outbox takes it (after the account's delay, if it has one).
+   * the outbox takes it, to send after the account's delay (if it has one)
+   * or, with `at` (Send later), at that time.
    */
-  send() {
+  async send(at?: Date) {
     const draft = this.activeDraft;
     if (!draft || (draft.attaching ?? 0) > 0) return;
     if (![draft.toAddress, draft.ccAddress, draft.bccAddress].some(a => a.trim())) {
@@ -602,7 +608,8 @@ class DraftStore {
       in_reply_to: draft.inReplyTo,
       reply_to_id: draft.replyToId,
       draft_id:    draft.id,
-      send_at:     delay > 0 ? new Date(Date.now() + delay * 1000).toISOString() : null,
+      send_at:     at ? at.toISOString() : delay > 0 ? new Date(Date.now() + delay * 1000).toISOString() : null,
+      scheduled:   !!at,
     };
     const sent: Draft = { ...$state.snapshot(draft), sendError: null, sendErrorDetail: null };
 
@@ -612,7 +619,10 @@ class DraftStore {
     this.activeDraftId    = null;
     this.composeFullscreen = false;
 
-    outboxStore.send(sent, input);
+    // Scheduled mail can wait past a restart: what Edit brings back then
+    // is the saved draft, so save it as sent.
+    if (at) await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before scheduling failed:', e));
+    await outboxStore.send(sent, input);
   }
 
   clearSendError(id: string) {

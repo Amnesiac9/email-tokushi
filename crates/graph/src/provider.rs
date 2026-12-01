@@ -19,8 +19,8 @@ use tokushi_core::{ErrorKind, MailError};
 use crate::calendar::GraphCalendar;
 use crate::client::{get, segment, url_with, GraphClient, GraphError, GraphGet, MAX_CONCURRENT};
 use crate::model::{
-    file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
-    unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, MESSAGE_SELECT, PINNED_TIME,
+    deferred_send_patch, has_deferred_send, file_attachment_json, hex_to_preset, inline_attachment_json, odata_string, outgoing_json, path_segment, preset_to_hex, renew_time_patch,
+    unused_name, Attachment, GraphMessage, ItemBody, MailFolder, OutlookCategory, Page, DEFERRED_SEND_TIME, MESSAGE_SELECT, PINNED_TIME,
 };
 use crate::sync;
 
@@ -849,6 +849,56 @@ impl MailProvider for GraphProvider {
     /// Calendars share this client (and its request limit).
     fn calendar(&self) -> Option<Arc<dyn tokushi_core::calendar::CalendarProvider>> {
         Some(Arc::new(GraphCalendar::new(self.client.clone())))
+    }
+
+    fn can_schedule(&self) -> bool {
+        true
+    }
+
+    /// The draft gets a send time (`PidTagDeferredSendTime`) and is sent:
+    /// Outlook holds it until then.  The time is read back first, since a
+    /// draft sent without it would go at once.
+    async fn schedule(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>, at: &str) -> Result<String> {
+        let mut id = None;
+        if let Some(existing) = draft_remote_id {
+            if self.update_draft(existing, msg).await.map_err(send_error)? {
+                self.attach_inline_images(existing, &msg.inline_images).await;
+                id = Some(existing.to_string());
+            }
+        }
+        let id = match id {
+            Some(id) => id,
+            None => self.create_draft(msg).await.map_err(send_error)?,
+        };
+        let url = format!("/me/messages/{}", segment(&id));
+        self.client.patch(&url, &deferred_send_patch(at)).await.map_err(send_error)?;
+        let expand = format!("singleValueExtendedProperties($filter=id eq '{DEFERRED_SEND_TIME}')");
+        let check = self.client.get_value(&url_with(&url, &[("$select", "id"), ("$expand", &expand)]), &[]).await?;
+        if !has_deferred_send(&check) {
+            return Err(anyhow!(MailError::Invalid("Outlook didn't keep the send time, so the message wasn't sent".into())));
+        }
+        self.send_draft(&id).await?;
+        Ok(id)
+    }
+
+    /// Deleted while it still waits (in the Outbox); one already in Sent
+    /// Items, or gone, went.
+    async fn unschedule(&self, remote_id: &str) -> Result<bool> {
+        let url = format!("/me/messages/{}", segment(remote_id));
+        let message = match self.client.get_value(&url_with(&url, &[("$select", "parentFolderId")]), &[]).await {
+            Ok(v) => v,
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let sent = self.client.get_value("/me/mailFolders/sentitems?$select=id", &[]).await?;
+        if message["parentFolderId"].as_str().is_none() || message["parentFolderId"] == sent["id"] {
+            return Ok(false);
+        }
+        match self.client.delete(&url).await {
+            Ok(()) => Ok(true),
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {

@@ -1,12 +1,22 @@
 <script lang="ts">
   import Modal from '$lib/components/ui/Modal.svelte';
+  import SendLater from './SendLater.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
-  import { openDraft } from '$lib/draftActions';
+  import { outboxStore, outgoingKey, whenLabel } from '$lib/stores/outbox.svelte';
+  import { cancelSend, openDraft } from '$lib/draftActions';
 
   function truncate(s: string, max = 28): string {
     return s.length <= max ? s : s.slice(0, max - 1) + '…';
   }
 
+  /** The scheduled message whose panel is open, and its tab. */
+  let managing = $state<{ key: string; el: HTMLElement } | null>(null);
+  const managed = $derived(managing ? outboxStore.scheduled.find(o => outgoingKey(o) === managing!.key) ?? null : null);
+
+  function manage(key: string, el: HTMLElement) {
+    managing = managing?.key === key ? null : { key, el };
+  }
 </script>
 
 <!-- Thin tab bar — visible when there are any drafts (backgrounded or active) -->
@@ -59,8 +69,38 @@
         </button>
       </div>
     {/each}
+    {#each outboxStore.scheduled as o (outgoingKey(o))}
+      {@const key = outgoingKey(o)}
+      <div
+        class="draft-tab scheduled"
+        class:active={managing?.key === key}
+        role="button"
+        tabindex="0"
+        onclick={(e) => manage(key, e.currentTarget)}
+        onkeydown={(e) => e.key === 'Enter' && manage(key, e.currentTarget)}
+        title={o.item.on_server
+          ? `${o.item.subject || '(no subject)'}: Outlook sends it ${whenLabel(o.item.send_at)}, even if Tokushi is closed`
+          : `${o.item.subject || '(no subject)'}: Tokushi sends it ${whenLabel(o.item.send_at)} if it's running then`}
+      >
+        <Icon name="clock" size={11} />
+        <span class="draft-tab-when">{whenLabel(o.item.send_at)}</span>
+        <span class="draft-tab-subject">{truncate(o.item.subject || '(no subject)', 22)}</span>
+      </div>
+    {/each}
   </div>
 </div>
+
+{#if managed && managing}
+  <SendLater
+    anchorEl={managing.el}
+    accountId={managed.item.account_id}
+    scheduled={managed}
+    onpick={(at) => outboxStore.reschedule(managed, at)}
+    onsendnow={() => outboxStore.reschedule(managed, new Date())}
+    onedit={() => cancelSend(managed)}
+    onclose={() => (managing = null)}
+  />
+{/if}
 
 <!-- ── Save / Discard dialog ──────────────────────────────────────────────────── -->
 {#if draftStore.showCloseDialog}
@@ -168,6 +208,15 @@
     max-width: 160px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .draft-tab.scheduled {
+    border-style: dashed;
+  }
+
+  .draft-tab-when {
+    color: var(--accent);
+    font-weight: var(--weight-semibold);
   }
 
   /* Unsaved-changes dot */

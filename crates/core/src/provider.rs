@@ -411,6 +411,25 @@ pub trait MailProvider: Send + Sync {
     /// sent (from `save_draft`), which providers may send directly.
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
 
+    /// Whether the server can hold a message and send it later itself
+    /// ([`Self::schedule`]), so it goes even while Tokushi isn't running.
+    fn can_schedule(&self) -> bool {
+        false
+    }
+
+    /// Hand `msg` to the server to send at `at` (UTC, RFC 3339).  Returns
+    /// the server's id for it, for [`Self::unschedule`].
+    async fn schedule(&self, _msg: &OutgoingMessage, _draft_remote_id: Option<&str>, _at: &str) -> Result<String> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
+
+    /// Take back a message [`Self::schedule`] handed over: `true` if it was
+    /// still waiting (it's deleted from the server), `false` if it already
+    /// went.
+    async fn unschedule(&self, _remote_id: &str) -> Result<bool> {
+        Err(anyhow::anyhow!(crate::MailError::Invalid("This account can't schedule mail on the server".into())))
+    }
+
     /// Search the server, including mail outside the cached window.  Returns
     /// `(folder_id, message)` hits, or `None` if the provider can't search.
     async fn search(&self, _text: &str) -> Result<Option<Vec<(String, RemoteMessage)>>> {
