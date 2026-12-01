@@ -116,8 +116,12 @@ export const commands = {
 	loadDrafts: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Draft[]>("load_drafts", { accountId }, options),
 	saveDraft: (draft: DraftInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_draft", { draft }, options),
 	deleteDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_draft", { accountId, id }, options),
-	/**  Send a message; returns the outbox id. */
-	sendMessage: (message: OutgoingInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("send_message", { message }, options),
+	/**  Queue a message in the outbox (it goes at `message.send_at`). */
+	sendMessage: (message: OutgoingInput, options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem>("send_message", { message }, options),
+	/**  Take back a queued message; `false` when it's already being sent. */
+	cancelSend: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_send", { id }, options),
+	/**  Messages waiting in the outbox or being sent. */
+	listOutbox: (options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem[]>("list_outbox", undefined, options),
 	getAllPrefs: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: Value }>("get_all_prefs", undefined, options),
 	setPref: (key: string, value: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_pref", { key, value }, options),
 	listMessageTags: (options?: InvokeOptions) => __TAURI_INVOKE<MessageTags[]>("list_message_tags", undefined, options),
@@ -341,7 +345,9 @@ export type CoreEvent =
 /**  An account's cached calendars or events changed. */
 { type: "calendar_changed"; account_id: string } | 
 /**  Event reminders came due (each once). */
-{ type: "reminders"; reminders: ReminderNotice[] };
+{ type: "reminders"; reminders: ReminderNotice[] } | 
+/**  A message in the outbox started sending, was sent, or failed. */
+{ type: "outbox_changed"; item: OutboxItem };
 
 export type DayOfWeek = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 
@@ -668,6 +674,32 @@ export type OpenRequest = {
 	event_start?: string | null,
 };
 
+/**  A message in the outbox (see `MailService::send`). */
+export type OutboxItem = {
+	id: string,
+	account_id: string,
+	draft_id: string | null,
+	/**  Local id of the message it replies to or forwards. */
+	reply_to_id: number | null,
+	/**  A reply (it joins the original's conversation). */
+	is_reply: boolean,
+	to_address: string,
+	subject: string,
+	/**  The start of the text. */
+	preview: string,
+	/**  When it goes (UTC, RFC 3339). */
+	send_at: string,
+	status: OutboxStatus,
+	/**  Why it failed. */
+	error: ApiError | null,
+};
+
+export type OutboxStatus = 
+/**  Waiting for its send time. */
+"queued" | "sending" | "sent" | 
+/**  Not sent; the draft is kept. */
+"failed";
+
 /**  A message to send. */
 export type OutgoingInput = {
 	account_id: string,
@@ -689,6 +721,11 @@ export type OutgoingInput = {
 	 *  with the message).
 	 */
 	draft_id: string | null,
+	/**
+	 *  When to send (UTC, RFC 3339); now when absent or past.  Until then
+	 *  the message waits in the outbox and can be taken back.
+	 */
+	send_at: string | null,
 };
 
 /**

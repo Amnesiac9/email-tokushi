@@ -25,6 +25,12 @@
   const account      = $derived(accountStore.accounts.find(a => a.id === accountId));
   const acctSettings = $derived(settingsStore.getAccountSettings(accountId));
 
+  /** Delay sending choices (seconds). */
+  const SEND_DELAYS: [number, string][] = [
+    [0, "Don't delay"], [5, '5 seconds'], [10, '10 seconds'], [20, '20 seconds'],
+    [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'],
+  ];
+
   // ── Phishing reports ────────────────────────────────────────────────────────
   let reportToError = $state<string | null>(null);
   $effect(() => {
@@ -473,6 +479,29 @@
           ondrop={onEditorDrop}
           ondragover={(e) => e.preventDefault()}
         ></div>
+      </div>
+    </section>
+
+    <!-- ── Sending ───────────────────────────────────────────────────────────── -->
+    <section class="setting-group">
+      <h3 class="group-title">Sending</h3>
+
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Delay sending</span>
+          <span class="setting-desc">Sent mail waits this long, with a countdown and Cancel at the bottom of the window, in case you change your mind.</span>
+        </div>
+        <div class="setting-control">
+          <select
+            class="select-input"
+            value={acctSettings.sendDelay}
+            onchange={(e) => settingsStore.setAccountSettings(accountId, { sendDelay: Number((e.target as HTMLSelectElement).value) })}
+          >
+            {#each SEND_DELAYS as [secs, label] (secs)}
+              <option value={secs}>{label}</option>
+            {/each}
+          </select>
+        </div>
       </div>
     </section>
 

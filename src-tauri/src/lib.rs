@@ -83,6 +83,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             save_draft,
             delete_draft,
             send_message,
+            cancel_send,
+            list_outbox,
             get_all_prefs,
             set_pref,
             list_message_tags,
@@ -186,7 +188,10 @@ pub fn run() {
                 factory,
             ));
             app.manage(AppState { service: service.clone(), flows: Default::default() });
-            tauri::async_runtime::spawn(async move { service.start().await });
+            tauri::async_runtime::spawn(async move {
+                service.start().await;
+                service.resume_outbox().await;
+            });
             tray::setup(app);
 
             // Dev builds register the URL scheme at runtime; installers do it at install time.

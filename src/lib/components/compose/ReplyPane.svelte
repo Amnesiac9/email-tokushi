@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
   import QuotePreview from './QuotePreview.svelte';
-  import Modal from '$lib/components/ui/Modal.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -12,6 +11,10 @@
 
   const fromEmail = $derived(accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? '');
   const title = $derived(draft.kind === 'reply' ? 'Reply' : draft.kind === 'forward' ? 'Forward' : 'New email');
+  const sendDelay = $derived(settingsStore.getAccountSettings(draft.accountId).sendDelay);
+  const sendTitle = $derived(sendDelay > 0
+    ? `Send (Ctrl+Enter): it waits ${sendDelay < 60 ? `${sendDelay} seconds` : sendDelay === 60 ? '1 minute' : `${sendDelay / 60} minutes`}, so you can cancel it`
+    : 'Send (Ctrl+Enter)');
   const titleIcon = $derived(draft.kind === 'reply' ? 'reply' : draft.kind === 'forward' ? 'forward' : 'draft');
 
   // Cc / Bcc rows: shown when they have something, or when asked for.
@@ -62,7 +65,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !draftStore.sending) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       draftStore.send();
     }
@@ -98,7 +101,6 @@
         <select
           class="reply-from-select"
           value={draft.accountId}
-          disabled={draftStore.sending}
           onchange={(e) => draftStore.changeAccount(draft.id, (e.target as HTMLSelectElement).value)}
           title="Send from"
         >
@@ -125,19 +127,12 @@
 
     <button
       class="reply-send-btn"
-      disabled={draftStore.sending || (draft.attaching ?? 0) > 0}
-      title={(draft.attaching ?? 0) > 0 ? 'Waiting for attachments…' : 'Send (Ctrl+Enter)'}
+      disabled={(draft.attaching ?? 0) > 0}
+      title={(draft.attaching ?? 0) > 0 ? 'Waiting for attachments…' : sendTitle}
       onclick={() => draftStore.send()}
     >
-      {#if draftStore.sending}
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="spin">
-          <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-        </svg>
-        Sending…
-      {:else}
-        <Icon name="send" size={13} />
-        Send
-      {/if}
+      <Icon name="send" size={13} />
+      Send
     </button>
     <button
       class="toolbar-btn"
@@ -166,7 +161,6 @@
         value={draft.toAddress}
         oninput={(e) => draftStore.updateDraft(draft.id, { toAddress: (e.target as HTMLInputElement).value })}
         placeholder="recipient@example.com"
-        disabled={draftStore.sending}
       />
       <!-- Out of the Tab order: Tab goes from To to Subject (or the open Cc / Bcc rows). -->
       {#if !ccOpen}<button class="field-toggle" type="button" tabindex="-1" onclick={() => openRow('cc')}>Cc</button>{/if}
@@ -181,7 +175,6 @@
           type="text"
           value={draft.ccAddress}
           oninput={(e) => draftStore.updateDraft(draft.id, { ccAddress: (e.target as HTMLInputElement).value })}
-          disabled={draftStore.sending}
         />
       </div>
     {/if}
@@ -194,7 +187,6 @@
           type="text"
           value={draft.bccAddress}
           oninput={(e) => draftStore.updateDraft(draft.id, { bccAddress: (e.target as HTMLInputElement).value })}
-          disabled={draftStore.sending}
         />
       </div>
     {/if}
@@ -205,7 +197,6 @@
         type="text"
         value={draft.subject}
         oninput={(e) => draftStore.updateDraft(draft.id, { subject: (e.target as HTMLInputElement).value })}
-        disabled={draftStore.sending}
       />
     </div>
   </div>
@@ -230,6 +221,22 @@
       {#if (draft.attaching ?? 0) > 0}
         <span class="attachment-chip attaching">Attaching…</span>
       {/if}
+    </div>
+  {/if}
+
+  {#if draft.sendError}
+    <div class="reply-send-error" role="alert">
+      <Icon name="alert" size={13} />
+      <div class="reply-send-error-text">
+        <span>{draft.sendError}</span>
+        {#if draft.sendErrorDetail}
+          <details>
+            <summary>Details</summary>
+            <pre>{draft.sendErrorDetail}</pre>
+          </details>
+        {/if}
+      </div>
+      <button class="reply-warning-dismiss" onclick={() => draftStore.clearSendError(draft.id)}>Dismiss</button>
     </div>
   {/if}
 
@@ -261,7 +268,6 @@
     {#key draft.editorRevision ?? 0}
       <RichTextEditor
         plaintextMode={!draft.isHtmlCapable}
-        disabled={draftStore.sending}
         initialHtml={draft.bodyHtml}
         autofocus={focusEditor}
         placeholder={draft.kind === 'new' ? 'Write your email…' : draft.kind === 'forward' ? 'Add a message…' : 'Write your reply…'}
@@ -276,36 +282,6 @@
   </div>
 
 </div>
-
-<!-- ── Send-error modal ──────────────────────────────────────────────────────── -->
-{#if draftStore.sendError}
-  <Modal
-    open={true}
-    title="Failed to Send"
-    onclose={() => { draftStore.sendError = null; draftStore.sendErrorDetail = null; }}
-  >
-    {#snippet body()}
-      <p class="modal-error-msg">{draftStore.sendError}</p>
-      {#if draftStore.sendErrorDetail}
-        <details class="modal-error-details">
-          <summary>Technical details</summary>
-          <pre>{draftStore.sendErrorDetail}</pre>
-        </details>
-      {/if}
-    {/snippet}
-    {#snippet footer()}
-      <button
-        class="modal-btn modal-btn-secondary"
-        onclick={() => { draftStore.sendError = null; draftStore.sendErrorDetail = null; }}
-      >Dismiss</button>
-      <button
-        class="modal-btn modal-btn-primary"
-        disabled={draftStore.sending}
-        onclick={() => draftStore.send()}
-      >Retry</button>
-    {/snippet}
-  </Modal>
-{/if}
 
 <style>
   .reply-pane {
@@ -540,6 +516,45 @@
     flex-shrink: 0;
   }
 
+  .reply-send-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 7px 14px;
+    background: color-mix(in srgb, var(--color-error) 12%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--color-error) 28%, transparent);
+    color: var(--color-error);
+    font-size: var(--text-xs);
+    flex-shrink: 0;
+  }
+
+  .reply-send-error > :global(svg) { margin-top: 1px; flex-shrink: 0; }
+
+  .reply-send-error-text {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-primary);
+  }
+
+  .reply-send-error summary {
+    margin-top: 3px;
+    color: var(--text-tertiary);
+    cursor: pointer;
+  }
+
+  .reply-send-error pre {
+    margin: 4px 0 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  .reply-send-error .reply-warning-dismiss {
+    border-color: color-mix(in srgb, var(--color-error) 35%, transparent);
+    color: var(--color-error);
+  }
+
   .reply-warning-dismiss {
     margin-left: auto;
     background: transparent;
@@ -587,9 +602,6 @@
   }
 
   .reply-send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .spin { animation: spin 0.8s linear infinite; transform-origin: center; }
 
   /* ── Modal ── */
   :global(.modal-btn) {

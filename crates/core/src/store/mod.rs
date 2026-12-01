@@ -6,6 +6,7 @@ mod people;
 mod drafts;
 mod folders;
 mod messages;
+mod outbox;
 mod prefs;
 
 use std::collections::HashMap;

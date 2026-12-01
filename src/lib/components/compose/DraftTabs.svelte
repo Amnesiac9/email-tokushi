@@ -1,36 +1,12 @@
 <script lang="ts">
   import Modal from '$lib/components/ui/Modal.svelte';
-  import { draftStore, type Draft } from '$lib/stores/draft.svelte';
-  import { messageStore } from '$lib/stores/messages.svelte';
-  import { accountStore } from '$lib/stores/accounts.svelte';
-  import { folderStore } from '$lib/stores/folders.svelte';
+  import { draftStore } from '$lib/stores/draft.svelte';
+  import { openDraft } from '$lib/draftActions';
 
   function truncate(s: string, max = 28): string {
     return s.length <= max ? s : s.slice(0, max - 1) + '…';
   }
 
-  /**
-   * Activate a draft tab: restore the compose pane AND navigate to the
-   * email the draft is a reply to.
-   */
-  async function activateDraft(draft: Draft) {
-    if (draft.id === draftStore.activeDraftId) return;
-
-    // Restore compose pane
-    draftStore.restoreDraft(draft.id);
-
-    // Navigate to the original email (in its own account)
-    const aid = draft.accountId;
-    if (draft.replyToId !== null && draft.folderId) {
-      // Switch folder first unless it's in view (All Inboxes included), then select the message
-      if (!messageStore.inView(aid, draft.folderId)) {
-        accountStore.activeAccountId = aid;
-        folderStore.setActive(draft.folderId);
-        messageStore.load(aid, draft.folderId);
-      }
-      messageStore.select(draft.replyToId);
-    }
-  }
 </script>
 
 <!-- Thin tab bar — visible when there are any drafts (backgrounded or active) -->
@@ -45,8 +21,8 @@
         class:active={isActive}
         role="button"
         tabindex="0"
-        onclick={() => activateDraft(draft)}
-        onkeydown={(e) => e.key === 'Enter' && activateDraft(draft)}
+        onclick={() => openDraft(draft)}
+        onkeydown={(e) => e.key === 'Enter' && openDraft(draft)}
         title={draft.subject || '(no subject)'}
       >
         {#if draft.replyToId === null}

@@ -1,0 +1,200 @@
+//! Messages waiting to be sent (delayed send) or being sent.  A row lives
+//! from Send until the message is sent (then it's removed) or fails (kept,
+//! with the error); its draft stays until then.
+
+use anyhow::Result;
+
+use super::Store;
+use crate::error::{ApiError, ErrorKind};
+use crate::types::{OutboxItem, OutboxStatus, OutgoingInput};
+
+#[derive(sqlx::FromRow)]
+struct OutboxRow {
+    id:          String,
+    account_id:  String,
+    to_address:  String,
+    cc_address:  String,
+    bcc_address: String,
+    subject:     String,
+    body_html:   Option<String>,
+    body_text:   String,
+    in_reply_to: Option<String>,
+    reply_to_id: Option<i64>,
+    draft_id:    Option<String>,
+    status:      String,
+    error_msg:   Option<String>,
+    send_at:     Option<String>,
+    created_at:  String,
+}
+
+const COLUMNS: &str = "id, account_id, to_address, cc_address, bcc_address, subject, body_html, body_text,
+                       in_reply_to, reply_to_id, draft_id, status, error_msg, send_at, created_at";
+
+/// A message in the outbox, with what's needed to send it.
+pub struct OutboxEntry {
+    pub item:  OutboxItem,
+    pub input: OutgoingInput,
+}
+
+impl OutboxRow {
+    fn into_entry(self) -> OutboxEntry {
+        let status = match self.status.as_str() {
+            "queued" => OutboxStatus::Queued,
+            "sending" => OutboxStatus::Sending,
+            "sent" => OutboxStatus::Sent,
+            _ => OutboxStatus::Failed,
+        };
+        let send_at = self.send_at.unwrap_or(self.created_at);
+        let item = OutboxItem {
+            id: self.id,
+            account_id: self.account_id.clone(),
+            draft_id: self.draft_id.clone(),
+            reply_to_id: self.reply_to_id,
+            is_reply: self.in_reply_to.is_some(),
+            to_address: self.to_address.clone(),
+            subject: self.subject.clone(),
+            preview: crate::preview::snippet(&self.body_text),
+            send_at: send_at.clone(),
+            status,
+            error: self.error_msg.map(|m| ApiError::new(ErrorKind::Other, m)),
+        };
+        let input = OutgoingInput {
+            account_id:  self.account_id,
+            to_address:  self.to_address,
+            cc_address:  self.cc_address,
+            bcc_address: self.bcc_address,
+            subject:     self.subject,
+            body_html:   self.body_html,
+            body_text:   self.body_text,
+            in_reply_to: self.in_reply_to,
+            reply_to_id: self.reply_to_id,
+            draft_id:    self.draft_id,
+            send_at:     Some(send_at),
+        };
+        OutboxEntry { item, input }
+    }
+}
+
+impl Store {
+    /// Queue a message to go at `send_at`.  `None` if its draft is already
+    /// waiting or being sent.
+    pub async fn outbox_insert(&self, id: &str, m: &OutgoingInput, send_at: &str) -> Result<Option<OutboxItem>> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(draft_id) = &m.draft_id {
+            let busy: Option<(String,)> = sqlx::query_as(
+                "SELECT id FROM outbox WHERE draft_id = ? AND status IN ('queued', 'sending')",
+            )
+            .bind(draft_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if busy.is_some() {
+                return Ok(None);
+            }
+            // An earlier failed attempt is replaced by this one.
+            sqlx::query("DELETE FROM outbox WHERE draft_id = ? AND status = 'failed'")
+                .bind(draft_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT INTO outbox (id, account_id, to_address, cc_address, bcc_address, subject, body_html, body_text,
+                                 in_reply_to, reply_to_id, draft_id, status, send_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+        )
+        .bind(id)
+        .bind(&m.account_id)
+        .bind(&m.to_address)
+        .bind(&m.cc_address)
+        .bind(&m.bcc_address)
+        .bind(&m.subject)
+        .bind(&m.body_html)
+        .bind(&m.body_text)
+        .bind(&m.in_reply_to)
+        .bind(m.reply_to_id)
+        .bind(&m.draft_id)
+        .bind(send_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(self.outbox_entry(id).await?.map(|e| e.item))
+    }
+
+    pub async fn outbox_entry(&self, id: &str) -> Result<Option<OutboxEntry>> {
+        let row: Option<OutboxRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM outbox WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(OutboxRow::into_entry))
+    }
+
+    /// Messages waiting or being sent, the next to go first.
+    pub async fn outbox_pending(&self) -> Result<Vec<OutboxItem>> {
+        let rows: Vec<OutboxRow> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM outbox WHERE status IN ('queued', 'sending') ORDER BY send_at, created_at"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.into_entry().item).collect())
+    }
+
+    /// Take a waiting message for sending; `false` if it was cancelled (or
+    /// is already being sent).
+    pub async fn outbox_claim(&self, id: &str) -> Result<bool> {
+        let done = sqlx::query("UPDATE outbox SET status = 'sending' WHERE id = ? AND status = 'queued'")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Take back a message that hasn't started sending; `false` when it's
+    /// too late (sending, sent or failed).
+    pub async fn outbox_cancel(&self, id: &str) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM outbox WHERE id = ? AND status = 'queued'")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    pub async fn outbox_sent(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM outbox WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn outbox_failed(&self, id: &str, error: &str) -> Result<()> {
+        sqlx::query("UPDATE outbox SET status = 'failed', error_msg = ? WHERE id = ?")
+            .bind(error)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// At startup: messages that were being sent when the app stopped count
+    /// as failed (they may or may not have gone; their drafts come back).
+    /// Returns the waiting ones, to be sent when due.
+    pub async fn outbox_recover(&self) -> Result<Vec<String>> {
+        sqlx::query(
+            "UPDATE outbox SET status = 'failed',
+                    error_msg = 'Tokushi closed while this was being sent, so it may not have gone out. Check Sent before sending it again.'
+             WHERE status = 'sending'",
+        )
+        .execute(&self.pool)
+        .await?;
+        let ids: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM outbox WHERE status = 'queued' ORDER BY send_at").fetch_all(&self.pool).await?;
+        Ok(ids.into_iter().map(|r| r.0).collect())
+    }
+
+    /// Whether a draft is waiting in the outbox or being sent.
+    pub async fn draft_sending(&self, draft_id: &str) -> Result<bool> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM outbox WHERE draft_id = ? AND status IN ('queued', 'sending') LIMIT 1",
+        )
+        .bind(draft_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
+    }
+}

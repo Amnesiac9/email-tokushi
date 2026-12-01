@@ -14,9 +14,11 @@
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import AnswerDialog from '../calendar/AnswerDialog.svelte';
   import ReminderStack from '../calendar/ReminderStack.svelte';
+  import OutboxToasts from '../compose/OutboxToasts.svelte';
   import AddAccountModal from '../accounts/AddAccountModal.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { reminderStore } from '$lib/stores/reminders.svelte';
+  import { outboxStore } from '$lib/stores/outbox.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -50,6 +52,7 @@
     await syncStore.init(accountStore.accounts.map(a => a.id));
     calendarStore.init().catch(e => console.error('Failed to load calendars:', e));
     reminderStore.init().catch(e => console.error('Failed to follow reminders:', e));
+    outboxStore.init().catch(e => console.error('Failed to follow the outbox:', e));
 
     // Sync wrote new mail / deletions / flag changes to the cache: re-read the
     // visible list from there (no network round-trip).
@@ -148,6 +151,7 @@
   <AnswerDialog />
 {/if}
 <ReminderStack />
+<OutboxToasts />
 <AddAccountModal open={uiStore.addingAccount} onclose={() => uiStore.closeAddAccount()} onadded={onAccountAdded} />
 
 <style>
