@@ -39,7 +39,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .time-field:disabled {

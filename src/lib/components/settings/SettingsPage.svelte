@@ -13,7 +13,8 @@
   const nav = $derived(uiStore.settingsNav);
   let content = $state<HTMLDivElement>();
 
-  // Each tab opens at its top, not where the last one was scrolled to.
+  // Each tab opens at its top, not where the last one was scrolled to (with
+  // the UI size above 100%, WebKitGTK wouldn't clamp it to a shorter tab).
   $effect(() => {
     void nav;
     if (content) content.scrollTop = 0;

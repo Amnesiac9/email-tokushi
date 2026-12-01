@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { settingsStore, TEXT_SCALES, type AppTheme, type EmailTheme } from '$lib/stores/settings.svelte';
+  import { settingsStore, UI_SCALES, type AppTheme, type EmailTheme } from '$lib/stores/settings.svelte';
   import { THEMES, themeOption } from '$lib/themes';
 
   const switchers: { value: 'title' | 'rail'; label: string }[] = [
@@ -90,18 +90,18 @@
     <h3 class="group-title">Layout</h3>
     <div class="setting-row">
       <div class="setting-info">
-        <span class="setting-label">Text size</span>
-        <span class="setting-desc">Makes the app's text larger. Ctrl+= and Ctrl+- change it, Ctrl+0 resets it.</span>
+        <span class="setting-label">UI size</span>
+        <span class="setting-desc">Makes text, icons and spacing larger across the app, emails included. Ctrl+= and Ctrl+- change it, Ctrl+0 resets it.</span>
       </div>
       <div class="setting-control">
-        <div class="segmented" role="radiogroup" aria-label="Text size">
-          {#each TEXT_SCALES as s (s.value)}
+        <div class="segmented" role="radiogroup" aria-label="UI size">
+          {#each UI_SCALES as s (s.value)}
             <button
               type="button"
               role="radio"
-              aria-checked={settingsStore.general.textScale === s.value}
-              class:active={settingsStore.general.textScale === s.value}
-              onclick={() => settingsStore.setGeneral({ textScale: s.value })}
+              aria-checked={settingsStore.general.uiScale === s.value}
+              class:active={settingsStore.general.uiScale === s.value}
+              onclick={() => settingsStore.setGeneral({ uiScale: s.value })}
             >{s.label}</button>
           {/each}
         </div>

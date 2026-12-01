@@ -64,7 +64,7 @@
 <style>
   .ask-text {
     margin: 0 0 10px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     line-height: 1.5;
     color: var(--text-primary);
   }
@@ -74,7 +74,7 @@
     flex-direction: column;
     gap: 8px;
     margin-bottom: 12px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .ask-scopes label {
@@ -92,7 +92,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     resize: vertical;
   }
 
@@ -104,7 +104,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     cursor: pointer;
   }
 

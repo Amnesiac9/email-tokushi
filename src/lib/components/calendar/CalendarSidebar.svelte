@@ -256,7 +256,7 @@
     background: var(--accent);
     color: var(--on-accent);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
   }
@@ -445,13 +445,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: calc(11px * var(--text-scale));
+    font-size: 11px;
     color: var(--text-tertiary);
   }
 
   .muted {
     margin: 2px 8px 4px;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-tertiary);
   }
 
@@ -461,7 +461,7 @@
     border-radius: 8px;
     background: var(--accent-dim);
     border: 1px solid var(--accent-border);
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-primary);
   }
 
@@ -477,7 +477,7 @@
     background: var(--accent);
     color: var(--on-accent);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     font-weight: 500;
     cursor: pointer;
   }
@@ -489,7 +489,7 @@
     background: none;
     color: var(--accent);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     cursor: pointer;
   }
 

@@ -188,7 +188,7 @@
 
   .weekdays span {
     padding: 8px 10px 6px;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-secondary);
   }
 
@@ -246,7 +246,7 @@
     border-radius: 10px;
     background: transparent;
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-primary);
     cursor: pointer;
   }
@@ -275,7 +275,7 @@
     border-radius: 4px;
     background: transparent;
     font: inherit;
-    font-size: calc(11.5px * var(--text-scale));
+    font-size: 11.5px;
     font-weight: 500;
     color: var(--text-secondary);
     text-align: left;
@@ -299,7 +299,7 @@
     background: transparent;
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(11.5px * var(--text-scale));
+    font-size: 11.5px;
     text-align: left;
     white-space: nowrap;
     overflow: hidden;

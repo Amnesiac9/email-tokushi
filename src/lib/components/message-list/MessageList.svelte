@@ -223,6 +223,14 @@
     if (scrollHeight - scrollTop - clientHeight < 200) messageStore.loadMore();
   }
 
+  // Another folder opens at its top.  Set explicitly: with the UI size
+  // above 100%, WebKitGTK can leave a list scrolled past shorter content.
+  $effect(() => {
+    void aid;
+    void folder;
+    if (scrollEl) scrollEl.scrollTop = 0;
+  });
+
   // Collapsing groups (or a short filtered list) can leave nothing to scroll.
   $effect(() => {
     void groups;
@@ -624,7 +632,7 @@
     border: none;
     background: none;
     color: var(--text-tertiary);
-    font-size: calc(14px * var(--text-scale));
+    font-size: 14px;
     line-height: 1;
     cursor: pointer;
   }
@@ -661,7 +669,7 @@
     border: none;
     background: none;
     color: var(--text-tertiary);
-    font-size: calc(15px * var(--text-scale));
+    font-size: 15px;
     line-height: 1;
     cursor: pointer;
     padding: 0 2px;
@@ -1021,7 +1029,7 @@
     border: none;
     color: var(--text-secondary);
     cursor: pointer;
-    font-size: calc(14px * var(--text-scale));
+    font-size: 14px;
     line-height: 1;
   }
 

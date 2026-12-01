@@ -66,14 +66,14 @@
 <style>
   .cd-text {
     margin: 0;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     line-height: 1.5;
   }
 
   .cd-label {
     display: block;
     margin-bottom: 6px;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-secondary);
   }
 
@@ -86,18 +86,18 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .cd-hint {
     margin: 6px 0 0;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-tertiary);
   }
 
   .cd-error {
     margin: 10px 0 0;
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--color-error);
   }
 
@@ -109,7 +109,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     cursor: pointer;
   }
 

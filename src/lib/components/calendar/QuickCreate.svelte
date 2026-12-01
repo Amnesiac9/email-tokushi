@@ -1,13 +1,11 @@
 <script lang="ts">
   // The small card for a new event at a clicked time: title, calendar, Save.
-  import { settingsStore } from '$lib/stores/settings.svelte';
   import Icon from '../ui/Icon.svelte';
   import { eventEditor, draftRange } from '$lib/stores/eventEditor.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { addDays, formatTime, sameDay } from '$lib/calendar/dates';
 
-  // Wider with larger text (Appearance → Text size).
-  const WIDTH = $derived(Math.round(320 * settingsStore.general.textScale));
+  const WIDTH = 320;
   const quick = $derived(eventEditor.quick!);
   const draft = $derived(quick.draft);
 
@@ -112,7 +110,7 @@
     border: 1px solid var(--border-muted);
     border-radius: 10px;
     box-shadow: var(--shadow-md);
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--text-primary);
     outline: none;
   }
@@ -123,7 +121,7 @@
     background: transparent;
     padding: 4px 2px;
     font: inherit;
-    font-size: calc(15px * var(--text-scale));
+    font-size: 15px;
     font-weight: 600;
     color: var(--text-primary);
     outline: none;

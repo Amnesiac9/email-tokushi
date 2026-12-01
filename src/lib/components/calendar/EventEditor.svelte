@@ -438,7 +438,7 @@
 
   h2 {
     margin: 0;
-    font-size: calc(15px * var(--text-scale));
+    font-size: 15px;
     font-weight: 600;
   }
 
@@ -457,7 +457,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     cursor: pointer;
   }
 
@@ -506,7 +506,7 @@
     background: transparent;
     padding: 6px 2px;
     font: inherit;
-    font-size: calc(20px * var(--text-scale));
+    font-size: 20px;
     font-weight: 600;
     color: var(--text-primary);
     outline: none;
@@ -547,14 +547,14 @@
 
   .to {
     color: var(--text-tertiary);
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .check {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     color: var(--text-primary);
     margin-left: 4px;
   }
@@ -568,7 +568,7 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font: inherit;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .ed-select:disabled {
@@ -581,7 +581,7 @@
 
   .ed-select.small {
     height: 26px;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
   }
 
   .ed-input {
@@ -590,14 +590,14 @@
   }
 
   .ed-response {
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--text-secondary);
     margin-right: 4px;
   }
 
   .ed-note {
     margin: -4px 0 0;
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--text-secondary);
   }
 
@@ -627,7 +627,7 @@
     background: none;
     color: var(--accent);
     font: inherit;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     cursor: pointer;
   }
 
@@ -641,7 +641,7 @@
     gap: 4px;
     padding: 2px 4px 2px 9px;
     border-radius: 12px;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     background: color-mix(in srgb, var(--chip) 22%, transparent);
     border: 1px solid color-mix(in srgb, var(--chip) 45%, transparent);
   }
@@ -651,7 +651,7 @@
     background: none;
     color: var(--text-secondary);
     cursor: pointer;
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
     line-height: 1;
     padding: 0 3px;
   }
@@ -659,7 +659,7 @@
   .muted {
     margin: 0;
     padding-top: 6px;
-    font-size: calc(12.5px * var(--text-scale));
+    font-size: 12.5px;
     color: var(--text-tertiary);
   }
 
@@ -669,12 +669,12 @@
     border-radius: 6px;
     background: color-mix(in srgb, var(--color-error) 14%, transparent);
     color: var(--text-primary);
-    font-size: calc(13px * var(--text-scale));
+    font-size: 13px;
   }
 
   .ed-warn {
     margin: 0;
-    font-size: calc(12px * var(--text-scale));
+    font-size: 12px;
     color: var(--color-error);
   }
 

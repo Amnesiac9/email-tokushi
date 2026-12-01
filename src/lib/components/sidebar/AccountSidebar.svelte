@@ -374,7 +374,7 @@
 
   /* Error dot */
   .acct-sync-error {
-    font-size: calc(8px * var(--text-scale));
+    font-size: 8px;
     color: var(--color-error);
     flex-shrink: 0;
     line-height: 1;

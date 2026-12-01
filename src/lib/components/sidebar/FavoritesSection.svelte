@@ -192,7 +192,7 @@
     align-items: center;
     gap: 5px;
     padding: 8px 10px 3px 14px;
-    font-size: calc(10px * var(--text-scale));
+    font-size: 10px;
     font-weight: var(--weight-semibold);
     color: var(--text-tertiary);
     letter-spacing: 0.08em;
