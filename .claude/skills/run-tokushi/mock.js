@@ -77,6 +77,9 @@
       { conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-2@kumo.example>' }),
     msg('work', ME, 'Sprint retro agenda', 60 * 8, 'Here is a first go at the agenda for Friday.',
       { folder_id: 'sent', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-1@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
+    // A reply drafted on another device (in Drafts; the retro conversation shows it).
+    msg('work', ME, 'Re: Sprint retro agenda', 60 * 2, 'Thanks Jun, both make sense. I would also add',
+      { folder_id: 'drafts', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-draft@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
     msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
     msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
@@ -182,6 +185,7 @@
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
   const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};
+  if (params.has('signature')) accountPrefs.work = { ...accountPrefs.work, signature: '<p>Alex Rivera<br>Kumo Studio</p>', signatureMode: 'new' };
   const prefs = Object.keys(general).length || Object.keys(accountPrefs).length
     ? { settings: { general, accounts: accountPrefs } } : {};
 
@@ -271,7 +275,10 @@
     list_unified_messages: ({ folders: refs }) =>
       messages.filter(m => refs.some(r => r.account_id === m.account_id && r.folder_id === m.folder_id)),
     list_conversation: ({ accountId, conversationId }) => messages
-      .filter(m => m.account_id === accountId && m.conversation_id === conversationId)
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id !== 'drafts')
+      .sort((a, b) => b.date.localeCompare(a.date)),
+    list_conversation_drafts: ({ accountId, conversationId }) => messages
+      .filter(m => m.account_id === accountId && m.conversation_id === conversationId && m.folder_id === 'drafts')
       .sort((a, b) => b.date.localeCompare(a.date)),
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),

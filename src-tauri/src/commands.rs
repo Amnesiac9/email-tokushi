@@ -266,6 +266,17 @@ pub async fn list_conversation(
     state.service.conversation(&account_id, &conversation_id).await
 }
 
+/// Drafts in a conversation saved elsewhere (another device or app), newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_conversation_drafts(
+    state: State<'_, AppState>,
+    account_id: String,
+    conversation_id: String,
+) -> Res<Vec<MessageSummary>> {
+    state.service.conversation_drafts(&account_id, &conversation_id).await
+}
+
 /// Full-text search of the account's cached mail across folders.
 #[tauri::command]
 #[specta::specta]

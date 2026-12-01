@@ -1052,6 +1052,12 @@ impl MailService {
         Ok(self.store.conversation(account_id, conversation_id).await?)
     }
 
+    /// Drafts in a conversation saved elsewhere (another device or app),
+    /// newest first.
+    pub async fn conversation_drafts(&self, account_id: &str, conversation_id: &str) -> ApiResult<Vec<MessageSummary>> {
+        Ok(self.store.conversation_drafts(account_id, conversation_id).await?)
+    }
+
     /// Ask the server too, caching hits that aren't cached yet (e.g. older
     /// than the sync window; they're pruned again by a later sync).  Returns
     /// how many were added, or `None` if the provider can't search.
