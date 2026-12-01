@@ -25,7 +25,8 @@ pub struct StoreSink {
     status:        StatusBoard,
     account_id:    String,
     folder_id:     String,
-    /// The account's Inbox: new mail here is announced.
+    /// New mail here is announced (the account's Inbox, once it caught up
+    /// after start-up).
     inbox:         bool,
     changed:       bool,
     last_progress: Option<Instant>,

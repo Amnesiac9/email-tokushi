@@ -62,6 +62,7 @@ impl SyncManager {
             trigger_rx,
             last_reconciled: HashMap::new(),
             unselectable: Default::default(),
+            caught_up: Default::default(),
         };
         let handle = tokio::spawn(engine.run());
         self.tasks
