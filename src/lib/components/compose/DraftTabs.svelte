@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clock } from '$lib/stores/clock.svelte';
   import Modal from '$lib/components/ui/Modal.svelte';
   import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
@@ -79,11 +80,11 @@
         onclick={(e) => manage(key, e.currentTarget)}
         onkeydown={(e) => e.key === 'Enter' && manage(key, e.currentTarget)}
         title={o.item.on_server
-          ? `${o.item.subject || '(no subject)'}: Outlook sends it ${whenLabel(o.item.send_at)}, even if Tokushi is closed`
-          : `${o.item.subject || '(no subject)'}: Tokushi sends it ${whenLabel(o.item.send_at)} if it's running then`}
+          ? `${o.item.subject || '(no subject)'}: Outlook sends it ${whenLabel(o.item.send_at, clock.today)}, even if Tokushi is closed`
+          : `${o.item.subject || '(no subject)'}: Tokushi sends it ${whenLabel(o.item.send_at, clock.today)} if it's running then`}
       >
         <Icon name="clock" size={11} />
-        <span class="draft-tab-when">{whenLabel(o.item.send_at)}</span>
+        <span class="draft-tab-when">{whenLabel(o.item.send_at, clock.today)}</span>
         <span class="draft-tab-subject">{truncate(o.item.subject || '(no subject)', 22)}</span>
       </div>
     {/each}

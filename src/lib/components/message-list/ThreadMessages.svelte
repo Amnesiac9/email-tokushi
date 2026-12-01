@@ -61,7 +61,7 @@
         {/if}
       </span>
       <span class="thread-time" title={new Date(o.item.send_at).toLocaleString()}>
-        {isScheduled(o) ? whenLabel(o.item.send_at) : formatListDate(o.item.send_at, settingsStore.general.dateFormat, clock.today)}
+        {isScheduled(o) ? whenLabel(o.item.send_at, clock.today) : formatListDate(o.item.send_at, settingsStore.general.dateFormat, clock.today)}
       </span>
       <span class="thread-preview">{o.item.preview}</span>
     </div>

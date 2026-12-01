@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clock } from '$lib/stores/clock.svelte';
   // Sending, at the bottom of the window: the countdown before a delayed
   // send (with Cancel, which reopens the draft), sending, sent, and failures.
   import Icon from '../ui/Icon.svelte';
@@ -45,7 +46,7 @@
         <div class="ob" role="status">
           <span class="ob-icon"><Icon name="clock" size={16} /></span>
           <div class="ob-text">
-            <span class="ob-state">Scheduled for {whenLabel(o.item.send_at)}</span>
+            <span class="ob-state">Scheduled for {whenLabel(o.item.send_at, clock.today)}</span>
             <span class="ob-subject">{o.item.subject.trim() || '(no subject)'}</span>
             <span class="ob-note" class:warn={!heldByOutlook(o)}>
               {heldByOutlook(o)

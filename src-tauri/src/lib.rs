@@ -188,10 +188,12 @@ pub fn run() {
                 secrets,
                 factory,
             ));
+            // Settle what the last run left mid-send before the UI can list it.
+            let waiting = tauri::async_runtime::block_on(service.recover_outbox());
             app.manage(AppState { service: service.clone(), flows: Default::default() });
             tauri::async_runtime::spawn(async move {
                 service.start().await;
-                service.resume_outbox().await;
+                service.resume_outbox(waiting);
             });
             tray::setup(app);
 

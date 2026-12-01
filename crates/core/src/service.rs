@@ -55,6 +55,8 @@ pub struct MailService {
     draft_uploads: Arc<tokio::sync::Mutex<()>>,
     /// Folders being marked read on the server.
     read_jobs: ReadJobs,
+    /// Messages found cut off mid-send at startup (failed), for the UI.
+    outbox_notices: std::sync::Mutex<Vec<crate::types::OutboxItem>>,
 }
 
 /// (account, folder) → its Mark all as read job.
@@ -138,6 +140,7 @@ impl MailService {
             calendar_providers: RwLock::new(HashMap::new()),
             draft_uploads: Arc::default(),
             read_jobs: Arc::default(),
+            outbox_notices: Default::default(),
         }
     }
 

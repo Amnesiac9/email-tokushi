@@ -11,9 +11,9 @@ use std::time::Duration;
 use chrono::{DateTime, SecondsFormat, Utc};
 
 use super::MailService;
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::events::CoreEvent;
-use crate::provider::OutgoingMessage;
+use crate::provider::{OutgoingMessage, ScheduledState};
 use crate::store::OutboxEntry;
 use crate::sync::Trigger;
 use crate::types::{OutboxItem, OutboxStatus, OutgoingInput};
@@ -79,31 +79,46 @@ impl MailService {
         if self.take_back(id).await?.is_none() {
             return Ok(None);
         }
-        self.store.outbox_requeue(id, None, Some(&time_text(at))).await?;
+        // Sent now, it's no longer scheduled mail.
+        let scheduled = at > Utc::now() + chrono::Duration::seconds(30);
+        self.store.outbox_requeue(id, Some(&time_text(at)), Some(scheduled)).await?;
         tokio::spawn(self.clone().deliver(id.to_string()));
         Ok(self.store.outbox_entry(id).await?.map(|e| e.item))
     }
 
-    /// Messages waiting or being sent.
+    /// Messages waiting or being sent, and ones found cut off mid-send at
+    /// startup (failed).
     pub async fn outbox(&self) -> ApiResult<Vec<OutboxItem>> {
-        Ok(self.store.outbox_pending().await?)
+        let mut items = self.store.outbox_pending().await?;
+        items.extend(self.outbox_notices.lock().unwrap().iter().cloned());
+        Ok(items)
     }
 
-    /// At startup: send what was waiting when the app stopped (when it's
-    /// due), and give back what was being sent (it may not have gone).
-    pub async fn resume_outbox(self: &Arc<Self>) {
+    /// At startup, before the UI can ask: settle what an earlier run left
+    /// mid-way (see `Store::outbox_recover`).  Returns the waiting
+    /// messages, for [`Self::resume_outbox`].
+    pub async fn recover_outbox(&self) -> Vec<String> {
         match self.store.outbox_recover().await {
-            Ok(ids) => {
-                for id in ids {
-                    tokio::spawn(self.clone().deliver(id));
-                }
+            Ok((waiting, failed)) => {
+                *self.outbox_notices.lock().unwrap() = failed;
+                waiting
             }
-            Err(e) => tracing::error!(error = %format!("{e:#}"), "couldn't read the outbox"),
+            Err(e) => {
+                tracing::error!(error = %format!("{e:#}"), "couldn't read the outbox");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Send what was waiting when the app stopped (each when it's due).
+    pub fn resume_outbox(self: &Arc<Self>, waiting: Vec<String>) {
+        for id in waiting {
+            tokio::spawn(self.clone().deliver(id));
         }
     }
 
     /// Claim a waiting message so nothing else sends it, taking it off the
-    /// server if the server holds it.  `None` when it already went (or is
+    /// server if the server has it.  `None` when it already went (or is
     /// going); otherwise the caller holds it (status `sending`) and must
     /// requeue or remove it.
     async fn take_back(self: &Arc<Self>, id: &str) -> ApiResult<Option<OutboxEntry>> {
@@ -130,7 +145,7 @@ impl MailService {
             };
             return match unscheduled {
                 Ok(true) => {
-                    // The server copy (the old server draft) is gone.
+                    // The server copy (the draft's, too) is gone.
                     if let Some(draft_id) = &entry.input.draft_id {
                         self.store.clear_draft_remote_id(draft_id).await?;
                     }
@@ -143,6 +158,8 @@ impl MailService {
                 }
                 Err(e) => {
                     self.store.outbox_unclaim(id).await?;
+                    // In case its own task gave up while this held it.
+                    tokio::spawn(self.clone().deliver(id.to_string()));
                     Err(e)
                 }
             };
@@ -152,49 +169,85 @@ impl MailService {
 
     /// Wait for a queued message's send time, then send it (unless it was
     /// taken back meanwhile).  Scheduled mail is handed to the server first
-    /// where it can hold it; then this only notes when it went.
+    /// where it can hold it; then this only checks that it went.
     async fn deliver(self: Arc<Self>, id: String) {
         let mut next_hand_over = Utc::now();
         loop {
+            let now = Utc::now();
             let entry = match self.store.outbox_entry(&id).await {
                 Ok(Some(entry)) if entry.item.status == OutboxStatus::Queued => entry,
+                // Briefly held elsewhere (handed over or taken back): wait.
+                Ok(Some(entry))
+                    if entry.item.status == OutboxStatus::Sending
+                        && parse_time(&entry.item.send_at).is_some_and(|due| due > now) =>
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
                 Ok(_) => return,
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "couldn't read the outbox; the message waits until restart");
                     return;
                 }
             };
-            let now = Utc::now();
             let due = parse_time(&entry.item.send_at).unwrap_or(now);
-            if due <= now {
-                break;
-            }
-            if entry.item.scheduled && entry.remote_id.is_none() && now >= next_hand_over && due - now > HAND_OVER_AHEAD {
-                match self.hand_over(&id, &entry).await {
-                    Ok(_) => next_hand_over = due, // done, or this account can't
-                    Err(e) => {
-                        tracing::warn!(error = %e.message, "couldn't schedule on the server; Tokushi will send it");
-                        next_hand_over = now + HAND_OVER_RETRY;
+            if due > now {
+                if entry.item.scheduled && !entry.held && now >= next_hand_over && due - now > HAND_OVER_AHEAD {
+                    match self.hand_over(&id, &entry).await {
+                        Ok(()) => next_hand_over = due,
+                        Err(e) => {
+                            tracing::warn!(error = %e.message, "couldn't schedule on the server; Tokushi will send it");
+                            // A server that won't keep the time won't later either.
+                            next_hand_over = if e.kind == ErrorKind::Invalid { due } else { now + HAND_OVER_RETRY };
+                        }
                     }
+                    continue;
                 }
+                tokio::time::sleep((due - now).to_std().unwrap_or_default().min(WAIT_STEP)).await;
                 continue;
             }
-            let wait = (due - now).to_std().unwrap_or_default();
-            tokio::time::sleep(wait.min(WAIT_STEP)).await;
-        }
-        if !self.store.outbox_claim(&id).await.unwrap_or(false) {
+
+            // Due.
+            if !self.store.outbox_claim(&id).await.unwrap_or(false) {
+                return;
+            }
+            let entry = match self.store.outbox_entry(&id).await {
+                Ok(Some(entry)) => entry,
+                _ => return,
+            };
+            if let Some(remote_id) = &entry.remote_id {
+                if entry.held {
+                    self.finish_sent(entry).await; // the server sends it
+                    return;
+                }
+                // Prepared, but its submission was never confirmed.
+                let state = match self.provider(&entry.item.account_id).await {
+                    Ok(provider) => provider.scheduled_state(remote_id).await.map_err(ApiError::from),
+                    Err(e) => Err(e),
+                };
+                match state {
+                    Ok(ScheduledState::Waiting | ScheduledState::Gone) => {
+                        self.finish_sent(entry).await;
+                        return;
+                    }
+                    Ok(ScheduledState::Draft) => {} // never submitted: send it (that draft) now
+                    Err(e) => {
+                        tracing::warn!(error = %e.message, "couldn't check a scheduled message on the server; trying again");
+                        let _ = self.store.outbox_unclaim(&id).await;
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        continue;
+                    }
+                }
+            }
+            self.deliver_now(entry).await;
             return;
         }
-        let entry = match self.store.outbox_entry(&id).await {
-            Ok(Some(entry)) => entry,
-            _ => return,
-        };
-        if entry.remote_id.is_some() {
-            // The server sends it.
-            self.finish_sent(entry).await;
-            return;
-        }
+    }
+
+    /// Send a claimed message now and report how it went.
+    async fn deliver_now(self: &Arc<Self>, entry: OutboxEntry) {
         let mut item = entry.item;
+        let id = item.id.clone();
         self.events.emit(CoreEvent::OutboxChanged { item: item.clone() });
         match self.send_now(&entry.input).await {
             Ok(()) => {
@@ -215,31 +268,55 @@ impl MailService {
         self.events.emit(CoreEvent::OutboxChanged { item });
     }
 
-    /// Have the server hold a scheduled message.  `false` when this
-    /// account's server can't (Tokushi sends it when it's time).
-    async fn hand_over(self: &Arc<Self>, id: &str, entry: &OutboxEntry) -> ApiResult<bool> {
+    /// Have the server hold a scheduled message, in two steps: prepare it
+    /// there (a draft with its send time; its id is noted), then submit it.
+    /// A submission that may or may not have arrived is checked on the next
+    /// try, so the server never gets it twice.  `Ok` also when this
+    /// account's server can't hold mail (Tokushi sends it when it's time).
+    pub(super) async fn hand_over(self: &Arc<Self>, id: &str, entry: &OutboxEntry) -> ApiResult<()> {
         let provider = self.provider(&entry.item.account_id).await?;
-        if !provider.can_schedule() {
-            return Ok(false);
-        }
-        if !self.store.outbox_claim(id).await? {
-            return Ok(true); // taken back meanwhile
+        if !provider.can_schedule() || !self.store.outbox_claim(id).await? {
+            return Ok(());
         }
         let result = async {
-            let message = self.outgoing_message(&entry.input).await?;
-            let draft_remote_id = self.draft_server_copy(&entry.input).await?;
-            let at = parse_time(&entry.item.send_at).unwrap_or_else(Utc::now);
-            let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
-            Ok::<_, ApiError>(provider.schedule(&message, draft_remote_id.as_deref(), &at).await?)
+            let remote_id = match &entry.remote_id {
+                Some(remote_id) => match provider.scheduled_state(remote_id).await? {
+                    ScheduledState::Draft => remote_id.clone(),
+                    ScheduledState::Waiting => return Ok(true),
+                    ScheduledState::Gone => return Ok(false),
+                },
+                None => {
+                    let message = self.outgoing_message(&entry.input).await?;
+                    let draft_remote_id = self.draft_server_copy(&entry.input).await?;
+                    let at = parse_time(&entry.item.send_at).unwrap_or_else(Utc::now);
+                    let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+                    let remote_id = provider.prepare_scheduled(&message, draft_remote_id.as_deref(), &at).await?;
+                    self.store.outbox_prepared(id, &remote_id).await?;
+                    if let Some(draft_id) = &entry.input.draft_id {
+                        self.store.set_draft_remote_id(draft_id, &remote_id).await?;
+                    }
+                    remote_id
+                }
+            };
+            provider.submit_scheduled(&remote_id).await?;
+            Ok::<_, ApiError>(true)
         }
         .await;
         match result {
-            Ok(remote_id) => {
-                self.store.outbox_requeue(id, Some(&remote_id), None).await?;
+            Ok(true) => {
+                self.store.outbox_held(id).await?;
+                self.store.outbox_requeue(id, None, None).await?;
                 if let Some(entry) = self.store.outbox_entry(id).await? {
                     self.events.emit(CoreEvent::OutboxChanged { item: entry.item });
                 }
-                Ok(true)
+                Ok(())
+            }
+            Ok(false) => {
+                // Gone from the server before its time: it went.
+                if let Some(entry) = self.store.outbox_entry(id).await? {
+                    self.finish_sent(entry).await;
+                }
+                Ok(())
             }
             Err(e) => {
                 self.store.outbox_unclaim(id).await?;

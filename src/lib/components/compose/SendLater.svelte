@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { clock } from '$lib/stores/clock.svelte';
   // Send later: quick times or a date and time.  With `scheduled`, the same
   // panel manages a waiting message (send now, edit, change the time).
   // Says who sends it: Outlook holds scheduled mail on its server; other
@@ -139,7 +140,7 @@
     <div class="sl-current">
       <Icon name="clock" size={14} />
       <div>
-        <div class="sl-when">Sends {whenLabel(scheduled.item.send_at)}</div>
+        <div class="sl-when">Sends {whenLabel(scheduled.item.send_at, clock.today)}</div>
         <div class="sl-subject">{scheduled.item.subject || '(no subject)'}</div>
       </div>
     </div>

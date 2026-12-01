@@ -27,17 +27,20 @@ struct OutboxRow {
     created_at:  String,
     scheduled:   bool,
     remote_id:   Option<String>,
+    held:        bool,
 }
 
 const COLUMNS: &str = "id, account_id, to_address, cc_address, bcc_address, subject, body_html, body_text,
-                       in_reply_to, reply_to_id, draft_id, status, error_msg, send_at, created_at, scheduled, remote_id";
+                       in_reply_to, reply_to_id, draft_id, status, error_msg, send_at, created_at, scheduled, remote_id, held";
 
 /// A message in the outbox, with what's needed to send it.
 pub struct OutboxEntry {
     pub item:      OutboxItem,
     pub input:     OutgoingInput,
-    /// The server's id for it, when the server holds it (`MailProvider::schedule`).
+    /// Its server id once the server has it (`MailProvider::prepare_scheduled`).
     pub remote_id: Option<String>,
+    /// Submitted: the server sends it itself.
+    pub held:      bool,
 }
 
 impl OutboxRow {
@@ -60,7 +63,7 @@ impl OutboxRow {
             preview: crate::preview::snippet(&self.body_text),
             send_at: send_at.clone(),
             scheduled: self.scheduled,
-            on_server: self.remote_id.is_some(),
+            on_server: self.remote_id.is_some() && self.held,
             status,
             error: self.error_msg.map(|m| ApiError::new(ErrorKind::Other, m)),
         };
@@ -78,7 +81,7 @@ impl OutboxRow {
             send_at:     Some(send_at),
             scheduled:   self.scheduled,
         };
-        OutboxEntry { item, input, remote_id: self.remote_id }
+        OutboxEntry { item, input, remote_id: self.remote_id, held: self.held }
     }
 }
 
@@ -164,24 +167,43 @@ impl Store {
         Ok(())
     }
 
-    /// Back to waiting (after `outbox_claim`), held by the server under
-    /// `remote_id` or not, and optionally at a new time.
-    pub async fn outbox_requeue(&self, id: &str, remote_id: Option<&str>, send_at: Option<&str>) -> Result<()> {
+    /// Back to waiting (after `outbox_claim`), optionally at a new time
+    /// and with its Send later mark changed.
+    pub async fn outbox_requeue(&self, id: &str, send_at: Option<&str>, scheduled: Option<bool>) -> Result<()> {
         sqlx::query(
-            "UPDATE outbox SET status = 'queued', remote_id = ?, send_at = COALESCE(?, send_at)
+            "UPDATE outbox SET status = 'queued', send_at = COALESCE(?, send_at), scheduled = COALESCE(?, scheduled)
              WHERE id = ? AND status = 'sending'",
         )
-        .bind(remote_id)
         .bind(send_at)
+        .bind(scheduled)
         .bind(id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// The server no longer holds this message (it was taken back).
+    /// The server has the message (as a draft to go at its time) under `remote_id`.
+    pub async fn outbox_prepared(&self, id: &str, remote_id: &str) -> Result<()> {
+        sqlx::query("UPDATE outbox SET remote_id = ?, held = 0 WHERE id = ?")
+            .bind(remote_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The server took the message: it sends it itself.
+    pub async fn outbox_held(&self, id: &str) -> Result<()> {
+        sqlx::query("UPDATE outbox SET held = 1 WHERE id = ? AND remote_id IS NOT NULL")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The server no longer has this message (it was taken back).
     pub async fn outbox_forget_remote(&self, id: &str) -> Result<()> {
-        sqlx::query("UPDATE outbox SET remote_id = NULL WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query("UPDATE outbox SET remote_id = NULL, held = 0 WHERE id = ?").bind(id).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -200,14 +222,22 @@ impl Store {
         Ok(())
     }
 
-    /// At startup: messages that were being sent when the app stopped count
-    /// as failed (they may or may not have gone; their drafts come back).
-    /// Ones the server holds were being taken back: they wait again (the
-    /// server still has them, or the next try finds them gone).  Returns the
-    /// waiting ones, to be sent when due.
-    pub async fn outbox_recover(&self) -> Result<Vec<String>> {
-        sqlx::query("UPDATE outbox SET status = 'queued' WHERE status = 'sending' AND remote_id IS NOT NULL")
-            .execute(&self.pool)
+    /// At startup.  A message taken for handing to the server or taking
+    /// back, or one the server has, waits again (what the server has is
+    /// checked when it's next needed).  One that was being sent counts as
+    /// failed: it may or may not have gone, and its draft comes back.
+    /// Returns the waiting ones (to be sent when due) and the failed ones.
+    pub async fn outbox_recover(&self) -> Result<(Vec<String>, Vec<OutboxItem>)> {
+        let now = super::now_rfc3339();
+        sqlx::query(
+            "UPDATE outbox SET status = 'queued'
+             WHERE status = 'sending' AND (remote_id IS NOT NULL OR (send_at IS NOT NULL AND send_at > ?))",
+        )
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        let cut_off: Vec<OutboxRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM outbox WHERE status = 'sending'"))
+            .fetch_all(&self.pool)
             .await?;
         sqlx::query(
             "UPDATE outbox SET status = 'failed',
@@ -216,9 +246,15 @@ impl Store {
         )
         .execute(&self.pool)
         .await?;
+        let mut failed = Vec::new();
+        for row in cut_off {
+            if let Some(entry) = self.outbox_entry(&row.id).await? {
+                failed.push(entry.item);
+            }
+        }
         let ids: Vec<(String,)> =
             sqlx::query_as("SELECT id FROM outbox WHERE status = 'queued' ORDER BY send_at").fetch_all(&self.pool).await?;
-        Ok(ids.into_iter().map(|r| r.0).collect())
+        Ok((ids.into_iter().map(|r| r.0).collect(), failed))
     }
 
     /// Whether a draft is waiting in the outbox or being sent.

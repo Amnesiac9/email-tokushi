@@ -619,9 +619,11 @@ class DraftStore {
     this.activeDraftId    = null;
     this.composeFullscreen = false;
 
-    // Scheduled mail can wait past a restart: what Edit brings back then
-    // is the saved draft, so save it as sent.
-    if (at) await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before scheduling failed:', e));
+    // A message that waits can outlast a restart: what comes back then (on
+    // Edit, Cancel or a failure) is the saved draft, so save it as sent.
+    if (input.send_at) {
+      await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before queuing failed:', e));
+    }
     await outboxStore.send(sent, input);
   }
 
@@ -642,8 +644,14 @@ class DraftStore {
       const row = rows.find(r => r.id === o.item.draft_id);
       draft = row ? fromRow(row) : null;
     }
-    if (!draft || this.drafts.some(d => d.id === draft.id)) return;
+    if (!draft) return;
     const failed = o.item.status === 'failed';
+    const shown = this.drafts.find(d => d.id === draft.id);
+    if (shown) {
+      // Already listed (loaded at startup): just say why it's back.
+      if (failed) { shown.sendError = sendProblem(o.item.error); shown.sendErrorDetail = o.item.error?.message ?? null; }
+      return;
+    }
     draft.sendError       = failed ? sendProblem(o.item.error) : null;
     draft.sendErrorDetail = failed ? (o.item.error?.message ?? null) : null;
     draft.isDirty         = !!o.draft;

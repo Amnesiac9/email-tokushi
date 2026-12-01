@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
     CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, JobProgress, MailProvider, MessageRef,
-    OutgoingMessage, RemoteMessage, Reported, SyncRequest, SyncSink,
+    OutgoingMessage, RemoteMessage, Reported, ScheduledState, SyncRequest, SyncSink,
 };
 use tokushi_core::types::{Folder, MessageAttachment, MessageBody, ReportKind, TagDefinition};
 use tokushi_core::{ErrorKind, MailError};
@@ -855,46 +855,69 @@ impl MailProvider for GraphProvider {
         true
     }
 
-    /// The draft gets a send time (`PidTagDeferredSendTime`) and is sent:
-    /// Outlook holds it until then.  The time is read back first, since a
-    /// draft sent without it would go at once.
-    async fn schedule(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>, at: &str) -> Result<String> {
-        let mut id = None;
-        if let Some(existing) = draft_remote_id {
-            if self.update_draft(existing, msg).await.map_err(send_error)? {
-                self.attach_inline_images(existing, &msg.inline_images).await;
-                id = Some(existing.to_string());
+    /// The draft gets a send time (`PidTagDeferredSendTime`), read back to
+    /// be sure: a draft sent without it would go at once.
+    async fn prepare_scheduled(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>, at: &str) -> Result<String> {
+        let mut existing = None;
+        if let Some(id) = draft_remote_id {
+            if self.update_draft(id, msg).await.map_err(send_error)? {
+                self.attach_inline_images(id, &msg.inline_images).await;
+                existing = Some(id.to_string());
             }
         }
-        let id = match id {
-            Some(id) => id,
-            None => self.create_draft(msg).await.map_err(send_error)?,
+        let (id, created) = match existing {
+            Some(id) => (id, false),
+            None => (self.create_draft(msg).await.map_err(send_error)?, true),
         };
         let url = format!("/me/messages/{}", segment(&id));
-        self.client.patch(&url, &deferred_send_patch(at)).await.map_err(send_error)?;
-        let expand = format!("singleValueExtendedProperties($filter=id eq '{DEFERRED_SEND_TIME}')");
-        let check = self.client.get_value(&url_with(&url, &[("$select", "id"), ("$expand", &expand)]), &[]).await?;
-        if !has_deferred_send(&check) {
-            return Err(anyhow!(MailError::Invalid("Outlook didn't keep the send time, so the message wasn't sent".into())));
+        let timed = async {
+            self.client.patch(&url, &deferred_send_patch(at)).await.map_err(send_error)?;
+            let expand = format!("singleValueExtendedProperties($filter=id eq '{DEFERRED_SEND_TIME}')");
+            let check = self.client.get_value(&url_with(&url, &[("$select", "id"), ("$expand", &expand)]), &[]).await?;
+            if !has_deferred_send(&check) {
+                return Err(anyhow!(MailError::Invalid("Outlook didn't keep the send time".into())));
+            }
+            Ok(())
         }
-        self.send_draft(&id).await?;
+        .await;
+        if let Err(e) = timed {
+            if created {
+                if let Err(e) = self.client.delete(&url).await {
+                    tracing::warn!(error = %format!("{e:#}"), "couldn't remove a draft made for scheduling");
+                }
+            }
+            return Err(e);
+        }
         Ok(id)
     }
 
-    /// Deleted while it still waits (in the Outbox); one already in Sent
-    /// Items, or gone, went.
-    async fn unschedule(&self, remote_id: &str) -> Result<bool> {
-        let url = format!("/me/messages/{}", segment(remote_id));
-        let message = match self.client.get_value(&url_with(&url, &[("$select", "parentFolderId")]), &[]).await {
+    async fn submit_scheduled(&self, remote_id: &str) -> Result<()> {
+        self.send_draft(remote_id).await
+    }
+
+    /// By folder: Drafts (never submitted), Sent Items or gone (sent), else
+    /// waiting (Outlook keeps it in the Outbox).
+    async fn scheduled_state(&self, remote_id: &str) -> Result<ScheduledState> {
+        let url = url_with(&format!("/me/messages/{}", segment(remote_id)), &[("$select", "parentFolderId")]);
+        let message = match self.client.get_value(&url, &[]).await {
             Ok(v) => v,
-            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => return Ok(false),
+            Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => return Ok(ScheduledState::Gone),
             Err(e) => return Err(e),
         };
-        let sent = self.client.get_value("/me/mailFolders/sentitems?$select=id", &[]).await?;
-        if message["parentFolderId"].as_str().is_none() || message["parentFolderId"] == sent["id"] {
+        let Some(folder) = message["parentFolderId"].as_str() else { return Ok(ScheduledState::Gone) };
+        Ok(match self.well_known().await?.get(folder).map(String::as_str) {
+            Some("Drafts") => ScheduledState::Draft,
+            Some("Sent") => ScheduledState::Gone,
+            _ => ScheduledState::Waiting,
+        })
+    }
+
+    /// Deleted unless it already went (it's in Sent Items, or gone).
+    async fn unschedule(&self, remote_id: &str) -> Result<bool> {
+        if self.scheduled_state(remote_id).await? == ScheduledState::Gone {
             return Ok(false);
         }
-        match self.client.delete(&url).await {
+        match self.client.delete(&format!("/me/messages/{}", segment(remote_id))).await {
             Ok(()) => Ok(true),
             Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(false),
             Err(e) => Err(e),
