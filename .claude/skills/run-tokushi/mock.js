@@ -294,6 +294,10 @@
     },
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
+    get_reply_quote: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      return m ? `<hr><div><b>From:</b> ${m.from_name} &lt;${m.from_address}&gt;<br><b>Sent:</b> ${new Date(m.date).toLocaleString()}<br><b>Subject:</b> ${m.subject}</div><div>${body(m)}</div>` : '';
+    },
     window_support: () => ({ tray: true, minimize_events: true }),
     list_calendars: () => (authError ? [] : calendars),
     list_calendar_events: ({ from, to }) => events.filter(e => e.start < to && e.end > from),
