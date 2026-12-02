@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
   import QuotePreview from './QuotePreview.svelte';
   import EarlierMessages from './EarlierMessages.svelte';
@@ -11,6 +11,10 @@
   import { uiStore } from '$lib/stores/ui.svelte';
 
   let { draft }: { draft: Draft } = $props();
+
+  // The message replied to (fixed for a draft).  Read once: while the pane
+  // closes (draft collapsed to a tab), `draft` is already null.
+  const replyToId = untrack(() => draft.replyToId);
 
   const fromEmail = $derived(accountStore.accounts.find(a => a.id === draft.accountId)?.email ?? '');
   const title = $derived(draft.kind === 'reply' ? 'Reply' : draft.kind === 'forward' ? 'Forward' : 'New email');
@@ -81,9 +85,9 @@
 <!-- The original, as it will be quoted under the reply (added when sending),
      then the conversation's earlier messages for reference (not sent). -->
 {#snippet quoted()}
-  {#if draft.replyToId !== null}
-    <QuotePreview messageId={draft.replyToId} />
-    <EarlierMessages messageId={draft.replyToId} />
+  {#if replyToId !== null}
+    <QuotePreview messageId={replyToId} />
+    <EarlierMessages messageId={replyToId} />
   {/if}
 {/snippet}
 
@@ -299,7 +303,7 @@
         onUpdate={(html, text) => {
           draftStore.updateDraft(draft.id, { bodyHtml: html, bodyText: text });
         }}
-        after={draft.replyToId !== null ? quoted : undefined}
+        after={replyToId !== null ? quoted : undefined}
       />
     {/key}
   </div>
