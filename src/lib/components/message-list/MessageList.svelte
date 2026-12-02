@@ -7,7 +7,6 @@
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
-  import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { syncStore } from '$lib/stores/sync.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { undoStore } from '$lib/stores/undo.svelte';
@@ -75,9 +74,9 @@
 
   // One row per conversation (its newest message), unless that's turned off.
   const groups = $derived.by((): MessageGroup[] => {
-    const heads  = messageStore.rows.map(r => r.head);
-    const pinned = heads.filter(m => messageFlagsStore.isPinned(m.id));
-    const rest   = heads.filter(m => !messageFlagsStore.isPinned(m.id));
+    const rows   = messageStore.rows;
+    const pinned = rows.filter(r => r.pinned).map(r => r.head);
+    const rest   = rows.filter(r => !r.pinned).map(r => r.head);
     const grouped = groupMessages(rest, messageStore.sort, clock.today);
     return pinned.length ? [{ key: pinnedKey, label: 'Pinned', messages: pinned }, ...grouped] : grouped;
   });

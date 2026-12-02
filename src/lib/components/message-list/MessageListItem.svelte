@@ -45,7 +45,8 @@
   // ── Derived per-message flag state ────────────────────────────────────────
   const isUnread  = $derived(unread ?? !message.is_read);
   const flags     = $derived(messageFlagsStore.getFlags(message.id));
-  const isPinned  = $derived(flags.isPinned);
+  // A conversation row is pinned when any of its messages is.
+  const isPinned  = $derived(messageStore.rowOf(message.id)?.pinned ?? flags.isPinned);
   const flagState = $derived(flags.flagState);
   const hasTags   = $derived(flags.tags.length > 0);
 
@@ -86,7 +87,7 @@
 
   function onPin(e: MouseEvent) {
     e.stopPropagation();
-    messageFlagsStore.togglePin(message.id);
+    messageStore.togglePinRow(message.id);
   }
 
   function onFlag(e: MouseEvent) {
