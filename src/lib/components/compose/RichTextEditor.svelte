@@ -5,7 +5,7 @@
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { documentExtensions, Emoticons } from './editorExtensions';
+  import { documentExtensions, Emoticons, LineArrows } from './editorExtensions';
   import { settingsStore } from '$lib/stores/settings.svelte';
 
   let {
@@ -87,6 +87,7 @@
       extensions: [
         ...documentExtensions(),
         Placeholder.configure({ placeholder }),
+        LineArrows,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',

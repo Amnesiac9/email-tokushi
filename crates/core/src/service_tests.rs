@@ -815,6 +815,36 @@ async fn a_draft_saved_elsewhere_is_taken_over_once() {
 }
 
 #[tokio::test]
+async fn a_reply_saved_elsewhere_is_placed_under_the_message_it_quotes() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts"))];
+    let (service, _, id) = setup(FakeProvider::default(), &folders, "Drafts").await;
+    let store = service.store();
+    let original = RemoteMessage {
+        subject: "Plans".into(),
+        from_address: "jaime@example.com".into(),
+        date: "2098-12-31T00:00:00+00:00".into(),
+        internet_message_id: Some("<o@example.com>".into()),
+        conversation_id: Some("c1".into()),
+        ..remote("9")
+    };
+    store.upsert_remote("a", "INBOX", &[original]).await.unwrap();
+    let draft = RemoteMessage { subject: "Re: Plans".into(), conversation_id: Some("c1".into()), ..remote("1") };
+    store.upsert_remote("a", "Drafts", &[draft]).await.unwrap();
+    let original_id = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 10).await.unwrap()[0].id;
+    let html = "<html><body><p>Sure</p><div id=\"appendonsend\"></div><hr><div id=\"divRplyFwdMsg\">\
+                <b>From:</b> Jaime &lt;jaime@example.com&gt;</div><div><span style=\"color:black\">Plans?</span></div></body></html>";
+    let body = crate::types::MessageBody { html: Some(html.into()), text: None };
+    store.cache_body(id, &body, &Default::default()).await.unwrap();
+
+    let draft = service.edit_server_draft(id).await.unwrap();
+    assert_eq!(draft.reply_to_id, Some(original_id), "its quote shows under the editor and is added when sending");
+    assert_eq!(draft.folder_id.as_deref(), Some("INBOX"));
+    assert_eq!(draft.in_reply_to.as_deref(), Some("<o@example.com>"));
+    assert_eq!(draft.body_html.as_deref(), Some("<p>Sure</p>"));
+    assert_eq!(draft.body_text.trim(), "Sure");
+}
+
+#[tokio::test]
 async fn only_drafts_are_taken_over() {
     let (service, _, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
     assert!(service.edit_server_draft(id).await.is_err());
