@@ -74,19 +74,44 @@ function dateBucket(date: Date, now: Date, recent: Bucket[]): { key: string; lab
   return { key: `year-${date.getFullYear()}`, label: String(date.getFullYear()) };
 }
 
-/** A list row: a conversation's messages in the open folder, newest (or pinned) first. */
+/** A list row: a conversation's messages in the open folder, in list order (newest first by default). */
 export interface ConversationRow {
   /** The message the row shows (first in list order). */
   head:    MessageSummary;
   /** Its conversation's messages in this list, `head` first. */
   members: MessageSummary[];
+  /** Any of its messages is pinned: the row stays under Pinned. */
+  pinned:  boolean;
+}
+
+/** The list's order without pinned-first (as the backend sorts). */
+export function compareMessages(sort: MessageSort): (a: MessageSummary, b: MessageSummary) => number {
+  const time = (m: MessageSummary) => Date.parse(m.date) || 0;
+  const newest = (a: MessageSummary, b: MessageSummary) => time(b) - time(a) || b.id - a.id;
+  // SQLite's lower() folds ASCII only.
+  const fold = (v: string) => v.replace(/[A-Z]/g, c => c.toLowerCase());
+  const text = (f: (m: MessageSummary) => string) => (a: MessageSummary, b: MessageSummary) => {
+    const x = fold(f(a)), y = fold(f(b));
+    return x < y ? -1 : x > y ? 1 : newest(a, b);
+  };
+  switch (sort) {
+    case 'newest':  return newest;
+    case 'oldest':  return (a, b) => -newest(a, b);
+    case 'sender':  return text(m => m.from_name.trim() || m.from_address);
+    case 'subject': return text(m => m.subject);
+  }
 }
 
 /**
- * Fold an already-sorted list into conversations.  Each conversation sits
- * where its first message is, so later (older) ones join that row.
+ * Fold the list into conversations, pinned ones first, each
+ * showing its messages in list order: new mail in a pinned conversation
+ * becomes its head.  Sorted here too, as pins change without a reload.
  */
-export function groupConversations(messages: MessageSummary[]): ConversationRow[] {
+export function groupConversations(
+  messages: MessageSummary[],
+  sort: MessageSort,
+  isPinned: (m: MessageSummary) => boolean,
+): ConversationRow[] {
   const rows: ConversationRow[] = [];
   const byConversation = new Map<string, ConversationRow>();
   // Conversation ids are only unique within an account.
@@ -96,13 +121,27 @@ export function groupConversations(messages: MessageSummary[]): ConversationRow[
     const row = k ? byConversation.get(k) : undefined;
     if (row) {
       row.members.push(m);
+      row.pinned ||= isPinned(m);
       continue;
     }
-    const added = { head: m, members: [m] };
+    const added = { head: m, members: [m], pinned: isPinned(m) };
     rows.push(added);
     if (k) byConversation.set(k, added);
   }
-  return rows;
+  const compare = compareMessages(sort);
+  for (const row of rows) {
+    if (row.members.length > 1) {
+      row.members.sort(compare);
+      row.head = row.members[0];
+    }
+  }
+  return sortRows(rows, sort);
+}
+
+/** Pinned rows first, then by their heads in list order. */
+export function sortRows(rows: ConversationRow[], sort: MessageSort): ConversationRow[] {
+  const compare = compareMessages(sort);
+  return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || compare(a.head, b.head));
 }
 
 export function senderName(m: MessageSummary): string {
