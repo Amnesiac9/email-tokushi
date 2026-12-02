@@ -137,7 +137,10 @@ function fromRow(r: DraftRow): Draft {
     bccAddress:            r.bcc_address,
     attachments:           r.attachments,
     subject:               r.subject,
-    bodyHtml:              r.body_html ?? '',
+    // Quotes kept in the body (forwards, other apps' replies) carry colours
+    // written for white, unreadable in a dark editor: drop the neutral ones
+    // (sending drops them anyway).
+    bodyHtml:              normalizeEmailColors(r.body_html ?? ''),
     bodyText:              r.body_text,
     inReplyTo:             r.in_reply_to ?? null,
     isHtmlCapable:         r.is_html_capable,

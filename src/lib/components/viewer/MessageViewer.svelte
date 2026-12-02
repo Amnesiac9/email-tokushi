@@ -16,6 +16,8 @@
   import { outboxStore } from '$lib/stores/outbox.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import { emailDocument } from '$lib/emailHtml';
+  import { openDraft } from '$lib/draftActions';
+  import type { Draft } from '$lib/stores/draft.svelte';
   import type { MessageSummary } from '$lib/api';
 
   /** Report junk / phishing (or Not junk) for the selected rows. */
@@ -90,6 +92,27 @@
     if (!m || draftForThisMessage || folderStore.findSpecial(m.account_id, 'Drafts')?.id === m.folder_id) return [];
     return messageStore.draftsOf(m);
   });
+
+  // ── Your drafts here in this conversation, when not the one open ────────────
+  /** Local replies and forwards to this conversation's messages, newest first. */
+  const localDrafts = $derived.by((): Draft[] => {
+    const m = messageStore.selectedMessage;
+    if (!m) return [];
+    const thread = messageStore.threadOf(m) ?? [m];
+    const ids = new Set(thread.map(t => t.id));
+    const messageIds = new Set(thread.map(t => t.internet_message_id).filter(Boolean));
+    return draftStore.drafts
+      .filter(d => d.id !== draftStore.activeDraftId && d.accountId === m.account_id
+        && ((d.replyToId !== null && ids.has(d.replyToId)) || (!!d.inReplyTo && messageIds.has(d.inReplyTo))))
+      .sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+  });
+
+  function localDraftLabel(drafts: Draft[]): string {
+    const saved = drafts[0].savedAt;
+    const when = saved ? new Date(saved).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+    const what = drafts.length > 1 ? `${drafts.length} unsent drafts in this conversation` : 'An unsent draft in this conversation';
+    return when ? `${what}${drafts.length > 1 ? ', the latest' : ''} saved ${when}.` : `${what}.`;
+  }
 
   function draftLabel(drafts: MessageSummary[]): string {
     const when = new Date(drafts[0].date).toLocaleString([], {
@@ -232,6 +255,15 @@
         </svg>
         <span>{replyLabel(reply)}</span>
         <button class="replied-view" onclick={() => viewReply(reply)}>View reply</button>
+      </div>
+    {/if}
+
+    {#if localDrafts.length > 0}
+      {@const drafts = localDrafts}
+      <div class="replied-bar">
+        <Icon name="draft" size={13} />
+        <span>{localDraftLabel(drafts)}</span>
+        <button class="replied-view" onclick={() => openDraft(drafts[0])}>Open draft</button>
       </div>
     {/if}
 
