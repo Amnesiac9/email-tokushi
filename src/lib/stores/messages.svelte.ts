@@ -1,5 +1,5 @@
 import { SvelteSet } from 'svelte/reactivity';
-import { groupConversations, type ConversationRow } from '$lib/messageList';
+import { groupConversations, sortRows, type ConversationRow } from '$lib/messageList';
 import {
   api, errorMessage, isErrorKind,
   type DeletedMessage, type FolderRef, type MessageAttachment, type MessageBody, type MessageQuery, type MessageSort,
@@ -163,10 +163,12 @@ class MessageStore {
   }
 
   /** List rows: one per conversation (its newest message stands for it). */
-  rows = $derived.by((): ConversationRow[] =>
-    settingsStore.general.conversationView && !this.context?.search
-      ? groupConversations(this.messages)
-      : this.messages.map(m => ({ head: m, members: [m] })));
+  rows = $derived.by((): ConversationRow[] => {
+    const isPinned = (m: MessageSummary) => messageFlagsStore.isPinned(m.id);
+    return settingsStore.general.conversationView && !this.context?.search
+      ? groupConversations(this.messages, this.sort, isPinned)
+      : sortRows(this.messages.map(m => ({ head: m, members: [m], pinned: isPinned(m) })), this.sort);
+  });
 
   private rowByHead = $derived(new Map(this.rows.map(r => [r.head.id, r])));
 
@@ -207,6 +209,15 @@ class MessageStore {
   /** The row a list message heads, if it heads one. */
   rowOf(id: number): ConversationRow | undefined {
     return this.rowByHead.get(id);
+  }
+
+  /** Pin a row (its head), or unpin it: every pinned message in its conversation. */
+  togglePinRow(id: number) {
+    const row = this.rowOf(id);
+    if (!row?.pinned) return messageFlagsStore.togglePin(id);
+    for (const m of row.members) {
+      if (messageFlagsStore.isPinned(m.id)) messageFlagsStore.togglePin(m.id);
+    }
   }
 
   /** Ids with every conversation row among them widened to its messages in this folder. */

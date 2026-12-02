@@ -176,14 +176,7 @@
             <path d="M6 9l6 6 6-6"/>
           </svg>
         </button>
-        <!-- Sync spinner: visible while syncing -->
-        {#if syncStore.isSyncing(account.id)}
-          <span class="acct-sync-spinner" title="Syncing…" aria-label="Syncing">
-            <svg class="spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-              <path d="M21 12a9 9 0 1 1-9-9"/>
-            </svg>
-          </span>
-        {:else if syncStore.hasError(account.id)}
+        {#if !syncStore.isSyncing(account.id) && syncStore.hasError(account.id)}
           <!-- Error dot: visible when last sync failed -->
           <span
             class="acct-sync-error"
@@ -192,12 +185,12 @@
           >●</span>
         {/if}
 
-        <!-- Manual sync button: visible on hover when not already syncing -->
+        <!-- Sync now: shown on hover, and spinning while the account syncs -->
         <button
           class="acct-sync-btn"
-          class:hidden={syncStore.isSyncing(account.id)}
-          title={['Sync now', syncStore.lastSyncedLabel(account.id)].filter(Boolean).join(' · ')}
-          aria-label="Sync now"
+          class:syncing={syncStore.isSyncing(account.id)}
+          title={syncStore.isSyncing(account.id) ? 'Syncing…' : ['Sync now', syncStore.lastSyncedLabel(account.id)].filter(Boolean).join(' · ')}
+          aria-label={syncStore.isSyncing(account.id) ? 'Syncing' : 'Sync now'}
           disabled={syncStore.isSyncing(account.id)}
           onclick={(e) => { e.stopPropagation(); syncStore.triggerSync(account.id); }}
         >
@@ -352,20 +345,6 @@
     color: var(--text-secondary);
   }
 
-  /* Sync spinner */
-  .acct-sync-spinner {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    color: var(--accent);
-  }
-
-  .spin {
-    animation: spin 1s linear infinite;
-  }
 
   @keyframes spin {
     from { transform: rotate(0deg); }
@@ -398,10 +377,12 @@
     opacity: 0;
     transition: opacity 80ms, background 80ms, color 80ms;
   }
-  .acct-sync-btn.hidden { visibility: hidden; }
-  .account-header-row:hover .acct-sync-btn:not(.hidden) {
+  .account-header-row:hover .acct-sync-btn,
+  .acct-sync-btn.syncing {
     opacity: 1;
   }
+  .acct-sync-btn.syncing { color: var(--accent); }
+  .acct-sync-btn.syncing svg { animation: spin 0.9s linear infinite; }
   .acct-sync-btn:hover:not(:disabled) {
     background: var(--bg-overlay);
     color: var(--text-secondary);

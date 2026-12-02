@@ -220,9 +220,9 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       ? [{ label: 'Clear flag', action: () => messageFlagsStore.setFlagState(m.id, null) }]
       : []),
     {
-      label: flags.isPinned ? 'Unpin' : 'Pin to top',
+      label: (row?.pinned ?? flags.isPinned) ? 'Unpin' : 'Pin to top',
       icon: 'pin',
-      action: () => messageFlagsStore.togglePin(m.id),
+      action: () => (row ? messageStore.togglePinRow(m.id) : messageFlagsStore.togglePin(m.id)),
     },
     { kind: 'separator' },
     ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),

@@ -94,6 +94,14 @@
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
   ];
+  // ?pinthread: a pinned message with a newer reply in its conversation
+  // (pinned first, as the backend sorts).
+  if (params.has('pinthread')) {
+    messages.unshift(msg('work', PRIYA, 'Studio move checklist', 60 * 30, 'Boxes arrive Monday; label yours by desk number.',
+      { is_pinned: true, conversation_id: 'move', thread_count: 2 }));
+    messages.splice(2, 0, msg('work', PRIYA, 'Re: Studio move checklist', 10, 'Movers moved to Tuesday. Same plan otherwise.',
+      { is_read: false, conversation_id: 'move', thread_count: 2 }));
+  }
   const takenOver = new Set();
   const body = m => m.html ?? `<div style="font-family: sans-serif"><p>${m.preview}</p><p>Thanks,<br>${m.from_name}</p></div>`;
 
@@ -185,6 +193,8 @@
   // ── Preferences (Settings) ─────────────────────────────────────────────
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
+  if (params.has('senders')) general.imageSenders = Array.from({ length: 40 }, (_, i) =>
+    `${['news', 'billing', 'team', 'hello', 'updates'][i % 5]}@${['zeta', 'acme', 'kumo', 'orbit', 'maple', 'birch', 'lumen', 'atlas'][i % 8]}${i}.example`);
   const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};
   if (params.has('signature')) accountPrefs.work = { ...accountPrefs.work, signature: '<p>Alex Rivera<br>Kumo Studio</p>', signatureMode: 'new' };
   const prefs = Object.keys(general).length || Object.keys(accountPrefs).length
