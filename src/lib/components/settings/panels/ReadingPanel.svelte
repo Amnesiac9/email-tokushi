@@ -163,7 +163,7 @@
     {#if settingsStore.general.remoteImages === 'ask'}
       <div class="setting-row senders-row">
         <div class="setting-info">
-          <span class="setting-label">Always load from</span>
+          <span class="setting-label">Always load images from these senders</span>
           {#if settingsStore.general.imageSenders.length === 0}
             <span class="setting-desc">No senders yet. Choose “Always from sender” on an email to add one.</span>
           {:else}
