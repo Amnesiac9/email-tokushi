@@ -185,6 +185,8 @@
   // ── Preferences (Settings) ─────────────────────────────────────────────
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
+  if (params.has('senders')) general.imageSenders = Array.from({ length: 40 }, (_, i) =>
+    `${['news', 'billing', 'team', 'hello', 'updates'][i % 5]}@${['zeta', 'acme', 'kumo', 'orbit', 'maple', 'birch', 'lumen', 'atlas'][i % 8]}${i}.example`);
   const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};
   if (params.has('signature')) accountPrefs.work = { ...accountPrefs.work, signature: '<p>Alex Rivera<br>Kumo Studio</p>', signatureMode: 'new' };
   const prefs = Object.keys(general).length || Object.keys(accountPrefs).length

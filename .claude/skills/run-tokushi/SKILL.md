@@ -56,7 +56,8 @@ shows the invite bar; Accept puts it in the calendar).
 Light theme, another size, and mock flags (`?rail` = icon bar setting,
 `?autherror` = calendar sign-in errors on Outlook and Zoho, `?empty` = no accounts,
 `?senddelay` = the Outlook account delays sending by 10 s, `?signature` = the
-Outlook account has a signature, for new emails only):
+Outlook account has a signature, for new emails only, `?senders` = 40 senders
+whose remote images always load):
 
 ```bash
 node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
