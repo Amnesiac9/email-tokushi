@@ -1664,26 +1664,41 @@ impl MailService {
         let m = &msg.summary;
         let body = self.message_body(message_id).await?;
         let images = self.store.images(message_id).await.unwrap_or_default();
-        let html = body.html.map(|h| crate::inline::embed_cid_images(&h, &images));
-        let text = body.text.clone().or_else(|| html.as_deref().map(crate::preview::html_to_text)).unwrap_or_default();
+        let mut html = body.html.map(|h| crate::inline::embed_cid_images(&h, &images));
+        let mut text = body.text.clone().or_else(|| html.as_deref().map(crate::preview::html_to_text)).unwrap_or_default();
         // The message it answers: the newest one before it in its conversation.
-        let in_reply_to = match &m.conversation_id {
+        let answers = match &m.conversation_id {
             Some(conversation) => self
                 .store
                 .conversation(&m.account_id, conversation)
                 .await?
                 .into_iter()
-                .find(|o| o.date <= m.date && o.internet_message_id.is_some())
-                .and_then(|o| o.internet_message_id),
+                .find(|o| o.date <= m.date && o.internet_message_id.is_some()),
             None => None,
         };
+        // A reply quoting that message (as Tokushi and Outlook quote) keeps
+        // only its own text, and is placed under the message like a reply
+        // written here: the quote shows read-only below the editor, with the
+        // conversation's earlier messages, and is added again when sending.
+        // Forwards, and other clients' quotes, stay in the body.
+        let forward = m.subject.trim_start().to_ascii_lowercase().starts_with("fw");
+        let (mut reply_to_id, mut folder_id) = (None, None);
+        if let (Some(original), Some(full), false) = (&answers, &html, forward) {
+            if let Some(own) = crate::reply::without_quote(full, original) {
+                text = crate::preview::html_to_text(&own);
+                html = Some(own);
+                reply_to_id = Some(original.id);
+                folder_id = Some(original.folder_id.clone());
+            }
+        }
+        let in_reply_to = answers.and_then(|o| o.internet_message_id);
         let id = uuid::Uuid::new_v4().to_string();
         self.store
             .upsert_draft(&DraftInput {
                 id: id.clone(),
                 account_id: m.account_id.clone(),
-                reply_to_id: None,
-                folder_id: None,
+                reply_to_id,
+                folder_id,
                 to_address: m.to_addresses.clone(),
                 cc_address: m.cc_addresses.clone(),
                 bcc_address: String::new(),

@@ -37,6 +37,25 @@ pub fn quote_preview(original: &MessageSummary, body: &MessageBody) -> String {
     quote_html(original, body, &sent_label(&original.date))
 }
 
+/// A reply's own text, without the quote `quote_original` (or Outlook)
+/// added under it: `None` when it has no such quote, or the quote isn't of
+/// `original` (its From line doesn't name the sender).
+pub fn without_quote(html: &str, original: &MessageSummary) -> Option<String> {
+    // ASCII lower-casing keeps byte offsets.
+    let lower = html.to_ascii_lowercase();
+    let at = lower.find("<div id=\"appendonsend\"")?;
+    let address = original.from_address.trim().to_ascii_lowercase();
+    if address.is_empty() || !lower[at..].contains(&escape(&address)) {
+        return None;
+    }
+    let mut reply = html[..at].to_string();
+    // The wrapper tags the quote's end used to close.
+    for tag in ["<!doctype", "<html", "</html", "<body", "</body"] {
+        reply = strip_tags(&reply, tag);
+    }
+    Some(strip_element(&reply, "head").trim().to_string())
+}
+
 /// `References` for a reply: the thread's root (IMAP conversation ids are
 /// the root Message-ID) and the message replied to.
 pub fn references(original: &MessageSummary) -> Option<String> {
@@ -367,5 +386,19 @@ mod tests {
         assert_eq!(references(&o).as_deref(), Some("<b@x>"));
         o.internet_message_id = None;
         assert_eq!(references(&o), None);
+    }
+
+    #[test]
+    fn a_saved_reply_loses_the_quote_of_its_original() {
+        let body = MessageBody { html: Some("<p>Thanks!</p>".into()), text: None };
+        let mut msg = reply(Some("<html><head><meta charset=utf-8></head><body><p>Sounds <b>good</b></p></body></html>"));
+        quote_original(&mut msg, &original(), &body, &HashMap::new());
+        let saved = msg.body_html.unwrap();
+        assert_eq!(without_quote(&saved, &original()).as_deref(), Some("<p>Sounds <b>good</b></p>"));
+
+        let mut other = original();
+        other.from_address = "someone@else.example".into();
+        assert_eq!(without_quote(&saved, &other), None, "it quotes another message");
+        assert_eq!(without_quote("<p>No quote</p>", &original()), None);
     }
 }
