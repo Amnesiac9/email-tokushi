@@ -26,25 +26,37 @@
 
   // Dragging a row onto a shown action puts it there (showing it if it was
   // under "More"); onto a hidden one, moves it under "More".
+  // Pointer events rather than HTML drag and drop: a native drag shows the
+  // whole row as its image and can leave the window (WebKitGTK hands it to
+  // the desktop).
   let dragging = $state<ViewerActionId | null>(null);
   let drop = $state<{ id: ViewerActionId; pos: 'before' | 'after' } | null>(null);
+  let ghost = $state<{ x: number; y: number } | null>(null);
+  let press: { id: ViewerActionId; x: number; y: number; pointer: number } | null = null;
 
-  function dragStart(e: DragEvent, id: ViewerActionId) {
-    dragging = id;
-    e.dataTransfer!.effectAllowed = 'move';
-    e.dataTransfer!.setData('text/plain', id);
+  function pointerDown(e: PointerEvent, id: ViewerActionId) {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button, label, input')) return;
+    e.preventDefault();
+    press = { id, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
-  function dragOver(e: DragEvent, id: ViewerActionId) {
-    if (!dragging) return;
-    e.preventDefault();
-    e.dataTransfer!.dropEffect = 'move';
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    drop = { id, pos: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
+  function pointerMove(e: PointerEvent) {
+    if (!press || e.pointerId !== press.pointer) return;
+    if (!dragging) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+      dragging = press.id;
+    }
+    ghost = { x: e.clientX, y: e.clientY };
+    const rows = [...document.querySelectorAll<HTMLElement>('.action-row[data-action]')];
+    const row = rows.find(r => { const b = r.getBoundingClientRect(); return e.clientY >= b.top && e.clientY < b.bottom; });
+    if (!row) { drop = null; return; }
+    const rect = row.getBoundingClientRect();
+    drop = { id: row.dataset.action as ViewerActionId, pos: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
   }
 
-  function dropOn(e: DragEvent) {
-    e.preventDefault();
+  function pointerUp(e: PointerEvent) {
+    if (!press || e.pointerId !== press.pointer) return;
     const from = dragging;
     if (from && drop && drop.id !== from) {
       const list = shownActions.filter(a => a !== from);
@@ -59,9 +71,13 @@
   }
 
   function dragEnd() {
+    press = null;
     dragging = null;
     drop = null;
+    ghost = null;
   }
+
+  const draggedAction = $derived(dragging ? VIEWER_ACTIONS.find(a => a.id === dragging) : undefined);
 
   // ── Senders whose remote images always load ──────────────────────────────
   let senderFilter = $state('');
@@ -154,7 +170,7 @@
             <input
               class="sender-filter"
               type="search"
-              placeholder="Search {settingsStore.general.imageSenders.length} senders"
+              placeholder={settingsStore.general.imageSenders.length === 1 ? 'Search 1 sender' : `Search ${settingsStore.general.imageSenders.length} senders`}
               aria-label="Search senders"
               spellcheck="false"
               bind:value={senderFilter}
@@ -190,13 +206,14 @@
         class:dragging={dragging === action.id}
         class:drop-before={drop?.id === action.id && drop.pos === 'before'}
         class:drop-after={drop?.id === action.id && drop.pos === 'after'}
-        draggable="true"
+        data-action={action.id}
         role="listitem"
         title="Drag to reorder"
-        ondragstart={(e) => dragStart(e, action.id)}
-        ondragover={(e) => dragOver(e, action.id)}
-        ondrop={dropOn}
-        ondragend={dragEnd}
+        onpointerdown={(e) => pointerDown(e, action.id)}
+        onpointermove={pointerMove}
+        onpointerup={pointerUp}
+        onpointercancel={dragEnd}
+        onlostpointercapture={dragEnd}
       >
         <div class="setting-info action-info">
           <span class="grip"><Icon name="grip" size={12} /></span>
@@ -221,6 +238,11 @@
         </div>
       </div>
     {/each}
+    {#if draggedAction && ghost}
+      <div class="drag-ghost" style:left="{ghost.x}px" style:top="{ghost.y}px">
+        <Icon name={draggedAction.icon} size={13} />{draggedAction.label}
+      </div>
+    {/if}
   </section>
 
   <section class="setting-group">
@@ -365,7 +387,25 @@
     gap: 4px;
   }
 
-  .action-row { cursor: grab; }
+  .action-row { cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; }
+  .action-row.dragging { cursor: grabbing; }
+
+  .drag-ghost {
+    position: fixed;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-overlay);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    pointer-events: none;
+    transform: translate(12px, -50%);
+  }
   .action-row.dragging { opacity: 0.4; }
   .action-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
   .action-row.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
