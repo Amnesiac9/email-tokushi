@@ -94,6 +94,9 @@ function prepareHtmlForSending(html: string): string {
   return normalizeEmailColors(doc.body.innerHTML);
 }
 
+/** Pause in typing before a draft is saved locally. */
+const LOCAL_SAVE_DELAY_MS = 1500;
+
 const BLOCKS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY']);
 
 /** Nothing visible follows `node` before the end of its block. */
@@ -214,8 +217,15 @@ class DraftStore {
     this.drafts.filter(d => d.id !== this.activeDraftId)
   );
 
-  // ── Auto-save timers (keyed by draft id) ──────────────────────────────────
-  private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // ── Auto-save (keyed by draft id) ─────────────────────────────────────────
+  // Changes are saved locally shortly after typing stops, and uploaded to the
+  // server's Drafts folder at most every auto-save interval (and on close).
+  private localTimers  = new Map<string, ReturnType<typeof setTimeout>>();
+  private uploadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Changes per draft, so a save only clears what it actually saved. */
+  private revisions = new Map<string, number>();
+  /** Drafts with local saves the server hasn't had yet. */
+  private unsynced = new Set<string>();
 
   // ── Initialisation ────────────────────────────────────────────────────────
 
@@ -465,9 +475,8 @@ class DraftStore {
     const id = this.activeDraftId;
     if (!id) return;
     const draft = this.drafts.find(d => d.id === id);
-    if (draft?.isDirty) {
-      // Fire-and-forget save; errors are logged inside persistDraft
-      this.persistDraft(id).catch(e => console.error('[draftStore] backgroundActive save failed:', e));
+    if (draft && (draft.isDirty || this.unsynced.has(id))) {
+      this.saveNow(id).catch(e => console.error('[draftStore] backgroundActive save failed:', e));
     }
     this.activeDraftId    = null;
     this.composeFullscreen = false;
@@ -491,34 +500,55 @@ class DraftStore {
     }
   }
 
+  /**
+   * A change to save: locally once typing pauses, and to the server when the
+   * upload timer (started by the first change since the last upload, not
+   * restarted by later ones) runs out, so steady typing still uploads.
+   */
   private scheduleAutoSave(id: string) {
-    const existing = this.autoSaveTimers.get(id);
-    if (existing) clearTimeout(existing);
+    this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
+    this.unsynced.add(id);
 
-    const intervalMs = (settingsStore.general.autoSaveInterval ?? 30) * 1000;
-    const timer = setTimeout(() => {
-      this.autoSaveTimers.delete(id);
-      this.persistDraft(id).catch(e => console.error('[draftStore] auto-save failed:', e));
-    }, intervalMs);
+    clearTimeout(this.localTimers.get(id));
+    this.localTimers.set(id, setTimeout(() => {
+      this.localTimers.delete(id);
+      this.persistDraft(id, false).catch(e => console.error('[draftStore] auto-save failed:', e));
+    }, LOCAL_SAVE_DELAY_MS));
 
-    this.autoSaveTimers.set(id, timer);
+    if (!this.uploadTimers.has(id)) {
+      const intervalMs = (settingsStore.general.autoSaveInterval ?? 30) * 1000;
+      this.uploadTimers.set(id, setTimeout(() => {
+        this.uploadTimers.delete(id);
+        this.persistDraft(id, true).catch(e => console.error('[draftStore] draft upload failed:', e));
+      }, intervalMs));
+    }
   }
 
-  private async persistDraft(id: string) {
+  private cancelAutoSave(id: string) {
+    clearTimeout(this.localTimers.get(id));
+    clearTimeout(this.uploadTimers.get(id));
+    this.localTimers.delete(id);
+    this.uploadTimers.delete(id);
+  }
+
+  private async persistDraft(id: string, upload: boolean) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
+    const rev = this.revisions.get(id) ?? 0;
 
-    await api.saveDraft(draftInput(draft));
+    await api.saveDraft(draftInput(draft), upload);
 
+    // Changed while saving: still unsaved (its timers save it).
+    if ((this.revisions.get(id) ?? 0) !== rev) return;
     draft.isDirty = false;
     draft.savedAt = Date.now();
+    if (upload) this.unsynced.delete(id);
   }
 
-  /** Flush pending auto-save for a draft immediately. */
+  /** Save a draft now, locally and to the server (closing, collapsing). */
   async saveNow(id: string) {
-    const timer = this.autoSaveTimers.get(id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
-    await this.persistDraft(id);
+    this.cancelAutoSave(id);
+    await this.persistDraft(id, true);
   }
 
   // ── Close flow ────────────────────────────────────────────────────────────
@@ -587,9 +617,8 @@ class DraftStore {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
 
-    // Cancel pending auto-save
-    const timer = this.autoSaveTimers.get(id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
+    this.cancelAutoSave(id);
+    this.unsynced.delete(id);
 
     const idx = this.drafts.findIndex(d => d.id === id);
     if (idx !== -1) this.drafts.splice(idx, 1);
@@ -647,8 +676,8 @@ class DraftStore {
     };
     const sent: Draft = { ...$state.snapshot(draft), sendError: null, sendErrorDetail: null };
 
-    const timer = this.autoSaveTimers.get(draft.id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(draft.id); }
+    this.cancelAutoSave(draft.id);
+    this.unsynced.delete(draft.id);
     this.drafts = this.drafts.filter(d => d.id !== draft.id);
     this.activeDraftId    = null;
     this.composeFullscreen = false;
@@ -656,7 +685,7 @@ class DraftStore {
     // A message that waits can outlast a restart: what comes back then (on
     // Edit, Cancel or a failure) is the saved draft, so save it as sent.
     if (input.send_at) {
-      await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before queuing failed:', e));
+      await api.saveDraft(draftInput(sent), true).catch(e => console.error('[draftStore] save before queuing failed:', e));
     }
     await outboxStore.send(sent, input);
   }

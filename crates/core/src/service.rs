@@ -1576,8 +1576,9 @@ impl MailService {
         Ok(self.store.drafts(account_id).await?)
     }
 
-    /// Save locally, then upload to the server's Drafts folder in the background.
-    pub async fn save_draft(&self, draft: DraftInput) -> ApiResult<()> {
+    /// Save locally; with `upload`, also upload to the server's Drafts folder
+    /// in the background (the app saves locally as you type, uploads less often).
+    pub async fn save_draft(&self, draft: DraftInput, upload: bool) -> ApiResult<()> {
         // Switched to sending from another account: drop the old server copy.
         if let Some((old_account, old_remote)) = self.store.draft_owner(&draft.id).await? {
             if old_account != draft.account_id {
@@ -1585,7 +1586,7 @@ impl MailService {
             }
         }
         self.store.upsert_draft(&draft).await?;
-        if draft.to_address.trim().is_empty() || draft.subject.trim().is_empty() {
+        if !upload || draft.to_address.trim().is_empty() || draft.subject.trim().is_empty() {
             return Ok(());
         }
         let account = self.account(&draft.account_id).await?;

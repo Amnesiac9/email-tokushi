@@ -127,10 +127,12 @@
       {/if}
     </span>
 
-    {#if draft.isDirty}
-      <span class="draft-badge">Saving…</span>
-    {:else if draft.savedAt}
-      <span class="draft-badge">Draft saved</span>
+    <!-- When it was last saved (on this computer: it's saved shortly after
+         typing pauses, and uploaded to the server less often). -->
+    {#if draft.savedAt}
+      <span class="draft-badge" title={draft.isDirty ? 'Newer changes are saved when you pause typing' : undefined}>
+        Draft saved {new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+      </span>
     {/if}
 
     <span class="reply-header-gap"></span>

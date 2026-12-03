@@ -65,8 +65,8 @@
     <h3 class="group-title">Auto-save</h3>
     <div class="setting-row">
       <div class="setting-info">
-        <span class="setting-label">Auto-save interval</span>
-        <span class="setting-desc">How often to automatically save drafts while composing.</span>
+        <span class="setting-label">Upload interval</span>
+        <span class="setting-desc">Drafts are saved on this computer as you type; this is how often they're uploaded to your Drafts folder while you write. Closing a draft uploads it right away.</span>
       </div>
       <div class="setting-control">
         <select
