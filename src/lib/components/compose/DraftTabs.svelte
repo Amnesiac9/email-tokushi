@@ -18,13 +18,48 @@
   function manage(key: string, el: HTMLElement) {
     managing = managing?.key === key ? null : { key, el };
   }
+
+  // Tabs shrink to fit; past their smallest the list scrolls sideways (the
+  // wheel scrolls it too). WebKitGTK keeps a stale scroll offset when the
+  // tabs fit again, so it's put back whenever the list or its tabs resize.
+  let list = $state<HTMLDivElement | null>(null);
+
+  function clampScroll() {
+    if (!list) return;
+    const max = Math.max(0, list.scrollWidth - list.clientWidth);
+    if (list.scrollLeft > max) list.scrollLeft = max;
+  }
+
+  $effect(() => {
+    const el = list;
+    if (!el) return;
+    const ro = new ResizeObserver(clampScroll);
+    ro.observe(el);
+    for (const child of el.children) ro.observe(child);
+    const mo = new MutationObserver(() => {
+      ro.disconnect();
+      ro.observe(el);
+      for (const child of el.children) ro.observe(child);
+      clampScroll();
+    });
+    mo.observe(el, { childList: true });
+    return () => { ro.disconnect(); mo.disconnect(); };
+  });
+
+  function onWheel(e: WheelEvent) {
+    if (!list || list.scrollWidth <= list.clientWidth) return;
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (delta === 0) return;
+    e.preventDefault();
+    list.scrollLeft += delta;
+  }
 </script>
 
 <!-- Thin tab bar — visible when there are any drafts (backgrounded or active) -->
 <div class="draft-tabs-bar">
   <span class="draft-tabs-label">Drafts</span>
 
-  <div class="draft-tabs-list">
+  <div class="draft-tabs-list" bind:this={list} onwheel={onWheel}>
     {#each draftStore.drafts as draft (draft.id)}
       {@const isActive = draft.id === draftStore.activeDraftId}
       <div
@@ -171,7 +206,8 @@
     gap: 3px;
     overflow-x: auto;
     flex: 1;
-    /* Hide scrollbar but allow scrolling for many tabs */
+    min-width: 0;
+    /* No scrollbar (the bar is too thin for one): the wheel scrolls it. */
     scrollbar-width: none;
   }
   .draft-tabs-list::-webkit-scrollbar { display: none; }
@@ -189,7 +225,9 @@
     cursor: pointer;
     transition: background 80ms, color 80ms, border-color 80ms;
     white-space: nowrap;
-    flex-shrink: 0;
+    /* Shrink to share the bar, down to a readable stub. */
+    flex: 0 1 auto;
+    min-width: 72px;
     user-select: none;
   }
 
@@ -206,6 +244,7 @@
   }
 
   .draft-tab-subject {
+    min-width: 0;
     max-width: 160px;
     overflow: hidden;
     text-overflow: ellipsis;

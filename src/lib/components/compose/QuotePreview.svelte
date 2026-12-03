@@ -8,9 +8,8 @@
   /**
    * The quoted original under a reply, exactly as it will be sent (the
    * backend adds it when sending; it isn't part of the editor's text).
-   * With `reference`, an earlier message shown for reference only.
    */
-  let { messageId, reference = false }: { messageId: number; reference?: boolean } = $props();
+  let { messageId }: { messageId: number } = $props();
 
   let quote  = $state<string | null>(null);
   let images = $state<Record<string, string>>({});
@@ -66,11 +65,13 @@
     sandbox="allow-scripts"
   ></iframe>
 {:else if failed}
-  <p class="quote-note">{reference ? "This message couldn't be loaded." : "The original message couldn't be loaded; it will be quoted when sending if it's available."}</p>
+  <p class="quote-note">The original message couldn't be loaded; it will be quoted when sending if it's available.</p>
 {/if}
 
 <style>
+  /* Full height in the reply's flex column, which scrolls instead of shrinking it. */
   .quote-frame {
+    flex-shrink: 0;
     display: block;
     width: 100%;
     border: none;

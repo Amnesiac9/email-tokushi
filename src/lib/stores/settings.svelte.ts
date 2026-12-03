@@ -28,7 +28,6 @@ export interface GeneralSettings {
   previewLines:          number;   // 1 | 2 | 3
   defaultFormat:         'html' | 'plaintext';
   replyFormat:           'same' | 'html';
-  autoSaveInterval:      number;   // seconds
   /**
    * Desktop notifications for new Inbox mail (accounts can opt out).  The
    * backend reads this and the next key from the saved `settings` pref
@@ -119,7 +118,6 @@ const DEFAULTS: StorageShape = {
     previewLines:         2,
     defaultFormat:        'html',
     replyFormat:          'same',
-    autoSaveInterval:     30,
     notifyNewMail:        true,
     notificationPreview:  'full',
     eventReminders:       true,
