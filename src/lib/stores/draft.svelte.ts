@@ -8,7 +8,7 @@ import { accountStore } from '$lib/stores/accounts.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { normalizeEmailColors } from '$lib/emailColors';
-import { replyAllRecipients } from '$lib/addresses';
+import { formatAddress, replyAllRecipients } from '$lib/addresses';
 import { asEditorHtml } from '$lib/components/compose/editorExtensions';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -104,6 +104,8 @@ const SAVE_DELAY_MS = 2000;
 const SAVE_MAX_WAIT_MS = 15_000;
 /** "Saving…" shows at least this long, so a quick save is still seen. */
 const SAVING_SHOWN_MS = 500;
+/** A deleted draft is kept this long for Undo (as long as the Undo toast shows). */
+const UNDO_DISCARD_MS = 8000;
 
 const BLOCKS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY']);
 
@@ -156,9 +158,15 @@ function fromRow(r: DraftRow): Draft {
     inReplyTo:             r.in_reply_to ?? null,
     isHtmlCapable:         r.is_html_capable,
     plainTextWarningShown: false,
-    savedAt:               Date.now(),
+    savedAt:               savedTime(r.updated_at),
     isDirty:               false,
   };
+}
+
+/** When a saved draft was last saved (SQLite's UTC `YYYY-MM-DD HH:MM:SS`), in ms. */
+function savedTime(at: string): number {
+  const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? at : `${at.replace(' ', 'T')}Z`);
+  return Number.isNaN(ms) ? Date.now() : ms;
 }
 
 /** What the backend saves for a draft. */
@@ -254,6 +262,42 @@ class DraftStore {
     }
   }
 
+  /**
+   * Drop drafts the backend no longer has: sent or deleted in another app
+   * (it notices when their server copy leaves Drafts).  Drafts with changes
+   * not yet saved, or open, stay.
+   */
+  async refreshForAccount(accountId: string) {
+    let rows: DraftRow[];
+    try {
+      rows = await api.loadDrafts(accountId);
+    } catch (e) {
+      console.error('[draftStore] refresh failed:', e);
+      return;
+    }
+    const kept = new Set(rows.map(r => r.id));
+    const gone = this.drafts.filter(d =>
+      d.accountId === accountId && !kept.has(d.id) && d.id !== this.activeDraftId
+      && d.savedAt !== null && !d.isDirty && !d.saving && !this.running.has(d.id) && !this.pendingDiscards.has(d.id));
+    if (gone.length) this.drafts = this.drafts.filter(d => !gone.includes(d));
+  }
+
+  /**
+   * Your drafts answering any of `messages` (a conversation), newest first:
+   * replies and forwards written here, and drafts continued from elsewhere
+   * that answer one of them.
+   */
+  draftsIn(messages: MessageSummary[]): Draft[] {
+    if (messages.length === 0) return [];
+    const account = messages[0].account_id;
+    const ids = new Set(messages.map(m => m.id));
+    const messageIds = new Set(messages.map(m => m.internet_message_id).filter(Boolean));
+    return this.drafts
+      .filter(d => d.accountId === account
+        && ((d.replyToId !== null && ids.has(d.replyToId)) || (!!d.inReplyTo && messageIds.has(d.inReplyTo))))
+      .sort((a, b) => (b.savedAt ?? Date.now()) - (a.savedAt ?? Date.now()));
+  }
+
   // ── Open / restore ────────────────────────────────────────────────────────
 
   /** The account's signature for this kind of draft ('' if it has none or it isn't used here). */
@@ -341,12 +385,13 @@ class DraftStore {
     const sender = { name: msg.from_name, address: msg.from_address };
     const self = this.accountAddress(accountId);
     const mine = !!self && self.toLowerCase() === msg.from_address.toLowerCase();
-    let to = msg.from_address;
+    // With the name, so the To field shows who it is.
+    let to = formatAddress(sender);
     let cc = '';
     if (all) {
       ({ to, cc } = replyAllRecipients(sender, msg.to_addresses, msg.cc_addresses, [self]));
       // Nobody left (a message to yourself): reply to the sender.
-      if (!to && !cc) to = msg.from_address;
+      if (!to && !cc) to = formatAddress(sender);
     } else if (mine && msg.to_addresses) {
       // Replying to a message this account sent: to whoever it went to.
       to = msg.to_addresses;
@@ -640,6 +685,47 @@ class DraftStore {
     this.showCloseDialog = false;
     this.pendingCloseId  = null;
     await this.discardDraft(id);
+  }
+
+  /** Drafts deleted with Undo still offered: deleted for good when the time's up. */
+  private pendingDiscards = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Delete a draft, with Undo (toast and Ctrl+Z).  It's removed at once and
+   * deleted here and on the server once Undo is no longer shown, so undoing
+   * brings it back whole (files included).  Undone later than that, it comes
+   * back without its files.
+   */
+  discardWithUndo(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    const copy = $state.snapshot(draft) as Draft;
+    this.cancelAutoSave(id);
+    this.drafts = this.drafts.filter(d => d.id !== id);
+    if (this.activeDraftId === id) {
+      this.activeDraftId     = null;
+      this.composeFullscreen = false;
+    }
+    this.pendingDiscards.set(id, setTimeout(() => {
+      this.pendingDiscards.delete(id);
+      api.deleteDraft(copy.accountId, id).catch(e => console.error('[draftStore] delete failed:', e));
+    }, UNDO_DISCARD_MS));
+    undoStore.push({
+      label: 'Draft deleted',
+      run: async () => {
+        const timer = this.pendingDiscards.get(id);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          this.pendingDiscards.delete(id);
+        } else {
+          copy.attachments = [];
+          copy.isDirty = true;
+        }
+        if (this.drafts.some(d => d.id === id)) return;
+        this.drafts.push(copy);
+        if (copy.isDirty) this.scheduleAutoSave(id);
+      },
+    });
   }
 
   /** Permanently delete a draft. */

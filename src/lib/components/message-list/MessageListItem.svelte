@@ -14,6 +14,7 @@
     hasDraft    = false,
     unread,
     threadCount = 1,
+    expandable,
     expanded    = false,
     gutter      = false,
     ontoggle,
@@ -30,6 +31,8 @@
     unread?:    boolean;
     /** Messages in the conversation; more than one shows the expand strip. */
     threadCount?: number;
+    /** Shows the expand strip (default: more than one message). */
+    expandable?: boolean;
     expanded?:  boolean;
     /** Leave room on the left for the expand strip (conversation view). */
     gutter?:    boolean;
@@ -136,12 +139,12 @@
     {/if}
   </span>
 
-  {#if threadCount > 1}
+  {#if expandable ?? threadCount > 1}
     <!-- Full-height strip on the left: show / hide the conversation's messages -->
     <button
       class="msg-thread-toggle"
       class:expanded
-      title={expanded ? 'Hide conversation' : `Show all ${threadCount} messages in this conversation`}
+      title={expanded ? 'Hide conversation' : threadCount > 1 ? `Show all ${threadCount} messages in this conversation` : 'Show the conversation and its draft'}
       aria-label={expanded ? 'Hide conversation' : 'Show conversation'}
       aria-expanded={expanded}
       onclick={onToggle}

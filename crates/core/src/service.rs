@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::account::{Account, AccountOptions, AuthKind, SyncLookback, SyncMode, SyncSettings};
+use crate::account::{Account, AccountOptions, AuthKind, ProviderKind, SyncLookback, SyncMode, SyncSettings};
 use crate::calendar::sync::{sync_calendar_into_store, CalendarManager};
 use crate::calendar::{
     BusySlot, Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind,
@@ -1572,7 +1572,15 @@ impl MailService {
 
     // ── Drafts and sending ───────────────────────────────────────────────────
 
+    /// The account's drafts.  Ones sent or deleted in another app since
+    /// (Outlook: their server copy moved out of Drafts) are dropped first.
     pub async fn drafts(&self, account_id: &str) -> ApiResult<Vec<Draft>> {
+        if self.account(account_id).await?.provider == ProviderKind::Outlook {
+            for id in self.store.drafts_gone_from_server(account_id).await? {
+                tracing::info!(draft_id = %id, "draft sent or deleted elsewhere; removing it here");
+                self.store.delete_draft(account_id, &id).await?;
+            }
+        }
         Ok(self.store.drafts(account_id).await?)
     }
 

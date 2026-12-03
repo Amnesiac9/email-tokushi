@@ -537,18 +537,24 @@
             {@const members = messageStore.rowOf(message.id)?.members ?? [message]}
             {@const threadCount = message.conversation_id && settingsStore.general.conversationView && !messageStore.searching
               ? Math.max(message.thread_count, members.length) : 1}
-            {@const expanded = threadCount > 1 && messageStore.isExpanded(message)}
+            {@const conversation = settingsStore.general.conversationView && !messageStore.searching && !!message.conversation_id}
+            {@const hasDraft = draftStore.draftsIn(messageStore.threadOf(message) ?? members).length > 0
+              || (conversation && messageStore.draftsOf(message).length > 0)}
+            <!-- A conversation with a draft opens too, to show the draft. -->
+            {@const expandable = threadCount > 1 || (conversation && hasDraft)}
+            {@const expanded = expandable && messageStore.isExpanded(message)}
             <MessageListItem
               {message}
               accountId={message.account_id}
               selected={messageStore.isSelected(message.id)}
               unread={members.some(m => !m.is_read)}
               {threadCount}
+              {expandable}
               {expanded}
               gutter={settingsStore.general.conversationView && !messageStore.searching}
               ontoggle={() => messageStore.toggleExpanded(message)}
               folderLabel={folderLabel(message)}
-              hasDraft={members.some(m => draftStore.drafts.some(d => d.replyToId === m.id))}
+              {hasDraft}
               onclick={(e) => onRowClick(message.id, e)}
               oncontextmenu={(e) => contextMenu.open(e, messageMenu(message, selectMessage))}
             />

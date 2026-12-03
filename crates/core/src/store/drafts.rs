@@ -111,6 +111,29 @@ impl Store {
         Ok(())
     }
 
+    /// Drafts whose server copy has left the Drafts folder: sent or deleted
+    /// in another app (the copy is now in Sent Items or Deleted Items), so
+    /// they're no longer drafts.  Only for servers whose message ids follow
+    /// a message between folders (Graph); IMAP UIDs are per folder.  Drafts
+    /// waiting in the outbox are left alone (a scheduled one sits in the
+    /// server's Outbox).
+    pub async fn drafts_gone_from_server(&self, account_id: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT d.id FROM drafts d
+             WHERE d.account_id = ?1 AND d.remote_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM messages m
+                           WHERE m.account_id = ?1 AND m.remote_id = d.remote_id
+                             AND m.folder_id NOT IN (SELECT id FROM folders
+                                                     WHERE account_id = ?1 AND special_use = 'Drafts'))
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.draft_id = d.id AND o.status IN ('queued', 'sending'))",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
     pub async fn drafts(&self, account_id: &str) -> Result<Vec<Draft>> {
         let rows: Vec<DraftRow> = sqlx::query_as(
             "SELECT id, account_id, reply_to_id, folder_id, to_address, cc_address, bcc_address, subject,

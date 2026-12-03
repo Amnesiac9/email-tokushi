@@ -13,15 +13,29 @@ import Link from '@tiptap/extension-link';
 import Underline from '@tiptap/extension-underline';
 import { EMOTICONS } from '$lib/emoji';
 
-/** Extensions that define the document (no editor-only UI like placeholders). */
-export function documentExtensions(): Extensions {
+/**
+ * Extensions that define the document (no editor-only UI like placeholders).
+ * `resizableImages`: images get corner handles to drag to a size (kept in
+ * their `width` / `height`, which mail clients honour).
+ */
+export function documentExtensions({ resizableImages = false } = {}): Extensions {
   return [
     StarterKit,
     Underline,
     TextStyle,
     Color,
     FontFamily,
-    Image.configure({ inline: true, allowBase64: true }),
+    Image.configure({
+      inline: true,
+      allowBase64: true,
+      resize: resizableImages && {
+        enabled: true,
+        directions: ['top-left', 'top-right', 'bottom-left', 'bottom-right'],
+        minWidth: 16,
+        minHeight: 16,
+        alwaysPreserveAspectRatio: true,
+      },
+    }),
     Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
   ];
 }
@@ -114,4 +128,25 @@ function offsetOf(parent: PMNode, index: number): number {
   let offset = 0;
   for (let i = 0; i < index; i++) offset += parent.child(i).nodeSize;
   return offset;
+}
+
+/** Widest an inserted image starts (it can be dragged larger). */
+const IMAGE_START_WIDTH = 600;
+
+/**
+ * An image's size to insert it at: as it is, or narrowed to fit `room`
+ * (and at most IMAGE_START_WIDTH), keeping its shape.  Null if it can't be read.
+ */
+export function imageStartSize(src: string, room: number): Promise<{ width: number; height: number } | null> {
+  return new Promise(resolve => {
+    const img = new window.Image();
+    img.onload = () => {
+      const { naturalWidth: w, naturalHeight: h } = img;
+      if (!w || !h) return resolve(null);
+      const max = Math.max(80, Math.min(IMAGE_START_WIDTH, room));
+      resolve(w <= max ? { width: w, height: h } : { width: max, height: Math.round((h * max) / w) });
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
 }

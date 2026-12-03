@@ -57,8 +57,16 @@
     // Sync wrote new mail / deletions / flag changes to the cache: re-read the
     // visible list from there (no network round-trip).
     let pending: ReturnType<typeof setTimeout> | null = null;
+    const draftChecks = new Map<string, ReturnType<typeof setTimeout>>();
     syncStore.onFolderChanged(({ account_id, folder_id }) => {
       folderStore.refreshCountsSoon(account_id);
+      // A draft sent or deleted in another app leaves Drafts: drop it here too.
+      if (!draftChecks.has(account_id)) {
+        draftChecks.set(account_id, setTimeout(() => {
+          draftChecks.delete(account_id);
+          draftStore.refreshForAccount(account_id);
+        }, 2000));
+      }
       if (!messageStore.shows(account_id, folder_id)) return;
       // Coalesce bursts (initial sync announces every batch).
       if (pending) return;
