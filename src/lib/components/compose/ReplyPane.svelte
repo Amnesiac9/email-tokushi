@@ -127,12 +127,17 @@
       {/if}
     </span>
 
-    <!-- When it was last saved (on this computer: it's saved shortly after
-         typing pauses, and uploaded to the server less often). -->
-    {#if draft.savedAt}
-      <span class="draft-badge" title={draft.isDirty ? 'Newer changes are saved when you pause typing' : undefined}>
-        Draft saved {new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-      </span>
+    <!-- Saving, then when it was saved: to your Drafts folder, or only on this
+         computer (no recipient or subject yet, or the server was out of reach). -->
+    {#if draft.saving}
+      <span class="draft-badge">Saving…</span>
+    {:else if draft.savedAt}
+      {@const at = new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+      {#if draft.savedLocally}
+        <span class="draft-badge" title="Not in your Drafts folder yet: it needs a recipient and a subject, or the server couldn't be reached. The next save tries again.">Saved on this computer {at}</span>
+      {:else}
+        <span class="draft-badge">Draft saved {at}</span>
+      {/if}
     {/if}
 
     <span class="reply-header-gap"></span>

@@ -554,7 +554,7 @@ pub async fn load_drafts(state: State<'_, AppState>, account_id: String) -> Res<
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput, upload: bool) -> Res<()> {
+pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput, upload: bool) -> Res<bool> {
     state.service.save_draft(draft, upload).await
 }
 

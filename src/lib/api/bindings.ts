@@ -121,7 +121,7 @@ export const commands = {
 	/**  Drop cached bodies and images (they re-download on open). */
 	clearMessageCache: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_message_cache", { accountId }, options),
 	loadDrafts: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Draft[]>("load_drafts", { accountId }, options),
-	saveDraft: (draft: DraftInput, upload: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_draft", { draft, upload }, options),
+	saveDraft: (draft: DraftInput, upload: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("save_draft", { draft, upload }, options),
 	deleteDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_draft", { accountId, id }, options),
 	/**  Queue a message in the outbox (it goes at `message.send_at`). */
 	sendMessage: (message: OutgoingInput, options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem>("send_message", { message }, options),

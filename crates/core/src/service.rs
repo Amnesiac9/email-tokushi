@@ -1576,9 +1576,11 @@ impl MailService {
         Ok(self.store.drafts(account_id).await?)
     }
 
-    /// Save locally; with `upload`, also upload to the server's Drafts folder
-    /// in the background (the app saves locally as you type, uploads less often).
-    pub async fn save_draft(&self, draft: DraftInput, upload: bool) -> ApiResult<()> {
+    /// Save locally; with `upload`, then to the server's Drafts folder.
+    /// True once the server has it; false when it's only saved here (not
+    /// uploaded, no recipient or subject yet, no Drafts folder, or the upload
+    /// failed: the next save tries again).
+    pub async fn save_draft(&self, draft: DraftInput, upload: bool) -> ApiResult<bool> {
         // Switched to sending from another account: drop the old server copy.
         if let Some((old_account, old_remote)) = self.store.draft_owner(&draft.id).await? {
             if old_account != draft.account_id {
@@ -1587,11 +1589,11 @@ impl MailService {
         }
         self.store.upsert_draft(&draft).await?;
         if !upload || draft.to_address.trim().is_empty() || draft.subject.trim().is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let account = self.account(&draft.account_id).await?;
         let Some(drafts_folder) = self.store.folder_by_special_use(&account.id, "Drafts").await? else {
-            return Ok(());
+            return Ok(false);
         };
         let provider = self.provider(&account.id).await?;
         let body_text = if draft.body_text.trim().is_empty() { "(draft)".to_string() } else { draft.body_text.clone() };
@@ -1611,13 +1613,14 @@ impl MailService {
         self.quote_original(draft.reply_to_id, &mut message).await;
         crate::inline::extract_data_images(&mut message);
         let (draft_id, store, lock) = (draft.id, self.store.clone(), self.draft_uploads.clone());
-        tokio::spawn(async move {
+        // Its own task, so it finishes even if the app stops waiting for it.
+        let upload = tokio::spawn(async move {
             let _guard = lock.lock().await;
             let result = async {
                 // Sent, being sent or discarded while waiting: nothing to upload.
-                let Some(remote_id) = store.draft_remote_id(&draft_id).await? else { return Ok(()) };
+                let Some(remote_id) = store.draft_remote_id(&draft_id).await? else { return Ok(false) };
                 if store.draft_sending(&draft_id).await? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let saved = provider.save_draft(&drafts_folder.id, &draft_id, remote_id.as_deref(), &message).await?;
                 if let Some(saved) = saved {
@@ -1625,16 +1628,18 @@ impl MailService {
                         // Discarded during the upload: remove the copy we just made.
                         let mref = MessageRef { folder_id: drafts_folder.id.clone(), remote_id: saved };
                         provider.delete_permanently(&mref).await?;
+                        return Ok(false);
                     }
                 }
-                anyhow::Ok(())
+                anyhow::Ok(true)
             }
             .await;
-            if let Err(e) = result {
+            result.unwrap_or_else(|e| {
                 tracing::warn!(draft_id, error = %format!("{e:#}"), "server draft upload failed");
-            }
+                false
+            })
         });
-        Ok(())
+        Ok(upload.await.unwrap_or(false))
     }
 
     /// Edit a draft saved elsewhere (another device or app): it becomes a
