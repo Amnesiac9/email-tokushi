@@ -2,7 +2,6 @@
   import { onMount, untrack } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
   import QuotePreview from './QuotePreview.svelte';
-  import EarlierMessages from './EarlierMessages.svelte';
   import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
@@ -82,12 +81,11 @@
   }
 </script>
 
-<!-- The original, as it will be quoted under the reply (added when sending),
-     then the conversation's earlier messages for reference (not sent). -->
+<!-- The original, as it will be quoted under the reply (added when sending);
+     it carries the thread's history when its sender quoted it. -->
 {#snippet quoted()}
   {#if replyToId !== null}
     <QuotePreview messageId={replyToId} />
-    <EarlierMessages messageId={replyToId} />
   {/if}
 {/snippet}
 
