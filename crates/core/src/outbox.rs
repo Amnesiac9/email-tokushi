@@ -98,6 +98,10 @@ impl MailService {
     /// mid-way (see `Store::outbox_recover`).  Returns the waiting
     /// messages, for [`Self::resume_outbox`].
     pub async fn recover_outbox(&self) -> Vec<String> {
+        // Files kept for Undo of deleted drafts, which ended with the last run.
+        if let Err(e) = self.store.drop_unclaimed_draft_files().await {
+            tracing::warn!(error = %format!("{e:#}"), "couldn't clear the files of deleted drafts");
+        }
         match self.store.outbox_recover().await {
             Ok((waiting, failed)) => {
                 *self.outbox_notices.lock().unwrap() = failed;

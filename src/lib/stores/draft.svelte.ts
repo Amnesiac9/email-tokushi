@@ -8,7 +8,7 @@ import { accountStore } from '$lib/stores/accounts.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { normalizeEmailColors } from '$lib/emailColors';
-import { replyAllRecipients } from '$lib/addresses';
+import { formatAddress, replyAllRecipients } from '$lib/addresses';
 import { asEditorHtml } from '$lib/components/compose/editorExtensions';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -156,9 +156,15 @@ function fromRow(r: DraftRow): Draft {
     inReplyTo:             r.in_reply_to ?? null,
     isHtmlCapable:         r.is_html_capable,
     plainTextWarningShown: false,
-    savedAt:               Date.now(),
+    savedAt:               savedTime(r.updated_at),
     isDirty:               false,
   };
+}
+
+/** When a saved draft was last saved (SQLite's UTC `YYYY-MM-DD HH:MM:SS`), in ms. */
+function savedTime(at: string): number {
+  const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? at : `${at.replace(' ', 'T')}Z`);
+  return Number.isNaN(ms) ? Date.now() : ms;
 }
 
 /** What the backend saves for a draft. */
@@ -254,6 +260,42 @@ class DraftStore {
     }
   }
 
+  /**
+   * Drop drafts the backend no longer has: sent or deleted in another app
+   * (it notices when their server copy leaves Drafts).  Drafts with changes
+   * not yet saved, or open, stay.
+   */
+  async refreshForAccount(accountId: string) {
+    let rows: DraftRow[];
+    try {
+      rows = await api.loadDrafts(accountId);
+    } catch (e) {
+      console.error('[draftStore] refresh failed:', e);
+      return;
+    }
+    const kept = new Set(rows.map(r => r.id));
+    const gone = this.drafts.filter(d =>
+      d.accountId === accountId && !kept.has(d.id) && d.id !== this.activeDraftId
+      && d.savedAt !== null && !d.isDirty && !d.saving && !this.running.has(d.id));
+    if (gone.length) this.drafts = this.drafts.filter(d => !gone.includes(d));
+  }
+
+  /**
+   * Your drafts answering any of `messages` (a conversation), newest first:
+   * replies and forwards written here, and drafts continued from elsewhere
+   * that answer one of them.
+   */
+  draftsIn(messages: MessageSummary[]): Draft[] {
+    if (messages.length === 0) return [];
+    const account = messages[0].account_id;
+    const ids = new Set(messages.map(m => m.id));
+    const messageIds = new Set(messages.map(m => m.internet_message_id).filter(Boolean));
+    return this.drafts
+      .filter(d => d.accountId === account
+        && ((d.replyToId !== null && ids.has(d.replyToId)) || (!!d.inReplyTo && messageIds.has(d.inReplyTo))))
+      .sort((a, b) => (b.savedAt ?? Date.now()) - (a.savedAt ?? Date.now()));
+  }
+
   // ── Open / restore ────────────────────────────────────────────────────────
 
   /** The account's signature for this kind of draft ('' if it has none or it isn't used here). */
@@ -341,12 +383,13 @@ class DraftStore {
     const sender = { name: msg.from_name, address: msg.from_address };
     const self = this.accountAddress(accountId);
     const mine = !!self && self.toLowerCase() === msg.from_address.toLowerCase();
-    let to = msg.from_address;
+    // With the name, so the To field shows who it is.
+    let to = formatAddress(sender);
     let cc = '';
     if (all) {
       ({ to, cc } = replyAllRecipients(sender, msg.to_addresses, msg.cc_addresses, [self]));
       // Nobody left (a message to yourself): reply to the sender.
-      if (!to && !cc) to = msg.from_address;
+      if (!to && !cc) to = formatAddress(sender);
     } else if (mine && msg.to_addresses) {
       // Replying to a message this account sent: to whoever it went to.
       to = msg.to_addresses;
@@ -633,33 +676,53 @@ class DraftStore {
     }
   }
 
-  /** Discard the pending draft and delete it (from the dialog). */
-  async discardPending() {
+  /** Discard the pending draft (from the dialog): deleted, with Undo. */
+  discardPending() {
     const id = this.pendingCloseId;
     if (!id) return;
     this.showCloseDialog = false;
     this.pendingCloseId  = null;
-    await this.discardDraft(id);
+    this.trashDraft(id);
   }
 
-  /** Permanently delete a draft. */
-  async discardDraft(id: string) {
+  /**
+   * Delete a draft as Outlook does: its server copy moves to Deleted Items.
+   * Undo (toast, or Ctrl+Z while Tokushi runs) brings it back as it was,
+   * files and unsaved changes included, its server copy back in Drafts.
+   */
+  trashDraft(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
-
+    const copy = $state.snapshot(draft) as Draft;
+    // After a save of it in progress, which would put it back.
+    const saving = this.queued.get(id) ?? this.running.get(id);
     this.cancelAutoSave(id);
-
-    const idx = this.drafts.findIndex(d => d.id === id);
-    if (idx !== -1) this.drafts.splice(idx, 1);
-
+    this.drafts = this.drafts.filter(d => d.id !== id);
     if (this.activeDraftId === id) {
-      this.activeDraftId    = null;
+      this.activeDraftId     = null;
       this.composeFullscreen = false;
     }
-
-    api.deleteDraft(draft.accountId, id).catch(e =>
-      console.error('[draftStore] delete failed:', e)
-    );
+    const trashed = (async () => {
+      await saving?.catch(() => {});
+      return api.trashDraft(copy.accountId, id);
+    })();
+    trashed.catch(e => {
+      // Nothing was deleted: it's back.
+      if (!this.drafts.some(d => d.id === id)) this.drafts.push(copy);
+      undoStore.error = `Couldn't delete the draft: ${errorMessage(e)}`;
+    });
+    undoStore.push({
+      label: 'Draft deleted',
+      run: async () => {
+        const t = await trashed.catch(() => null);
+        if (!t || this.drafts.some(d => d.id === id)) return;
+        const row = await api.restoreDraft(draftInput(copy), t);
+        // Changes the server hadn't seen yet are saved again.
+        const unsaved = copy.isDirty || !!copy.savedLocally;
+        this.drafts.push({ ...copy, attachments: row.attachments, saving: false, isDirty: unsaved });
+        if (unsaved) this.scheduleAutoSave(id);
+      },
+    });
   }
 
   // ── Compose pane geometry ─────────────────────────────────────────────────

@@ -14,6 +14,7 @@
     hasDraft    = false,
     unread,
     threadCount = 1,
+    expandable,
     expanded    = false,
     gutter      = false,
     ontoggle,
@@ -30,6 +31,8 @@
     unread?:    boolean;
     /** Messages in the conversation; more than one shows the expand strip. */
     threadCount?: number;
+    /** Shows the expand strip (default: more than one message). */
+    expandable?: boolean;
     expanded?:  boolean;
     /** Leave room on the left for the expand strip (conversation view). */
     gutter?:    boolean;
@@ -49,6 +52,8 @@
   const isPinned  = $derived(messageStore.rowOf(message.id)?.pinned ?? flags.isPinned);
   const flagState = $derived(flags.flagState);
   const hasTags   = $derived(flags.tags.length > 0);
+  /** Tags as chips before the preview (else the tag icon shows them). */
+  const tagChips  = $derived(settingsStore.general.tagStyle === 'chips');
 
   // Tag defs for the applied tags (for tooltip + icon colour)
   const appliedTagDefs = $derived(
@@ -71,7 +76,7 @@
   let tooltipPos = $state<{ top: number; right: number } | null>(null);
 
   function onTagBtnEnter() {
-    if (showTagPopover || !hasTags) return;
+    if (showTagPopover || !hasTags || tagChips) return;
     const rect = tagBtnEl?.getBoundingClientRect();
     if (!rect) return;
     tooltipPos = { top: rect.top - 4, right: window.innerWidth - rect.right };
@@ -136,12 +141,12 @@
     {/if}
   </span>
 
-  {#if threadCount > 1}
+  {#if expandable ?? threadCount > 1}
     <!-- Full-height strip on the left: show / hide the conversation's messages -->
     <button
       class="msg-thread-toggle"
       class:expanded
-      title={expanded ? 'Hide conversation' : `Show all ${threadCount} messages in this conversation`}
+      title={expanded ? 'Hide conversation' : threadCount > 1 ? `Show all ${threadCount} messages in this conversation` : 'Show the conversation and its draft'}
       aria-label={expanded ? 'Hide conversation' : 'Show conversation'}
       aria-expanded={expanded}
       onclick={onToggle}
@@ -176,25 +181,25 @@
     <button
       bind:this={tagBtnEl}
       class="msg-action-btn"
-      class:has-tags={hasTags}
-      class:multi-tags={multipleTagDefs.length > 0}
-      title={hasTags ? undefined : 'Add tag'}
+      class:has-tags={hasTags && !tagChips}
+      class:multi-tags={multipleTagDefs.length > 0 && !tagChips}
+      title={tagChips ? 'Tags' : hasTags ? undefined : 'Add tag'}
       onclick={onTagBtn}
       onmouseenter={onTagBtnEnter}
       onmouseleave={onTagBtnLeave}
       type="button"
     >
       <svg
-        width={multipleTagDefs.length > 0 ? 10 : 12}
-        height={multipleTagDefs.length > 0 ? 10 : 12}
+        width={multipleTagDefs.length > 0 && !tagChips ? 10 : 12}
+        height={multipleTagDefs.length > 0 && !tagChips ? 10 : 12}
         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round"
-        style={latestTagDef ? `color:${latestTagDef.color}` : undefined}
+        style={latestTagDef && !tagChips ? `color:${latestTagDef.color}` : undefined}
       >
         <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l7.29-7.29a1 1 0 0 0 0-1.41Z"/>
         <path d="M7 7h.01"/>
       </svg>
-      {#if multipleTagDefs.length > 0}
+      {#if multipleTagDefs.length > 0 && !tagChips}
         <span class="tag-dots-row">
           {#each appliedTagDefs.slice(0, 4) as def (def.name)}
             <span class="tag-dot-tiny" style="background:{def.color}"></span>
@@ -245,7 +250,8 @@
     {#if threadCount > 1}<span class="msg-thread-count" title="{threadCount} messages in this conversation">{threadCount}</span>{/if}{message.subject || '(no subject)'}
   </span>
   <span class="msg-preview">
-    {#if folderLabel}<span class="msg-folder">{folderLabel}</span>{/if}{message.preview}
+    {#if folderLabel}<span class="msg-folder">{folderLabel}</span>{/if}{#if tagChips}{#each appliedTagDefs as def (def.name)}<span
+      class="msg-tag-chip" style:--tag={def.color} title="Tag: {def.name}">{def.name}</span>{/each}{/if}{message.preview}
   </span>
 
   <!-- Full-height delete strip on the right edge -->
@@ -457,6 +463,25 @@
     background: var(--bg-overlay);
     color: var(--text-secondary);
     font-size: 10px;
+    line-height: 15px;
+    vertical-align: 1px;
+  }
+
+  /* Tags as chips (Settings → Tags in the list: Chips), in the tag's colour. */
+  .msg-tag-chip {
+    display: inline-block;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-right: 5px;
+    padding: 0 7px;
+    border: 1px solid color-mix(in srgb, var(--tag) 55%, transparent);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--tag) 22%, transparent);
+    color: color-mix(in srgb, var(--tag) 45%, var(--text-primary));
+    font-size: 10.5px;
+    font-weight: var(--weight-medium);
     line-height: 15px;
     vertical-align: 1px;
   }

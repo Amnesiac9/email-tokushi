@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
 
   let {
@@ -26,16 +27,28 @@
   const tagDefs     = $derived(messageFlagsStore.getTagDefs(accountId));
   const recentTags  = $derived(messageFlagsStore.getRecentTags(accountId));
 
-  // Filtered list: recents first, then rest, all searched by query
+  /**
+   * The message's tags when the list opened: they're listed first, so one is
+   * easy to take off.  Fixed while it's open, so a tag doesn't jump away
+   * from under the pointer when it's clicked.
+   */
+  const appliedAtOpen = untrack(() => [...messageFlagsStore.getFlags(messageId).tags]);
+
+  // Filtered list: the message's tags, then recents, then the rest, all searched by query
   const filteredDefs = $derived.by(() => {
+    const first = new Set(appliedAtOpen);
     const recentSet = new Set(recentTags);
     const sorted = [
-      ...tagDefs.filter(d => recentSet.has(d.name)),
-      ...tagDefs.filter(d => !recentSet.has(d.name)),
+      ...appliedAtOpen.flatMap(name => tagDefs.filter(d => d.name === name)),
+      ...tagDefs.filter(d => !first.has(d.name) && recentSet.has(d.name)),
+      ...tagDefs.filter(d => !first.has(d.name) && !recentSet.has(d.name)),
     ];
     const q = query.toLowerCase().trim();
     return q ? sorted.filter(d => d.name.toLowerCase().includes(q)) : sorted;
   });
+
+  /** Where the tags it had end in the list (a divider goes after them). */
+  const appliedCount = $derived(filteredDefs.filter(d => appliedAtOpen.includes(d.name)).length);
 
   const showCreate = $derived(
     query.trim().length > 0 &&
@@ -59,6 +72,8 @@
     if (e.key === 'Escape') { onclose(); return; }
     if (e.key === 'Enter') {
       e.preventDefault();
+      // Only for a search: the first row may be a tag it has, to take off.
+      if (!query.trim()) return;
       if (filteredDefs.length > 0 && !showCreate) {
         toggleTag(filteredDefs[0].name);
         query = '';
@@ -69,7 +84,11 @@
   }
 
   function onClickOutside(e: MouseEvent) {
-    if (!(e.target as Element).closest('.tag-popover')) {
+    const target = e.target as Element;
+    // The button that opened it toggles it (closing it here would let its
+    // click open it again).
+    if (anchorEl.contains(target)) return;
+    if (!target.closest('.tag-popover')) {
       onclose();
     }
   }
@@ -104,11 +123,12 @@
   <!-- Tag list -->
   {#if filteredDefs.length > 0}
     <div class="tag-list">
-      {#each filteredDefs as def (def.name)}
+      {#each filteredDefs as def, i (def.name)}
         {@const applied = appliedTags.includes(def.name)}
         <button
           class="tag-option"
           class:applied
+          class:last-applied={i === appliedCount - 1 && i < filteredDefs.length - 1}
           onclick={() => toggleTag(def.name)}
           type="button"
         >
@@ -228,6 +248,12 @@
   .tag-option:hover {
     background: var(--bg-surface);
     color: var(--text-primary);
+  }
+
+  /* The message's tags are listed first; a line under them. */
+  .tag-option.last-applied {
+    margin-bottom: 4px;
+    box-shadow: 0 4px 0 -3px var(--border-subtle);
   }
 
   .tag-option.applied {

@@ -407,6 +407,43 @@ pub trait MailProvider: Send + Sync {
         }
     }
 
+    /// Move a draft's server copy from Drafts to Trash (deleted, as Outlook
+    /// does), returning its id there when known.  `remote_id` as for
+    /// `discard_draft`; providers that find drafts another way override this.
+    async fn trash_draft(
+        &self,
+        drafts_folder_id: &str,
+        trash_folder_id: &str,
+        _draft_id: &str,
+        remote_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        match remote_id {
+            Some(remote_id) => {
+                let msg = MessageRef { folder_id: drafts_folder_id.to_string(), remote_id: remote_id.to_string() };
+                self.move_message(&msg, trash_folder_id).await
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Move a draft's server copy back from Trash to Drafts (`remote_id`:
+    /// what `trash_draft` returned), returning its id there when known.
+    async fn untrash_draft(
+        &self,
+        trash_folder_id: &str,
+        drafts_folder_id: &str,
+        _draft_id: &str,
+        remote_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        match remote_id {
+            Some(remote_id) => {
+                let msg = MessageRef { folder_id: trash_folder_id.to_string(), remote_id: remote_id.to_string() };
+                self.move_message(&msg, drafts_folder_id).await
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Create or replace the server copy of a local draft.  `remote_id` is
     /// what this returned for the draft last time; providers that track
     /// drafts by id (Graph) return the id to remember, others `None`.

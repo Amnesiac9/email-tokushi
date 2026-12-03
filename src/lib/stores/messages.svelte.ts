@@ -236,6 +236,30 @@ class MessageStore {
     return m.conversation_id ? (this.threadDrafts[threadKey(m)] ?? []) : [];
   }
 
+  /**
+   * Delete a draft saved elsewhere (it's in Drafts, shown under its
+   * conversation): it moves to Trash, with Undo.
+   */
+  async removeThreadDraft(m: MessageSummary) {
+    if (!m.conversation_id) return;
+    const key = threadKey(m);
+    const reload = () => this.loadThread(m.account_id, m.conversation_id!);
+    this.threadDrafts[key] = (this.threadDrafts[key] ?? []).filter(d => d.id !== m.id);
+    try {
+      const token = await api.deleteMessage(m.id);
+      undoStore.push({
+        label: 'Draft deleted',
+        run: async () => {
+          if (token) await api.undoDelete(token);
+          await reload();
+        },
+      });
+    } catch (e) {
+      this.actionError = `Couldn't delete the draft: ${errorMessage(e)}`;
+    }
+    reload();
+  }
+
   /** A message's conversation, once loaded. */
   threadOf(m: MessageSummary): MessageSummary[] | undefined {
     return m.conversation_id ? this.threads[threadKey(m)] : undefined;

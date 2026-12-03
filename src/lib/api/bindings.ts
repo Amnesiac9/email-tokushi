@@ -123,6 +123,10 @@ export const commands = {
 	loadDrafts: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Draft[]>("load_drafts", { accountId }, options),
 	saveDraft: (draft: DraftInput, upload: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("save_draft", { draft, upload }, options),
 	deleteDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_draft", { accountId, id }, options),
+	/**  Delete a draft, its server copy to Trash (Deleted Items); see `restore_draft`. */
+	trashDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TrashedDraft>("trash_draft", { accountId, id }, options),
+	/**  Undo `trash_draft`: the draft as it was, its server copy back in Drafts. */
+	restoreDraft: (draft: DraftInput, trashed: TrashedDraft, options?: InvokeOptions) => __TAURI_INVOKE<Draft>("restore_draft", { draft, trashed }, options),
 	/**  Queue a message in the outbox (it goes at `message.send_at`). */
 	sendMessage: (message: OutgoingInput, options?: InvokeOptions) => __TAURI_INVOKE<OutboxItem>("send_message", { message }, options),
 	/**  Take back a queued message; `false` when it's already being sent. */
@@ -903,6 +907,19 @@ export type TagDefinition = {
 	name: string,
 	/**  `#rrggbb`, or `None` when the server has no colour for it. */
 	color: string | null,
+};
+
+/**  A draft deleted with `MailService::trash_draft`, for `restore_draft`. */
+export type TrashedDraft = {
+	account_id: string,
+	draft_id: string,
+	/**
+	 *  Where its server copy went (Trash / Deleted Items); `None` when it
+	 *  had none, or the account has no Trash (the copy was deleted).
+	 */
+	trash_folder_id: string | null,
+	/**  The copy's id there, when the server reports it (Graph). */
+	remote_id: string | null,
 };
 
 /**  When the tray icon has a dot (Settings → Notifications). */

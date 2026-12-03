@@ -542,6 +542,29 @@ async fn pinned_messages_come_first_whatever_their_age() {
 }
 
 #[tokio::test]
+async fn a_pinned_messages_conversation_comes_first_with_it() {
+    let store = store_with_account().await;
+    let in_thread = |id: &str, date: &str, pinned: bool| {
+        let mut m = remote(id, date);
+        m.conversation_id = Some("c1".into());
+        m.flags.pinned = pinned;
+        m
+    };
+    store
+        .upsert_remote("a", "INBOX", &[
+            in_thread("1", "2025-01-01T00:00:00+00:00", true),
+            in_thread("2", "2025-01-02T00:00:00+00:00", false),
+            remote("3", "2026-01-03T00:00:00+00:00"),
+            remote("4", "2026-01-04T00:00:00+00:00"),
+        ])
+        .await
+        .unwrap();
+    // A page of two holds the pinned conversation, its newer reply included.
+    let first = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 2).await.unwrap();
+    assert_eq!(first.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["msg 2", "msg 1"]);
+}
+
+#[tokio::test]
 async fn moving_a_draft_to_another_account_forgets_its_server_copy() {
     let store = store_with_account().await;
     store

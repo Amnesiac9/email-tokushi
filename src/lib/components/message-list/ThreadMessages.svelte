@@ -8,7 +8,10 @@
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { messageMenu } from '$lib/menus';
   import { isScheduled, outboxStore, outgoingKey, whenLabel, type Outgoing } from '$lib/stores/outbox.svelte';
-  import { cancelSend } from '$lib/draftActions';
+  import { cancelSend, openDraft } from '$lib/draftActions';
+  import { draftStore, type Draft } from '$lib/stores/draft.svelte';
+  import { parseAddresses } from '$lib/addresses';
+  import Icon from '$lib/components/ui/Icon.svelte';
 
   let {
     head,
@@ -23,6 +26,22 @@
   } = $props();
 
   const messages = $derived(messageStore.threadOf(head) ?? members);
+  /** Your drafts in this conversation: written here, then ones saved elsewhere. */
+  // A reply just opened shows once something's written in it.
+  const drafts = $derived(draftStore.draftsIn(messages).filter(d => d.savedAt !== null || d.isDirty));
+  const draftsElsewhere = $derived(messageStore.draftsOf(head));
+
+  /** Who a draft goes to, by name where there is one. */
+  function draftTo(d: Draft): string {
+    const names = parseAddresses([d.toAddress, d.ccAddress].filter(Boolean).join(', ')).map(a => a.name || a.address);
+    return names.length ? `To ${names.join(', ')}` : 'No recipients yet';
+  }
+
+  function draftPreview(text: string): string {
+    const t = text.replace(/\s+/g, ' ').trim();
+    return t ? t.slice(0, 200) : '(nothing written yet)';
+  }
+
   /** Your replies on their way (newest first, like the thread). */
   const outgoing = $derived(outboxStore.standIns(messages, m => messageStore.isMine(m)).reverse());
 
@@ -48,6 +67,65 @@
 </script>
 
 <div class="thread" role="group" aria-label="Messages in this conversation">
+  {#each drafts as d (d.id)}
+    <div
+      class="thread-msg draft"
+      class:selected={draftStore.activeDraftId === d.id}
+      class:compact={settingsStore.general.compactList}
+      role="button"
+      tabindex="0"
+      title="Open this draft"
+      onclick={() => openDraft(d)}
+      onkeydown={(e) => e.key === 'Enter' && openDraft(d)}
+    >
+      <span class="thread-dot"></span>
+      <span class="thread-sender"><span class="thread-draft">Draft</span>{draftTo(d)}</span>
+      <span class="thread-end">
+        {#if d.savedAt}
+          <span class="thread-time" title="Saved {new Date(d.savedAt).toLocaleString()}">
+            {formatListDate(new Date(d.savedAt).toISOString(), settingsStore.general.dateFormat, clock.today)}
+          </span>
+        {/if}
+        <button
+          type="button"
+          class="thread-delete"
+          title="Delete draft"
+          aria-label="Delete draft"
+          onclick={(e) => { e.stopPropagation(); draftStore.trashDraft(d.id); }}
+          onkeydown={(e) => e.stopPropagation()}
+        ><Icon name="trash" size={12} /></button>
+      </span>
+      <span class="thread-preview">{draftPreview(d.bodyText)}</span>
+    </div>
+  {/each}
+  {#each draftsElsewhere as m (m.id)}
+    <div
+      class="thread-msg draft"
+      class:compact={settingsStore.general.compactList}
+      role="button"
+      tabindex="0"
+      title="Saved on another device or in another app: open it to keep writing"
+      onclick={() => draftStore.editServerDraft(m)}
+      onkeydown={(e) => e.key === 'Enter' && draftStore.editServerDraft(m)}
+    >
+      <span class="thread-dot"></span>
+      <span class="thread-sender"><span class="thread-draft">Draft</span>{m.to_addresses ? `To ${parseAddresses(m.to_addresses).map(a => a.name || a.address).join(', ')}` : 'No recipients yet'}</span>
+      <span class="thread-end">
+        <span class="thread-time" title="Saved {new Date(m.date).toLocaleString()}">
+          {formatListDate(m.date, settingsStore.general.dateFormat, clock.today)}
+        </span>
+        <button
+          type="button"
+          class="thread-delete"
+          title="Delete draft"
+          aria-label="Delete draft"
+          onclick={(e) => { e.stopPropagation(); messageStore.removeThreadDraft(m); }}
+          onkeydown={(e) => e.stopPropagation()}
+        ><Icon name="trash" size={12} /></button>
+      </span>
+      <span class="thread-preview">{draftPreview(m.preview)}</span>
+    </div>
+  {/each}
   {#each outgoing as o (outgoingKey(o))}
     <div class="thread-msg outgoing" title={o.item.status === 'failed' ? (o.item.error?.message ?? '') : undefined}>
       <span class="thread-dot"></span>
@@ -212,6 +290,42 @@
     font-size: var(--text-xs);
     color: var(--text-tertiary);
     white-space: nowrap;
+  }
+
+  /* Drafts: a red "Draft" (as Outlook marks them) and a delete button on hover. */
+  .thread-draft {
+    margin-right: 6px;
+    color: var(--color-error);
+    font-weight: var(--weight-semibold);
+  }
+
+  .thread-end {
+    grid-row: 1;
+    grid-column: 3;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .thread-delete {
+    display: flex;
+    padding: 2px;
+    margin: -2px -4px -2px 0;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 80ms;
+  }
+
+  .thread-msg:hover .thread-delete,
+  .thread-msg:focus-within .thread-delete { opacity: 1; }
+
+  .thread-delete:hover {
+    color: var(--color-error);
+    background: color-mix(in srgb, var(--color-error) 12%, transparent);
   }
 
   .thread-preview {

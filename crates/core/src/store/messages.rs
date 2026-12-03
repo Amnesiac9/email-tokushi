@@ -207,11 +207,16 @@ impl Store {
             MessageSort::Subject => "lower(COALESCE(subject, '')) ASC, date_received DESC, id DESC",
         };
         // Pinned first (as in Outlook), so they're in the first page however
-        // old they are.
+        // old they are; a pinned message's whole conversation (in its
+        // folder) too, so the newest reply heads its row from the start.
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM messages
              WHERE {filter}
-             ORDER BY is_pinned DESC, {order}
+             ORDER BY (is_pinned OR (conversation_id IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM messages p
+                         WHERE p.account_id = messages.account_id AND p.conversation_id = messages.conversation_id
+                           AND p.folder_id = messages.folder_id AND p.is_pinned = 1))) DESC,
+                      {order}
              LIMIT ? OFFSET ?"
         );
         let mut q = sqlx::query_as::<_, SummaryRow>(&sql);
@@ -472,6 +477,18 @@ impl Store {
         }
         tx.commit().await?;
         Ok(inserted)
+    }
+
+    /// The local id of a cached message, by its folder and server id.
+    pub async fn message_in_folder(&self, account_id: &str, folder_id: &str, remote_id: &str) -> Result<Option<i64>> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .bind(remote_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|r| r.0))
     }
 
     /// Move a cached message to another folder (after a server move whose
