@@ -104,8 +104,6 @@ const SAVE_DELAY_MS = 2000;
 const SAVE_MAX_WAIT_MS = 15_000;
 /** "Saving…" shows at least this long, so a quick save is still seen. */
 const SAVING_SHOWN_MS = 500;
-/** A deleted draft is kept this long for Undo (as long as the Undo toast shows). */
-const UNDO_DISCARD_MS = 8000;
 
 const BLOCKS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY']);
 
@@ -278,7 +276,7 @@ class DraftStore {
     const kept = new Set(rows.map(r => r.id));
     const gone = this.drafts.filter(d =>
       d.accountId === accountId && !kept.has(d.id) && d.id !== this.activeDraftId
-      && d.savedAt !== null && !d.isDirty && !d.saving && !this.running.has(d.id) && !this.pendingDiscards.has(d.id));
+      && d.savedAt !== null && !d.isDirty && !d.saving && !this.running.has(d.id));
     if (gone.length) this.drafts = this.drafts.filter(d => !gone.includes(d));
   }
 
@@ -678,74 +676,53 @@ class DraftStore {
     }
   }
 
-  /** Discard the pending draft and delete it (from the dialog). */
-  async discardPending() {
+  /** Discard the pending draft (from the dialog): deleted, with Undo. */
+  discardPending() {
     const id = this.pendingCloseId;
     if (!id) return;
     this.showCloseDialog = false;
     this.pendingCloseId  = null;
-    await this.discardDraft(id);
+    this.trashDraft(id);
   }
 
-  /** Drafts deleted with Undo still offered: deleted for good when the time's up. */
-  private pendingDiscards = new Map<string, ReturnType<typeof setTimeout>>();
-
   /**
-   * Delete a draft, with Undo (toast and Ctrl+Z).  It's removed at once and
-   * deleted here and on the server once Undo is no longer shown, so undoing
-   * brings it back whole (files included).  Undone later than that, it comes
-   * back without its files.
+   * Delete a draft as Outlook does: its server copy moves to Deleted Items.
+   * Undo (toast, or Ctrl+Z while Tokushi runs) brings it back as it was,
+   * files and unsaved changes included, its server copy back in Drafts.
    */
-  discardWithUndo(id: string) {
+  trashDraft(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
     const copy = $state.snapshot(draft) as Draft;
+    // After a save of it in progress, which would put it back.
+    const saving = this.queued.get(id) ?? this.running.get(id);
     this.cancelAutoSave(id);
     this.drafts = this.drafts.filter(d => d.id !== id);
     if (this.activeDraftId === id) {
       this.activeDraftId     = null;
       this.composeFullscreen = false;
     }
-    this.pendingDiscards.set(id, setTimeout(() => {
-      this.pendingDiscards.delete(id);
-      api.deleteDraft(copy.accountId, id).catch(e => console.error('[draftStore] delete failed:', e));
-    }, UNDO_DISCARD_MS));
+    const trashed = (async () => {
+      await saving?.catch(() => {});
+      return api.trashDraft(copy.accountId, id);
+    })();
+    trashed.catch(e => {
+      // Nothing was deleted: it's back.
+      if (!this.drafts.some(d => d.id === id)) this.drafts.push(copy);
+      undoStore.error = `Couldn't delete the draft: ${errorMessage(e)}`;
+    });
     undoStore.push({
       label: 'Draft deleted',
       run: async () => {
-        const timer = this.pendingDiscards.get(id);
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          this.pendingDiscards.delete(id);
-        } else {
-          copy.attachments = [];
-          copy.isDirty = true;
-        }
-        if (this.drafts.some(d => d.id === id)) return;
-        this.drafts.push(copy);
-        if (copy.isDirty) this.scheduleAutoSave(id);
+        const t = await trashed.catch(() => null);
+        if (!t || this.drafts.some(d => d.id === id)) return;
+        const row = await api.restoreDraft(draftInput(copy), t);
+        // Changes the server hadn't seen yet are saved again.
+        const unsaved = copy.isDirty || !!copy.savedLocally;
+        this.drafts.push({ ...copy, attachments: row.attachments, saving: false, isDirty: unsaved });
+        if (unsaved) this.scheduleAutoSave(id);
       },
     });
-  }
-
-  /** Permanently delete a draft. */
-  async discardDraft(id: string) {
-    const draft = this.drafts.find(d => d.id === id);
-    if (!draft) return;
-
-    this.cancelAutoSave(id);
-
-    const idx = this.drafts.findIndex(d => d.id === id);
-    if (idx !== -1) this.drafts.splice(idx, 1);
-
-    if (this.activeDraftId === id) {
-      this.activeDraftId    = null;
-      this.composeFullscreen = false;
-    }
-
-    api.deleteDraft(draft.accountId, id).catch(e =>
-      console.error('[draftStore] delete failed:', e)
-    );
   }
 
   // ── Compose pane geometry ─────────────────────────────────────────────────

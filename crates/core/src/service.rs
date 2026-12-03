@@ -23,7 +23,7 @@ use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, ReportKind, SyncStatus, TagDefinition,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, ReportKind, SyncStatus, TagDefinition, TrashedDraft,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -1782,6 +1782,84 @@ impl MailService {
         self.store.delete_draft(account_id, id).await?;
         self.delete_server_draft(account_id, id, remote_id).await;
         Ok(())
+    }
+
+    /// Delete a draft as Outlook does: its server copy moves to Trash
+    /// (Deleted Items) and the local draft goes, but its files stay until
+    /// the next start so [`Self::restore_draft`] brings it back whole.  An
+    /// account without Trash deletes the server copy.  If the move fails,
+    /// nothing is deleted.
+    pub async fn trash_draft(&self, account_id: &str, id: &str) -> ApiResult<TrashedDraft> {
+        let mut trashed =
+            TrashedDraft { account_id: account_id.into(), draft_id: id.into(), trash_folder_id: None, remote_id: None };
+        let drafts = self.store.folder_by_special_use(account_id, "Drafts").await?;
+        let trash = self.store.folder_by_special_use(account_id, "Trash").await?;
+        let (Some(drafts), Some(trash)) = (drafts, trash) else {
+            // Nowhere to move it: gone for good, as before.
+            let remote_id = self.store.draft_remote_id(id).await?.flatten();
+            self.store.delete_draft_keeping_files(account_id, id).await?;
+            self.delete_server_draft(account_id, id, remote_id).await;
+            return Ok(trashed);
+        };
+        let provider = self.provider(account_id).await?;
+        {
+            // After any upload of it in progress.
+            let _guard = self.draft_uploads.lock().await;
+            let remote_id = self.store.draft_remote_id(id).await?.flatten();
+            let moved = provider.trash_draft(&drafts.id, &trash.id, id, remote_id.as_deref()).await?;
+            self.store.delete_draft_keeping_files(account_id, id).await?;
+            // The cached copy moves with it (so it isn't taken for a draft
+            // saved elsewhere, and Undo finds it).
+            if let (Some(old), Some(new)) = (&remote_id, &moved) {
+                if let Some(cached) = self.store.message_in_folder(account_id, &drafts.id, old).await? {
+                    self.store.move_local(cached, &trash.id, new).await?;
+                }
+            }
+            trashed.trash_folder_id = Some(trash.id.clone());
+            trashed.remote_id = moved;
+        }
+        for folder in [&drafts.id, &trash.id] {
+            self.folder_changed(account_id, folder);
+            self.sync.trigger(account_id, Trigger::Folder(folder.clone())).await;
+        }
+        Ok(trashed)
+    }
+
+    /// Undo [`Self::trash_draft`]: the draft is saved again as `draft` (its
+    /// files are still here) and its server copy moves back to Drafts.  If
+    /// that copy can't be moved back, the next save makes a new one.
+    pub async fn restore_draft(&self, draft: DraftInput, trashed: TrashedDraft) -> ApiResult<Draft> {
+        let account_id = draft.account_id.clone();
+        let id = draft.id.clone();
+        self.store.upsert_draft(&draft).await?;
+        let drafts = self.store.folder_by_special_use(&account_id, "Drafts").await?;
+        if let (Some(trash), Some(drafts)) = (&trashed.trash_folder_id, &drafts) {
+            let provider = self.provider(&account_id).await?;
+            {
+                let _guard = self.draft_uploads.lock().await;
+                match provider.untrash_draft(trash, &drafts.id, &id, trashed.remote_id.as_deref()).await {
+                    Ok(back) => {
+                        if let (Some(old), Some(new)) = (&trashed.remote_id, &back) {
+                            self.store.set_draft_remote_id(&id, new).await?;
+                            if let Some(cached) = self.store.message_in_folder(&account_id, trash, old).await? {
+                                self.store.move_local(cached, &drafts.id, new).await?;
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %format!("{e:#}"), "couldn't move a deleted draft back to Drafts"),
+                }
+            }
+            for folder in [&drafts.id, trash] {
+                self.folder_changed(&account_id, folder);
+                self.sync.trigger(&account_id, Trigger::Folder(folder.clone())).await;
+            }
+        }
+        self.store
+            .drafts(&account_id)
+            .await?
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| ApiError::not_found("Draft not found"))
     }
 
     /// Delete a draft's server copy in the background (best effort), after

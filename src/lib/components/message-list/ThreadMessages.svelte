@@ -91,7 +91,7 @@
           class="thread-delete"
           title="Delete draft"
           aria-label="Delete draft"
-          onclick={(e) => { e.stopPropagation(); draftStore.discardWithUndo(d.id); }}
+          onclick={(e) => { e.stopPropagation(); draftStore.trashDraft(d.id); }}
           onkeydown={(e) => e.stopPropagation()}
         ><Icon name="trash" size={12} /></button>
       </span>

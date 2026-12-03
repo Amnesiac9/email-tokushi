@@ -100,15 +100,31 @@ impl Store {
     }
 
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> Result<()> {
+        self.delete_draft_keeping_files(account_id, id).await?;
+        sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Delete a draft but keep its files, so it can be restored whole this
+    /// session (they go at the next start: `drop_unclaimed_draft_files`).
+    pub async fn delete_draft_keeping_files(&self, account_id: &str, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM drafts WHERE id = ? AND account_id = ?")
             .bind(id)
             .bind(account_id)
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
         // A failed attempt to send it is moot now.
         sqlx::query("DELETE FROM outbox WHERE draft_id = ? AND status = 'failed'").bind(id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// At startup: files of drafts that no longer exist (deleted drafts
+    /// kept for Undo, files attached to a draft never saved).
+    pub async fn drop_unclaimed_draft_files(&self) -> Result<u64> {
+        let done = sqlx::query("DELETE FROM draft_attachments WHERE draft_id NOT IN (SELECT id FROM drafts)")
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
     }
 
     /// Drafts whose server copy has left the Drafts folder: sent or deleted

@@ -474,6 +474,18 @@ impl Store {
         Ok(inserted)
     }
 
+    /// The local id of a cached message, by its folder and server id.
+    pub async fn message_in_folder(&self, account_id: &str, folder_id: &str, remote_id: &str) -> Result<Option<i64>> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT id FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id = ?")
+                .bind(account_id)
+                .bind(folder_id)
+                .bind(remote_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|r| r.0))
+    }
+
     /// Move a cached message to another folder (after a server move whose
     /// destination id is known), keeping its local id, tags and body.  Drops
     /// any copy sync may already have added there.

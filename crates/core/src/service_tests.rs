@@ -912,3 +912,44 @@ async fn draft_rows(store: &Store, account_id: &str) -> Vec<String> {
     }
     ids
 }
+
+#[tokio::test]
+async fn a_deleted_draft_goes_to_trash_and_undo_brings_it_back_with_its_files() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts")), folder("Deleted", Some("Trash"))];
+    let (service, _, _) = setup(FakeProvider::default(), &folders, "INBOX").await;
+    let store = service.store();
+    store.upsert_draft(&draft("d1")).await.unwrap();
+    let file = FileAttachment { name: "plan.pdf".into(), content_type: "application/pdf".into(), data: vec![1, 2, 3] };
+    store.add_draft_attachment("d1", &file).await.unwrap();
+    store.set_draft_remote_id("d1", "r1").await.unwrap();
+    // Its server copy, as sync cached it.
+    store.upsert_remote("a", "Drafts", &[remote("r1")]).await.unwrap();
+
+    let trashed = service.trash_draft("a", "d1").await.unwrap();
+    assert_eq!((trashed.trash_folder_id.as_deref(), trashed.remote_id.as_deref()), (Some("Deleted"), Some("r1@Deleted")));
+    assert!(draft_ids(&service).await.is_empty());
+    let cached = store.message_in_folder("a", "Deleted", "r1@Deleted").await.unwrap();
+    assert!(cached.is_some(), "the cached copy moved to Trash with it");
+
+    let restored = service.restore_draft(draft("d1"), trashed).await.unwrap();
+    assert_eq!(restored.attachments.len(), 1, "its files are still here");
+    assert_eq!(store.draft_remote_id("d1").await.unwrap(), Some(Some("r1@Deleted@Drafts".into())));
+    assert_eq!(store.message_in_folder("a", "Drafts", "r1@Deleted@Drafts").await.unwrap(), cached);
+    assert_eq!(draft_ids(&service).await, ["d1"]);
+}
+
+#[tokio::test]
+async fn files_of_deleted_drafts_go_at_the_next_start() {
+    let (service, _, _) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    let store = service.store();
+    let file = FileAttachment { name: "a.txt".into(), content_type: "text/plain".into(), data: vec![1] };
+    for id in ["kept", "deleted"] {
+        store.upsert_draft(&draft(id)).await.unwrap();
+        store.add_draft_attachment(id, &file).await.unwrap();
+    }
+    service.trash_draft("a", "deleted").await.unwrap();
+    assert_eq!(store.draft_files("deleted").await.unwrap().len(), 1, "kept for Undo");
+    service.recover_outbox().await;
+    assert!(store.draft_files("deleted").await.unwrap().is_empty());
+    assert_eq!(store.draft_files("kept").await.unwrap().len(), 1);
+}

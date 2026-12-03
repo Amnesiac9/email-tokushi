@@ -302,6 +302,11 @@
         attachments: [], created_at: m.date, updated_at: m.date,
       };
     },
+    // Deleting a draft moves its server copy to Deleted Items; Undo saves it again.
+    trash_draft: ({ accountId, id }) => ({ account_id: accountId, draft_id: id, trash_folder_id: 'trash', remote_id: null }),
+    restore_draft: ({ draft }) => ({
+      ...draft, attachments: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }),
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
     get_reply_quote: ({ messageId }) => {
