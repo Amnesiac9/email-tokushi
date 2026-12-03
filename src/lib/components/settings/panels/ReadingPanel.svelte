@@ -298,6 +298,22 @@
     </div>
     <div class="setting-row">
       <div class="setting-info">
+        <span class="setting-label">Tags in the list</span>
+        <span class="setting-desc">A tag icon in the row's corner, or each tag's name as a coloured chip before the preview, as Outlook shows categories.</span>
+      </div>
+      <div class="setting-control">
+        <select
+          class="select-input"
+          value={settingsStore.general.tagStyle}
+          onchange={(e) => settingsStore.setGeneral({ tagStyle: (e.target as HTMLSelectElement).value as 'icon' | 'chips' })}
+        >
+          <option value="icon">Icon</option>
+          <option value="chips">Chips</option>
+        </select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
         <span class="setting-label">Date format</span>
         <span class="setting-desc">How message timestamps are displayed.</span>
       </div>
