@@ -46,7 +46,9 @@
 
   function run(id: ViewerActionId, button?: HTMLElement | null) {
     if (id === 'tag') {
-      tagAnchor = button ?? moreBtn;
+      // The Tag button opens and closes it.
+      const anchor = button ?? moreBtn;
+      tagAnchor = tagAnchor === anchor ? null : anchor;
       return;
     }
     if (id === 'report') {
@@ -65,6 +67,8 @@
   let moreBtn = $state<HTMLButtonElement | null>(null);
 
   function openMore(e: MouseEvent) {
+    // Tags opened from here close (More's own menu takes its place).
+    if (tagAnchor === moreBtn) tagAnchor = null;
     // Report has its own choices: list them here instead of a submenu.
     const items: MenuItem[] = hidden.flatMap((a): MenuItem[] => a.id === 'report'
       ? reportItems([message.id])

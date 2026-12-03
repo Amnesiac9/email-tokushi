@@ -84,7 +84,11 @@
   }
 
   function onClickOutside(e: MouseEvent) {
-    if (!(e.target as Element).closest('.tag-popover')) {
+    const target = e.target as Element;
+    // The button that opened it toggles it (closing it here would let its
+    // click open it again).
+    if (anchorEl.contains(target)) return;
+    if (!target.closest('.tag-popover')) {
       onclose();
     }
   }
