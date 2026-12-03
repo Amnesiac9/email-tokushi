@@ -129,15 +129,25 @@
 
     <!-- Saving, then when it was saved: to your Drafts folder, or only on this
          computer (no recipient or subject yet, or the server was out of reach). -->
-    {#if draft.saving}
-      <span class="draft-badge">Saving…</span>
-    {:else if draft.savedAt}
-      {@const at = new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-      {#if draft.savedLocally}
-        <span class="draft-badge" title="Not in your Drafts folder yet: it needs a recipient and a subject, or the server couldn't be reached. The next save tries again.">Saved on this computer {at}</span>
-      {:else}
-        <span class="draft-badge">Draft saved {at}</span>
-      {/if}
+    {#if draft.saving || draft.savedAt}
+      {@const at = draft.savedAt ? new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''}
+      <span
+        class="draft-badge"
+        title={draft.savedLocally ? "Not in your Drafts folder yet: it needs a recipient and a subject, or the server couldn't be reached. The next save tries again." : undefined}
+      >
+        {#if draft.saving}
+          <span class="draft-spinner" aria-hidden="true"></span>
+        {:else}
+          <Icon name="check" size={11} strokeWidth={2.5} />
+        {/if}
+        <!-- Both texts share one cell, so the badge keeps its width while saving. -->
+        <span class="draft-badge-text">
+          <span class:off={!draft.saving} aria-hidden={!draft.saving}>Saving…</span>
+          <span class:off={draft.saving} aria-hidden={draft.saving}>
+            {#if !draft.savedAt}{:else if draft.savedLocally}Saved on this computer {at}{:else}Draft saved {at}{/if}
+          </span>
+        </span>
+      </span>
     {/if}
 
     <span class="reply-header-gap"></span>
@@ -402,12 +412,32 @@
   }
 
   .draft-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
     font-size: var(--text-xs);
     color: var(--text-tertiary);
     opacity: 0.7;
     font-style: italic;
     white-space: nowrap;
   }
+
+  .draft-badge-text { display: inline-grid; }
+  .draft-badge-text > span { grid-area: 1 / 1; }
+  .draft-badge-text > .off { visibility: hidden; }
+
+  .draft-spinner {
+    width: 9px;
+    height: 9px;
+    margin: 1px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: draft-spin 0.8s linear infinite;
+  }
+
+  @keyframes draft-spin { to { transform: rotate(360deg); } }
 
   .reply-header-gap { flex: 1; }
 
