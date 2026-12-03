@@ -100,15 +100,54 @@ impl Store {
     }
 
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> Result<()> {
+        self.delete_draft_keeping_files(account_id, id).await?;
+        sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Delete a draft but keep its files, so it can be restored whole this
+    /// session (they go at the next start: `drop_unclaimed_draft_files`).
+    pub async fn delete_draft_keeping_files(&self, account_id: &str, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM drafts WHERE id = ? AND account_id = ?")
             .bind(id)
             .bind(account_id)
             .execute(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
         // A failed attempt to send it is moot now.
         sqlx::query("DELETE FROM outbox WHERE draft_id = ? AND status = 'failed'").bind(id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// At startup: files of drafts that no longer exist (deleted drafts
+    /// kept for Undo, files attached to a draft never saved).
+    pub async fn drop_unclaimed_draft_files(&self) -> Result<u64> {
+        let done = sqlx::query("DELETE FROM draft_attachments WHERE draft_id NOT IN (SELECT id FROM drafts)")
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
+    }
+
+    /// Drafts whose server copy has left the Drafts folder: sent or deleted
+    /// in another app (the copy is now in Sent Items or Deleted Items), so
+    /// they're no longer drafts.  Only for servers whose message ids follow
+    /// a message between folders (Graph); IMAP UIDs are per folder.  Drafts
+    /// waiting in the outbox are left alone (a scheduled one sits in the
+    /// server's Outbox).
+    pub async fn drafts_gone_from_server(&self, account_id: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT d.id FROM drafts d
+             WHERE d.account_id = ?1 AND d.remote_id IS NOT NULL
+               AND EXISTS (SELECT 1 FROM messages m
+                           WHERE m.account_id = ?1 AND m.remote_id = d.remote_id
+                             AND m.folder_id NOT IN (SELECT id FROM folders
+                                                     WHERE account_id = ?1 AND special_use = 'Drafts'))
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.draft_id = d.id AND o.status IN ('queued', 'sending'))",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
     pub async fn drafts(&self, account_id: &str) -> Result<Vec<Draft>> {

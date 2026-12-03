@@ -410,6 +410,14 @@ impl MailProvider for ImapProvider {
         .await
     }
 
+    async fn trash_draft(&self, drafts: &str, trash: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<Option<String>> {
+        self.move_draft(drafts, trash, draft_id).await
+    }
+
+    async fn untrash_draft(&self, trash: &str, drafts: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<Option<String>> {
+        self.move_draft(trash, drafts, draft_id).await
+    }
+
     async fn send(&self, msg: &OutgoingMessage, _draft_remote_id: Option<&str>) -> Result<()> {
         let credential = self.credentials.credential().await?;
         smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await
@@ -438,6 +446,26 @@ impl MailProvider for ImapProvider {
 }
 
 impl ImapProvider {
+    /// Move a draft's server copies (found by their `X-Draft-Id` header)
+    /// from one folder to another.  IMAP drafts are found that way, so no
+    /// id is returned.
+    async fn move_draft(&self, from: &str, to: &str, draft_id: &str) -> Result<Option<String>> {
+        let (from, to, draft_id) = (from.to_string(), to.to_string(), draft_id.to_string());
+        self.run(WRITE_TIMEOUT, |s| {
+            let (from, to, draft_id) = (from.clone(), to.clone(), draft_id.clone());
+            Box::pin(async move {
+                s.select(&from).await.context("SELECT")?;
+                let uids = s.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await.context("UID SEARCH")?;
+                for uid in uids {
+                    move_uid(s, uid, &to).await?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
+        Ok(None)
+    }
+
     /// The whole raw message.
     async fn download(&self, msg: &MessageRef) -> Result<Vec<u8>> {
         let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);

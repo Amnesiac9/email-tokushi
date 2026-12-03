@@ -84,6 +84,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             load_drafts,
             save_draft,
             delete_draft,
+            trash_draft,
+            restore_draft,
             send_message,
             cancel_send,
             reschedule_send,

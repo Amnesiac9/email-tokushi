@@ -28,7 +28,6 @@ export interface GeneralSettings {
   previewLines:          number;   // 1 | 2 | 3
   defaultFormat:         'html' | 'plaintext';
   replyFormat:           'same' | 'html';
-  autoSaveInterval:      number;   // seconds
   /**
    * Desktop notifications for new Inbox mail (accounts can opt out).  The
    * backend reads this and the next key from the saved `settings` pref
@@ -49,6 +48,8 @@ export interface GeneralSettings {
    */
   trayDot:               'new' | 'unread';
   compactList:           boolean;
+  /** Tags in the message list: a tag icon in the row's corner, or their names as chips (Outlook-style) before the preview. */
+  tagStyle:              'icon' | 'chips';
   /** Group the list by conversation (replies in Sent included). */
   conversationView:      boolean;
   /** Accounts left out of All Inboxes (new accounts are included). */
@@ -119,13 +120,13 @@ const DEFAULTS: StorageShape = {
     previewLines:         2,
     defaultFormat:        'html',
     replyFormat:          'same',
-    autoSaveInterval:     30,
     notifyNewMail:        true,
     notificationPreview:  'full',
     eventReminders:       true,
     trayUnread:           true,
     trayDot:              'new',
     compactList:         false,
+    tagStyle:             'icon',
     conversationView:     true,
     unifiedExcluded:      [],
     replyFullPane:        true,

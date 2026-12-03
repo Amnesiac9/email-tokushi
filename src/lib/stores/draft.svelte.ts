@@ -8,7 +8,7 @@ import { accountStore } from '$lib/stores/accounts.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { normalizeEmailColors } from '$lib/emailColors';
-import { replyAllRecipients } from '$lib/addresses';
+import { formatAddress, replyAllRecipients } from '$lib/addresses';
 import { asEditorHtml } from '$lib/components/compose/editorExtensions';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -39,6 +39,10 @@ export interface Draft {
   plainTextWarningShown: boolean;
   savedAt:               number | null;  // unix ms
   isDirty:               boolean;
+  /** A save is running. */
+  saving?:               boolean;
+  /** The last save reached only this computer (not the server's Drafts folder). */
+  savedLocally?:         boolean;
   /** Bumped when the body is replaced programmatically (editor remounts). */
   editorRevision?:       number;
   /** Why it couldn't be sent (shown in the compose pane). */
@@ -94,6 +98,13 @@ function prepareHtmlForSending(html: string): string {
   return normalizeEmailColors(doc.body.innerHTML);
 }
 
+/** Pause in typing before a draft is saved (here and to the server). */
+const SAVE_DELAY_MS = 2000;
+/** Longest a change waits to be saved while typing doesn't pause. */
+const SAVE_MAX_WAIT_MS = 15_000;
+/** "Saving…" shows at least this long, so a quick save is still seen. */
+const SAVING_SHOWN_MS = 500;
+
 const BLOCKS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BODY']);
 
 /** Nothing visible follows `node` before the end of its block. */
@@ -145,9 +156,15 @@ function fromRow(r: DraftRow): Draft {
     inReplyTo:             r.in_reply_to ?? null,
     isHtmlCapable:         r.is_html_capable,
     plainTextWarningShown: false,
-    savedAt:               Date.now(),
+    savedAt:               savedTime(r.updated_at),
     isDirty:               false,
   };
+}
+
+/** When a saved draft was last saved (SQLite's UTC `YYYY-MM-DD HH:MM:SS`), in ms. */
+function savedTime(at: string): number {
+  const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? at : `${at.replace(' ', 'T')}Z`);
+  return Number.isNaN(ms) ? Date.now() : ms;
 }
 
 /** What the backend saves for a draft. */
@@ -214,8 +231,17 @@ class DraftStore {
     this.drafts.filter(d => d.id !== this.activeDraftId)
   );
 
-  // ── Auto-save timers (keyed by draft id) ──────────────────────────────────
-  private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // ── Auto-save (keyed by draft id) ─────────────────────────────────────────
+  // A change is saved, here and to the server's Drafts folder, once typing
+  // pauses (or after SAVE_MAX_WAIT_MS of steady typing), and on close.  One
+  // save runs at a time per draft; asks meanwhile become one save after it.
+  private pauseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private maxTimers   = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Changes per draft, so a save only clears what it actually saved. */
+  private revisions = new Map<string, number>();
+  /** The save running per draft, and the one queued after it. */
+  private running = new Map<string, Promise<void>>();
+  private queued  = new Map<string, Promise<void>>();
 
   // ── Initialisation ────────────────────────────────────────────────────────
 
@@ -232,6 +258,42 @@ class DraftStore {
     } catch (e) {
       console.error('[draftStore] loadForAccount failed:', e);
     }
+  }
+
+  /**
+   * Drop drafts the backend no longer has: sent or deleted in another app
+   * (it notices when their server copy leaves Drafts).  Drafts with changes
+   * not yet saved, or open, stay.
+   */
+  async refreshForAccount(accountId: string) {
+    let rows: DraftRow[];
+    try {
+      rows = await api.loadDrafts(accountId);
+    } catch (e) {
+      console.error('[draftStore] refresh failed:', e);
+      return;
+    }
+    const kept = new Set(rows.map(r => r.id));
+    const gone = this.drafts.filter(d =>
+      d.accountId === accountId && !kept.has(d.id) && d.id !== this.activeDraftId
+      && d.savedAt !== null && !d.isDirty && !d.saving && !this.running.has(d.id));
+    if (gone.length) this.drafts = this.drafts.filter(d => !gone.includes(d));
+  }
+
+  /**
+   * Your drafts answering any of `messages` (a conversation), newest first:
+   * replies and forwards written here, and drafts continued from elsewhere
+   * that answer one of them.
+   */
+  draftsIn(messages: MessageSummary[]): Draft[] {
+    if (messages.length === 0) return [];
+    const account = messages[0].account_id;
+    const ids = new Set(messages.map(m => m.id));
+    const messageIds = new Set(messages.map(m => m.internet_message_id).filter(Boolean));
+    return this.drafts
+      .filter(d => d.accountId === account
+        && ((d.replyToId !== null && ids.has(d.replyToId)) || (!!d.inReplyTo && messageIds.has(d.inReplyTo))))
+      .sort((a, b) => (b.savedAt ?? Date.now()) - (a.savedAt ?? Date.now()));
   }
 
   // ── Open / restore ────────────────────────────────────────────────────────
@@ -321,12 +383,13 @@ class DraftStore {
     const sender = { name: msg.from_name, address: msg.from_address };
     const self = this.accountAddress(accountId);
     const mine = !!self && self.toLowerCase() === msg.from_address.toLowerCase();
-    let to = msg.from_address;
+    // With the name, so the To field shows who it is.
+    let to = formatAddress(sender);
     let cc = '';
     if (all) {
       ({ to, cc } = replyAllRecipients(sender, msg.to_addresses, msg.cc_addresses, [self]));
       // Nobody left (a message to yourself): reply to the sender.
-      if (!to && !cc) to = msg.from_address;
+      if (!to && !cc) to = formatAddress(sender);
     } else if (mine && msg.to_addresses) {
       // Replying to a message this account sent: to whoever it went to.
       to = msg.to_addresses;
@@ -465,9 +528,8 @@ class DraftStore {
     const id = this.activeDraftId;
     if (!id) return;
     const draft = this.drafts.find(d => d.id === id);
-    if (draft?.isDirty) {
-      // Fire-and-forget save; errors are logged inside persistDraft
-      this.persistDraft(id).catch(e => console.error('[draftStore] backgroundActive save failed:', e));
+    if (draft && (draft.isDirty || draft.savedLocally)) {
+      this.saveNow(id).catch(e => console.error('[draftStore] backgroundActive save failed:', e));
     }
     this.activeDraftId    = null;
     this.composeFullscreen = false;
@@ -491,33 +553,74 @@ class DraftStore {
     }
   }
 
+  /** A change: saved once typing pauses, or after a while of steady typing. */
   private scheduleAutoSave(id: string) {
-    const existing = this.autoSaveTimers.get(id);
-    if (existing) clearTimeout(existing);
+    this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1);
 
-    const intervalMs = (settingsStore.general.autoSaveInterval ?? 30) * 1000;
-    const timer = setTimeout(() => {
-      this.autoSaveTimers.delete(id);
-      this.persistDraft(id).catch(e => console.error('[draftStore] auto-save failed:', e));
-    }, intervalMs);
-
-    this.autoSaveTimers.set(id, timer);
+    clearTimeout(this.pauseTimers.get(id));
+    this.pauseTimers.set(id, setTimeout(() => this.autoSave(id), SAVE_DELAY_MS));
+    if (!this.maxTimers.has(id)) {
+      this.maxTimers.set(id, setTimeout(() => this.autoSave(id), SAVE_MAX_WAIT_MS));
+    }
   }
 
-  private async persistDraft(id: string) {
+  private autoSave(id: string) {
+    this.cancelAutoSave(id);
+    this.persistDraft(id).catch(e => console.error('[draftStore] auto-save failed:', e));
+  }
+
+  private cancelAutoSave(id: string) {
+    clearTimeout(this.pauseTimers.get(id));
+    clearTimeout(this.maxTimers.get(id));
+    this.pauseTimers.delete(id);
+    this.maxTimers.delete(id);
+  }
+
+  /**
+   * Save the draft as it is when the save starts.  With one running, queue a
+   * single save after it (it takes whatever changed meanwhile).
+   */
+  private persistDraft(id: string): Promise<void> {
+    const queued = this.queued.get(id);
+    if (queued) return queued;
+    const current = this.running.get(id);
+    if (current) {
+      const next = current.catch(() => {}).then(() => {
+        this.queued.delete(id);
+        return this.persistDraft(id);
+      });
+      this.queued.set(id, next);
+      return next;
+    }
+    const save = this.saveOnce(id).finally(() => this.running.delete(id));
+    this.running.set(id, save);
+    return save;
+  }
+
+  private async saveOnce(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
-
-    await api.saveDraft(draftInput(draft));
-
-    draft.isDirty = false;
-    draft.savedAt = Date.now();
+    const rev = this.revisions.get(id) ?? 0;
+    const started = Date.now();
+    draft.saving = true;
+    try {
+      const uploaded = await api.saveDraft(draftInput(draft), true);
+      // Changed while saving: still unsaved (its timers save it).
+      if ((this.revisions.get(id) ?? 0) === rev) {
+        draft.isDirty = false;
+        draft.savedAt = Date.now();
+        draft.savedLocally = !uploaded;
+      }
+    } finally {
+      const left = SAVING_SHOWN_MS - (Date.now() - started);
+      if (left > 0) await new Promise(r => setTimeout(r, left));
+      draft.saving = false;
+    }
   }
 
-  /** Flush pending auto-save for a draft immediately. */
+  /** Save a draft now (closing, collapsing). */
   async saveNow(id: string) {
-    const timer = this.autoSaveTimers.get(id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
+    this.cancelAutoSave(id);
     await this.persistDraft(id);
   }
 
@@ -573,35 +676,53 @@ class DraftStore {
     }
   }
 
-  /** Discard the pending draft and delete it (from the dialog). */
-  async discardPending() {
+  /** Discard the pending draft (from the dialog): deleted, with Undo. */
+  discardPending() {
     const id = this.pendingCloseId;
     if (!id) return;
     this.showCloseDialog = false;
     this.pendingCloseId  = null;
-    await this.discardDraft(id);
+    this.trashDraft(id);
   }
 
-  /** Permanently delete a draft. */
-  async discardDraft(id: string) {
+  /**
+   * Delete a draft as Outlook does: its server copy moves to Deleted Items.
+   * Undo (toast, or Ctrl+Z while Tokushi runs) brings it back as it was,
+   * files and unsaved changes included, its server copy back in Drafts.
+   */
+  trashDraft(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;
-
-    // Cancel pending auto-save
-    const timer = this.autoSaveTimers.get(id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(id); }
-
-    const idx = this.drafts.findIndex(d => d.id === id);
-    if (idx !== -1) this.drafts.splice(idx, 1);
-
+    const copy = $state.snapshot(draft) as Draft;
+    // After a save of it in progress, which would put it back.
+    const saving = this.queued.get(id) ?? this.running.get(id);
+    this.cancelAutoSave(id);
+    this.drafts = this.drafts.filter(d => d.id !== id);
     if (this.activeDraftId === id) {
-      this.activeDraftId    = null;
+      this.activeDraftId     = null;
       this.composeFullscreen = false;
     }
-
-    api.deleteDraft(draft.accountId, id).catch(e =>
-      console.error('[draftStore] delete failed:', e)
-    );
+    const trashed = (async () => {
+      await saving?.catch(() => {});
+      return api.trashDraft(copy.accountId, id);
+    })();
+    trashed.catch(e => {
+      // Nothing was deleted: it's back.
+      if (!this.drafts.some(d => d.id === id)) this.drafts.push(copy);
+      undoStore.error = `Couldn't delete the draft: ${errorMessage(e)}`;
+    });
+    undoStore.push({
+      label: 'Draft deleted',
+      run: async () => {
+        const t = await trashed.catch(() => null);
+        if (!t || this.drafts.some(d => d.id === id)) return;
+        const row = await api.restoreDraft(draftInput(copy), t);
+        // Changes the server hadn't seen yet are saved again.
+        const unsaved = copy.isDirty || !!copy.savedLocally;
+        this.drafts.push({ ...copy, attachments: row.attachments, saving: false, isDirty: unsaved });
+        if (unsaved) this.scheduleAutoSave(id);
+      },
+    });
   }
 
   // ── Compose pane geometry ─────────────────────────────────────────────────
@@ -645,10 +766,9 @@ class DraftStore {
       send_at:     at ? at.toISOString() : delay > 0 ? new Date(Date.now() + delay * 1000).toISOString() : null,
       scheduled:   !!at,
     };
-    const sent: Draft = { ...$state.snapshot(draft), sendError: null, sendErrorDetail: null };
+    const sent: Draft = { ...$state.snapshot(draft), saving: false, sendError: null, sendErrorDetail: null };
 
-    const timer = this.autoSaveTimers.get(draft.id);
-    if (timer) { clearTimeout(timer); this.autoSaveTimers.delete(draft.id); }
+    this.cancelAutoSave(draft.id);
     this.drafts = this.drafts.filter(d => d.id !== draft.id);
     this.activeDraftId    = null;
     this.composeFullscreen = false;
@@ -656,7 +776,8 @@ class DraftStore {
     // A message that waits can outlast a restart: what comes back then (on
     // Edit, Cancel or a failure) is the saved draft, so save it as sent.
     if (input.send_at) {
-      await api.saveDraft(draftInput(sent)).catch(e => console.error('[draftStore] save before queuing failed:', e));
+      // Here only: an upload now would race the send.
+      await api.saveDraft(draftInput(sent), false).catch(e => console.error('[draftStore] save before queuing failed:', e));
     }
     await outboxStore.send(sent, input);
   }

@@ -98,13 +98,7 @@
   const localDrafts = $derived.by((): Draft[] => {
     const m = messageStore.selectedMessage;
     if (!m) return [];
-    const thread = messageStore.threadOf(m) ?? [m];
-    const ids = new Set(thread.map(t => t.id));
-    const messageIds = new Set(thread.map(t => t.internet_message_id).filter(Boolean));
-    return draftStore.drafts
-      .filter(d => d.id !== draftStore.activeDraftId && d.accountId === m.account_id
-        && ((d.replyToId !== null && ids.has(d.replyToId)) || (!!d.inReplyTo && messageIds.has(d.inReplyTo))))
-      .sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+    return draftStore.draftsIn(messageStore.threadOf(m) ?? [m]).filter(d => d.id !== draftStore.activeDraftId);
   });
 
   function localDraftLabel(drafts: Draft[]): string {

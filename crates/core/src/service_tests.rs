@@ -849,3 +849,107 @@ async fn only_drafts_are_taken_over() {
     let (service, _, id) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
     assert!(service.edit_server_draft(id).await.is_err());
 }
+
+#[tokio::test]
+async fn an_outlook_draft_sent_or_deleted_elsewhere_is_dropped() {
+    let (service, _, _) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    let store = service.store();
+    store
+        .insert_account(&Account {
+            id: "o".into(),
+            email: "o@x.y".into(),
+            display_name: "O".into(),
+            provider: ProviderKind::Outlook,
+            config: preset_config(ProviderKind::Outlook),
+            label: None,
+            use_mail: true,
+            use_calendar: true,
+        })
+        .await
+        .unwrap();
+    let folders = [folder("in", Some("Inbox")), folder("dr", Some("Drafts")), folder("se", Some("Sent")), folder("de", Some("Trash"))];
+    store.replace_folders("o", &folders).await.unwrap();
+    for (id, remote_id) in [("kept", "r1"), ("sent", "r2"), ("deleted", "r3"), ("waiting", "r4"), ("local", "")] {
+        store.upsert_draft(&DraftInput { account_id: "o".into(), ..draft(id) }).await.unwrap();
+        if !remote_id.is_empty() {
+            store.set_draft_remote_id(id, remote_id).await.unwrap();
+        }
+    }
+    // Graph ids follow a message between folders.
+    store.upsert_remote("o", "dr", &[remote("r1")]).await.unwrap();
+    store.upsert_remote("o", "se", &[remote("r2"), remote("r4")]).await.unwrap();
+    store.upsert_remote("o", "de", &[remote("r3")]).await.unwrap();
+    // A scheduled message waits in the server's Outbox: still the outbox's.
+    let waiting = OutgoingInput { account_id: "o".into(), ..scheduled("waiting", 60) };
+    store.outbox_insert("q1", &waiting, &chrono::Utc::now().to_rfc3339()).await.unwrap();
+
+    let mut ids: Vec<String> = store.drafts("o").await.unwrap().into_iter().map(|d| d.id).collect();
+    ids.sort();
+    assert_eq!(ids, ["deleted", "kept", "local", "sent"], "the store itself lists them all");
+    service.drafts("o").await.unwrap();
+    let mut left: Vec<String> = draft_rows(store, "o").await;
+    left.sort();
+    assert_eq!(left, ["kept", "local", "waiting"]);
+}
+
+#[tokio::test]
+async fn imap_drafts_are_never_dropped_by_matching_ids() {
+    let (service, _, _) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    let store = service.store();
+    store.upsert_draft(&draft("d1")).await.unwrap();
+    // UIDs are per folder: "1" in the Inbox says nothing about the draft.
+    store.set_draft_remote_id("d1", "1").await.unwrap();
+    assert_eq!(draft_ids(&service).await, ["d1"]);
+}
+
+/// Every draft row of an account, queued ones included.
+async fn draft_rows(store: &Store, account_id: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for id in ["kept", "sent", "deleted", "waiting", "local"] {
+        if store.draft_owner(id).await.unwrap().is_some_and(|(a, _)| a == account_id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+#[tokio::test]
+async fn a_deleted_draft_goes_to_trash_and_undo_brings_it_back_with_its_files() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts")), folder("Deleted", Some("Trash"))];
+    let (service, _, _) = setup(FakeProvider::default(), &folders, "INBOX").await;
+    let store = service.store();
+    store.upsert_draft(&draft("d1")).await.unwrap();
+    let file = FileAttachment { name: "plan.pdf".into(), content_type: "application/pdf".into(), data: vec![1, 2, 3] };
+    store.add_draft_attachment("d1", &file).await.unwrap();
+    store.set_draft_remote_id("d1", "r1").await.unwrap();
+    // Its server copy, as sync cached it.
+    store.upsert_remote("a", "Drafts", &[remote("r1")]).await.unwrap();
+
+    let trashed = service.trash_draft("a", "d1").await.unwrap();
+    assert_eq!((trashed.trash_folder_id.as_deref(), trashed.remote_id.as_deref()), (Some("Deleted"), Some("r1@Deleted")));
+    assert!(draft_ids(&service).await.is_empty());
+    let cached = store.message_in_folder("a", "Deleted", "r1@Deleted").await.unwrap();
+    assert!(cached.is_some(), "the cached copy moved to Trash with it");
+
+    let restored = service.restore_draft(draft("d1"), trashed).await.unwrap();
+    assert_eq!(restored.attachments.len(), 1, "its files are still here");
+    assert_eq!(store.draft_remote_id("d1").await.unwrap(), Some(Some("r1@Deleted@Drafts".into())));
+    assert_eq!(store.message_in_folder("a", "Drafts", "r1@Deleted@Drafts").await.unwrap(), cached);
+    assert_eq!(draft_ids(&service).await, ["d1"]);
+}
+
+#[tokio::test]
+async fn files_of_deleted_drafts_go_at_the_next_start() {
+    let (service, _, _) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    let store = service.store();
+    let file = FileAttachment { name: "a.txt".into(), content_type: "text/plain".into(), data: vec![1] };
+    for id in ["kept", "deleted"] {
+        store.upsert_draft(&draft(id)).await.unwrap();
+        store.add_draft_attachment(id, &file).await.unwrap();
+    }
+    service.trash_draft("a", "deleted").await.unwrap();
+    assert_eq!(store.draft_files("deleted").await.unwrap().len(), 1, "kept for Undo");
+    service.recover_outbox().await;
+    assert!(store.draft_files("deleted").await.unwrap().is_empty());
+    assert_eq!(store.draft_files("kept").await.unwrap().len(), 1);
+}

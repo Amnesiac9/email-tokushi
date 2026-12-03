@@ -5,7 +5,7 @@
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { documentExtensions, Emoticons, LineArrows } from './editorExtensions';
+  import { documentExtensions, Emoticons, imageStartSize, LineArrows } from './editorExtensions';
   import { settingsStore } from '$lib/stores/settings.svelte';
 
   let {
@@ -85,13 +85,28 @@
     editor = new Editor({
       element: editorEl,
       extensions: [
-        ...documentExtensions(),
+        ...documentExtensions({ resizableImages: true }),
         Placeholder.configure({ placeholder }),
         LineArrows,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',
       editable: !disabled,
+      editorProps: {
+        // A pasted picture (a screenshot, a copied image) goes in where the
+        // cursor is.  Copied HTML (with or without pictures) pastes as usual.
+        handlePaste(_view, event) {
+          const data = event.clipboardData;
+          if (!data || data.types.includes('text/html')) return false;
+          const files = data.files.length
+            ? [...data.files]
+            : [...data.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter((f): f is File => !!f);
+          const images = files.filter(f => f.type.startsWith('image/'));
+          if (!images.length) return false;
+          insertImageFiles(images);
+          return true;
+        },
+      },
       onUpdate({ editor: e }) {
         onUpdate(e.getHTML(), e.getText());
       },
@@ -121,14 +136,29 @@
     editor.chain().focus().insertContent(after ? `<p></p>${signature}` : signature).run();
   }
 
-  /** Inline images go in as data; they're sent as proper inline parts. */
+  /**
+   * Inline images go in as data (they're sent as proper inline parts), at
+   * most as wide as the editor to start with; drag a corner to resize.
+   */
+  async function insertImageFiles(files: File[]) {
+    for (const file of files) {
+      const src = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      }).catch(() => null);
+      if (!src || !editor) continue;
+      const room = (editorEl?.clientWidth ?? 640) - 40;
+      const size = await imageStartSize(src, room);
+      const alt = file.name && file.name !== 'image.png' ? file.name : 'Image';
+      editor.chain().focus().setImage({ src, alt, ...(size ?? {}) }).run();
+    }
+  }
+
   function onImagesPicked(e: Event) {
     const input = e.target as HTMLInputElement;
-    for (const file of [...(input.files ?? [])]) {
-      const reader = new FileReader();
-      reader.onload = () => editor?.chain().focus().setImage({ src: String(reader.result), alt: file.name }).run();
-      reader.readAsDataURL(file);
-    }
+    insertImageFiles([...(input.files ?? [])]);
     input.value = '';
   }
 
@@ -531,6 +561,56 @@
     color: var(--accent);
     text-decoration: underline;
   }
+
+  /* ── Images: drag a corner to resize (handles show on hover / when picked) ── */
+  :global(.rte-editor .ProseMirror img) {
+    max-width: 100%;
+  }
+
+  :global(.rte-editor [data-resize-container]) {
+    max-width: 100%;
+    vertical-align: bottom;
+  }
+
+  :global(.rte-editor [data-resize-wrapper]) {
+    max-width: 100%;
+    line-height: 0;
+  }
+
+  :global(.rte-editor [data-resize-container].ProseMirror-selectednode [data-resize-wrapper]),
+  :global(.rte-editor [data-resize-container][data-resize-state='true'] [data-resize-wrapper]) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  :global(.rte-editor [data-resize-handle]) {
+    z-index: 2;
+    width: 10px;
+    height: 10px;
+    margin: -5px;
+    border: 1.5px solid var(--bg-elevated);
+    border-radius: 2px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 100ms;
+  }
+
+  :global(.rte-editor [data-resize-container]:hover [data-resize-handle]),
+  :global(.rte-editor [data-resize-container].ProseMirror-selectednode [data-resize-handle]),
+  :global(.rte-editor [data-resize-container][data-resize-state='true'] [data-resize-handle]) {
+    opacity: 1;
+  }
+
+  /* The quoted original below is a frame, and moves up under the pointer as
+     an image shrinks: while resizing, the drag (and its release) stays here. */
+  .rte-scroll:global(:has([data-resize-state='true']) iframe) {
+    pointer-events: none;
+  }
+
+  :global(.rte-editor [data-resize-handle='top-left']),
+  :global(.rte-editor [data-resize-handle='bottom-right']) { cursor: nwse-resize; }
+  :global(.rte-editor [data-resize-handle='top-right']),
+  :global(.rte-editor [data-resize-handle='bottom-left']) { cursor: nesw-resize; }
 
   :global(.rte-editor .ProseMirror ul),
   :global(.rte-editor .ProseMirror ol) {

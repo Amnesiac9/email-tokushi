@@ -61,26 +61,6 @@
     </div>
   </section>
 
-  <section class="setting-group">
-    <h3 class="group-title">Auto-save</h3>
-    <div class="setting-row">
-      <div class="setting-info">
-        <span class="setting-label">Auto-save interval</span>
-        <span class="setting-desc">How often to automatically save drafts while composing.</span>
-      </div>
-      <div class="setting-control">
-        <select
-          class="select-input"
-          value={settingsStore.general.autoSaveInterval}
-          onchange={(e) => settingsStore.setGeneral({ autoSaveInterval: Number((e.target as HTMLSelectElement).value) })}
-        >
-          <option value={15}>Every 15 seconds</option>
-          <option value={30}>Every 30 seconds</option>
-          <option value={60}>Every 60 seconds</option>
-        </select>
-      </div>
-    </div>
-  </section>
 </div>
 
 <style>

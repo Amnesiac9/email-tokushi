@@ -106,6 +106,18 @@ pub struct MessageSummary {
     pub cc_addresses:        String,
 }
 
+/// A draft deleted with `MailService::trash_draft`, for `restore_draft`.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct TrashedDraft {
+    pub account_id:      String,
+    pub draft_id:        String,
+    /// Where its server copy went (Trash / Deleted Items); `None` when it
+    /// had none, or the account has no Trash (the copy was deleted).
+    pub trash_folder_id: Option<String>,
+    /// The copy's id there, when the server reports it (Graph).
+    pub remote_id:       Option<String>,
+}
+
 /// What a delete (or a junk report) did, so it can be undone: the message
 /// moves back from `trash_folder_id` (Trash, or Junk / Inbox after a report).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

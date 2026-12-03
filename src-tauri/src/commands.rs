@@ -11,7 +11,7 @@ use tokushi_core::calendar::{
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, ReportKind, SyncStatus, TagDefinition,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, ReportKind, SyncStatus, TagDefinition, TrashedDraft,
 };
 use tokushi_core::ApiError;
 
@@ -554,14 +554,28 @@ pub async fn load_drafts(state: State<'_, AppState>, account_id: String) -> Res<
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Res<()> {
-    state.service.save_draft(draft).await
+pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput, upload: bool) -> Res<bool> {
+    state.service.save_draft(draft, upload).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_draft(state: State<'_, AppState>, account_id: String, id: String) -> Res<()> {
     state.service.delete_draft(&account_id, &id).await
+}
+
+/// Delete a draft, its server copy to Trash (Deleted Items); see `restore_draft`.
+#[tauri::command]
+#[specta::specta]
+pub async fn trash_draft(state: State<'_, AppState>, account_id: String, id: String) -> Res<TrashedDraft> {
+    state.service.trash_draft(&account_id, &id).await
+}
+
+/// Undo `trash_draft`: the draft as it was, its server copy back in Drafts.
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_draft(state: State<'_, AppState>, draft: DraftInput, trashed: TrashedDraft) -> Res<Draft> {
+    state.service.restore_draft(draft, trashed).await
 }
 
 /// Queue a message in the outbox (it goes at `message.send_at`).

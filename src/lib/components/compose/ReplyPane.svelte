@@ -2,13 +2,16 @@
   import { onMount, untrack } from 'svelte';
   import RichTextEditor from './RichTextEditor.svelte';
   import QuotePreview from './QuotePreview.svelte';
-  import EarlierMessages from './EarlierMessages.svelte';
+  import RecipientField from './RecipientField.svelte';
   import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { messageStore } from '$lib/stores/messages.svelte';
+  import { senderName } from '$lib/messageList';
+  import type { MessageSummary } from '$lib/api';
 
   let { draft }: { draft: Draft } = $props();
 
@@ -50,6 +53,34 @@
     (row === 'cc' ? ccInput : bccInput)?.focus();
   }
 
+  // ── Replying to an older message, or one you've answered (as Outlook warns) ──
+  let staleDismissed = $state(false);
+  const stale = $derived.by(() => {
+    if (draft.kind !== 'reply' || replyToId === null || staleDismissed) return null;
+    const original = messageStore.find(replyToId);
+    const thread = original && messageStore.threadOf(original);
+    if (!original || !thread) return null;
+    const at = Date.parse(original.date);
+    const later = thread
+      .filter(m => m.id !== original.id && Date.parse(m.date) > at
+        && !(original.internet_message_id && m.internet_message_id === original.internet_message_id))
+      .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    const fromOthers = later.filter(m => !messageStore.isMine(m));
+    const yourReply = messageStore.replyOf(original);
+    if (!fromOthers.length && !yourReply) return null;
+    return { latest: fromOthers[0] ?? null, yourReply: yourReply ?? null };
+  });
+
+  function when(m: MessageSummary): string {
+    return new Date(m.date).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+
+  /** Show a message of the conversation (this draft waits as a tab meanwhile). */
+  function show(m: MessageSummary) {
+    if (m.conversation_id && !messageStore.isExpanded(m)) messageStore.toggleExpanded(m);
+    messageStore.select(m.id);
+  }
+
   function formatSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -82,12 +113,11 @@
   }
 </script>
 
-<!-- The original, as it will be quoted under the reply (added when sending),
-     then the conversation's earlier messages for reference (not sent). -->
+<!-- The original, as it will be quoted under the reply (added when sending);
+     it carries the thread's history when its sender quoted it. -->
 {#snippet quoted()}
   {#if replyToId !== null}
     <QuotePreview messageId={replyToId} />
-    <EarlierMessages messageId={replyToId} />
   {/if}
 {/snippet}
 
@@ -129,10 +159,27 @@
       {/if}
     </span>
 
-    {#if draft.isDirty}
-      <span class="draft-badge">Saving…</span>
-    {:else if draft.savedAt}
-      <span class="draft-badge">Draft saved</span>
+    <!-- Saving, then when it was saved: to your Drafts folder, or only on this
+         computer (no recipient or subject yet, or the server was out of reach). -->
+    {#if draft.saving || draft.savedAt}
+      {@const at = draft.savedAt ? new Date(draft.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''}
+      <span
+        class="draft-badge"
+        title={draft.savedLocally ? "Not in your Drafts folder yet: it needs a recipient and a subject, or the server couldn't be reached. The next save tries again." : undefined}
+      >
+        {#if draft.saving}
+          <span class="draft-spinner" aria-hidden="true"></span>
+        {:else}
+          <Icon name="check" size={11} strokeWidth={2.5} />
+        {/if}
+        <!-- Both texts share one cell, so the badge keeps its width while saving. -->
+        <span class="draft-badge-text">
+          <span class:off={!draft.saving} aria-hidden={!draft.saving}>Saving…</span>
+          <span class:off={draft.saving} aria-hidden={draft.saving}>
+            {#if !draft.savedAt}{:else if draft.savedLocally}Saved on this computer {at}{:else}Draft saved {at}{/if}
+          </span>
+        </span>
+      </span>
     {/if}
 
     <span class="reply-header-gap"></span>
@@ -180,13 +227,13 @@
   <div class="reply-fields">
     <div class="reply-field-row">
       <span class="reply-field-label">To</span>
-      <input
-        bind:this={toInput}
-        class="reply-field-input"
-        type="text"
+      <RecipientField
+        bind:inputEl={toInput}
+        label="To"
+        accountId={draft.accountId}
         value={draft.toAddress}
-        oninput={(e) => draftStore.updateDraft(draft.id, { toAddress: (e.target as HTMLInputElement).value })}
-        placeholder="recipient@example.com"
+        onchange={(v) => draftStore.updateDraft(draft.id, { toAddress: v })}
+        placeholder="Add recipients"
       />
       <!-- Out of the Tab order: Tab goes from To to Subject (or the open Cc / Bcc rows). -->
       {#if !ccOpen}<button class="field-toggle" type="button" tabindex="-1" onclick={() => openRow('cc')}>Cc</button>{/if}
@@ -195,24 +242,24 @@
     {#if ccOpen}
       <div class="reply-field-row">
         <span class="reply-field-label">Cc</span>
-        <input
-          bind:this={ccInput}
-          class="reply-field-input"
-          type="text"
+        <RecipientField
+          bind:inputEl={ccInput}
+          label="Cc"
+          accountId={draft.accountId}
           value={draft.ccAddress}
-          oninput={(e) => draftStore.updateDraft(draft.id, { ccAddress: (e.target as HTMLInputElement).value })}
+          onchange={(v) => draftStore.updateDraft(draft.id, { ccAddress: v })}
         />
       </div>
     {/if}
     {#if bccOpen}
       <div class="reply-field-row">
         <span class="reply-field-label">Bcc</span>
-        <input
-          bind:this={bccInput}
-          class="reply-field-input"
-          type="text"
+        <RecipientField
+          bind:inputEl={bccInput}
+          label="Bcc"
+          accountId={draft.accountId}
           value={draft.bccAddress}
-          oninput={(e) => draftStore.updateDraft(draft.id, { bccAddress: (e.target as HTMLInputElement).value })}
+          onchange={(v) => draftStore.updateDraft(draft.id, { bccAddress: v })}
         />
       </div>
     {/if}
@@ -270,6 +317,28 @@
     <div class="reply-plain-warning" role="alert">
       <span>{draftStore.notice}</span>
       <button class="reply-warning-dismiss" onclick={() => (draftStore.notice = null)}>Dismiss</button>
+    </div>
+  {/if}
+
+  {#if stale}
+    {@const { latest, yourReply } = stale}
+    <div class="reply-plain-warning reply-stale" role="status">
+      <Icon name="alert" size={13} />
+      <span class="reply-stale-text">
+        {#if yourReply && latest}
+          You already replied to this message ({when(yourReply)}), and it isn't the latest: {senderName(latest)} wrote since, {when(latest)}.
+        {:else if yourReply}
+          You already replied to this message, {when(yourReply)}.
+        {:else if latest}
+          This isn't the latest message in the conversation: {senderName(latest)} wrote since, {when(latest)}.
+        {/if}
+      </span>
+      {#if latest}
+        <button class="reply-warning-dismiss" onclick={() => show(latest)}>Open latest</button>
+      {:else if yourReply}
+        <button class="reply-warning-dismiss" onclick={() => show(yourReply)}>View your reply</button>
+      {/if}
+      <button class="reply-warning-dismiss reply-stale-close" onclick={() => (staleDismissed = true)}>Dismiss</button>
     </div>
   {/if}
 
@@ -397,12 +466,32 @@
   }
 
   .draft-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
     font-size: var(--text-xs);
     color: var(--text-tertiary);
     opacity: 0.7;
     font-style: italic;
     white-space: nowrap;
   }
+
+  .draft-badge-text { display: inline-grid; }
+  .draft-badge-text > span { grid-area: 1 / 1; }
+  .draft-badge-text > .off { visibility: hidden; }
+
+  .draft-spinner {
+    width: 9px;
+    height: 9px;
+    margin: 1px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: draft-spin 0.8s linear infinite;
+  }
+
+  @keyframes draft-spin { to { transform: rotate(360deg); } }
 
   .reply-header-gap { flex: 1; }
 
@@ -605,6 +694,9 @@
   }
 
   .reply-warning-dismiss:hover { background: rgba(201, 154, 75, 0.15); }
+
+  .reply-stale-text { flex: 1; min-width: 0; }
+  .reply-stale .reply-warning-dismiss + .reply-warning-dismiss { margin-left: 0; }
 
   /* ── Editor ── */
   .reply-editor-area {
