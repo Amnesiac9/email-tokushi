@@ -305,8 +305,7 @@
 <!-- Tag popover (opens on click) -->
 {#if showTagPopover && tagBtnEl}
   <TagPopover
-    {accountId}
-    messageId={message.id}
+    targets={[{ id: message.id, accountId }]}
     anchorEl={tagBtnEl}
     onclose={() => (showTagPopover = false)}
   />

@@ -1,18 +1,18 @@
-// The tag list opened from a message's right-click menu (Tag…), at the
-// place the menu was opened.
+// The tag list opened from a right-click menu (Tags…), for one message or
+// a multi-selection, at the place the menu was opened.
+import type { TagTarget } from '$lib/components/message-list/TagPopover.svelte';
 
-interface TagTarget {
-  accountId: string;
-  messageId: number;
-  x:         number;
-  y:         number;
+interface OpenTags {
+  targets: TagTarget[];
+  x:       number;
+  y:       number;
 }
 
 class TagPopoverStore {
-  target = $state<TagTarget | null>(null);
+  target = $state<OpenTags | null>(null);
 
-  open(accountId: string, messageId: number, at: { x: number; y: number }) {
-    this.target = { accountId, messageId, ...at };
+  open(targets: TagTarget[], at: { x: number; y: number }) {
+    if (targets.length) this.target = { targets, ...at };
   }
 
   close() {

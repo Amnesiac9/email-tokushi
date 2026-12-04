@@ -199,6 +199,17 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
         action: () => ids.forEach(id => messageFlagsStore.setFlagState(id, 'flagged')),
       },
       { label: 'Clear flag', action: () => ids.forEach(id => messageFlagsStore.setFlagState(id, null)) },
+      {
+        label: 'Tags…',
+        icon: 'tag',
+        action: () => tagPopover.open(
+          ids.flatMap(id => {
+            const msg = messageStore.find(id);
+            return msg ? [{ id, accountId: msg.account_id }] : [];
+          }),
+          contextMenu.point,
+        ),
+      },
       { kind: 'separator' },
       ...reportItems(ids),
       { label: `Delete ${n} messages`, icon: 'trash', danger: true, hint: 'Del', action: () => messageStore.removeSelected() },
@@ -239,7 +250,7 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
     {
       label: flags.tags.length ? 'Tags…' : 'Add tag…',
       icon: 'tag',
-      action: () => tagPopover.open(m.account_id, m.id, contextMenu.point),
+      action: () => tagPopover.open([{ id: m.id, accountId: m.account_id }], contextMenu.point),
     },
     { kind: 'separator' },
     ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),

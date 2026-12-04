@@ -157,7 +157,7 @@
 {#if tagPopover.target}
   {@const t = tagPopover.target}
   {#key t}
-    <TagPopover accountId={t.accountId} messageId={t.messageId} at={{ x: t.x, y: t.y }} onclose={() => tagPopover.close()} />
+    <TagPopover targets={t.targets} at={{ x: t.x, y: t.y }} onclose={() => tagPopover.close()} />
   {/key}
 {/if}
 <LinkWarning />

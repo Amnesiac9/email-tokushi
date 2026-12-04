@@ -132,7 +132,7 @@
 </div>
 
 {#if tagAnchor}
-  <TagPopover accountId={message.account_id} messageId={message.id} anchorEl={tagAnchor} onclose={() => (tagAnchor = null)} />
+  <TagPopover targets={[{ id: message.id, accountId: message.account_id }]} anchorEl={tagAnchor} onclose={() => (tagAnchor = null)} />
 {/if}
 
 <style>
