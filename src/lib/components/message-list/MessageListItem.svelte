@@ -346,7 +346,7 @@
     margin-top: 3px;
   }
 
-  .msg-item.avatars .msg-files { grid-column: 3 / 5; }
+  .msg-item.avatars .msg-files { grid-column: 2 / 4; }
 
   .msg-file {
     display: inline-flex;
@@ -367,15 +367,35 @@
 
   .msg-file.pending { font-style: italic; color: var(--text-tertiary); }
 
-  /* ── Sender icons (Settings → Appearance → Sender icons) ── */
-  .msg-item.avatars { grid-template-columns: 10px auto 1fr auto; }
-  .msg-item.avatars .msg-sender { grid-column: 3; }
-  .msg-item.avatars .msg-time-group { grid-column: 4; }
+  /* ── Sender icons (Settings → Appearance → Sender icons) ──
+     The icon takes the unread dot's column; the dot (or pin) moves into the
+     left margin, centred in the conversation strip when there is one. */
+  .msg-item.avatars {
+    grid-template-columns: auto 1fr auto;
+    padding-left: 20px;
+  }
+  .msg-item.avatars.gutter { padding-left: 26px; }
+  .msg-item.avatars .msg-sender { grid-column: 2; }
+  .msg-item.avatars .msg-time-group { grid-column: 3; }
   .msg-item.avatars .msg-subject,
-  .msg-item.avatars .msg-preview { grid-column: 3 / 5; }
+  .msg-item.avatars .msg-preview { grid-column: 2 / 4; }
+
+  .msg-item.avatars .msg-unread-dot {
+    /* (Out of the grid: placed against the row, not a grid cell.) */
+    grid-row: auto;
+    grid-column: auto;
+    position: absolute;
+    z-index: 1;
+    top: 10px;
+    left: 10px;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .msg-item.avatars.gutter .msg-unread-dot { left: 11px; }
+  .msg-item.avatars.compact .msg-unread-dot { top: 6px; }
 
   .msg-avatar {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 1 / 4;
     align-self: start;
     display: flex;
