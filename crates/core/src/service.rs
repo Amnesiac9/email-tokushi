@@ -1119,9 +1119,12 @@ impl MailService {
                 Ok(fetched.body)
             }
             Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => {
-                // Gone on the server: drop it locally so the list catches up.
-                self.store.delete_message(id).await?;
-                self.folder_changed(&msg.summary.account_id, &msg.summary.folder_id);
+                // Not found may not mean gone: a connection can miss mail
+                // that only just arrived (seen with Zoho).  Deleting the row
+                // here lost such messages for good (sync doesn't fetch them
+                // again), so sync the folder: its reconcile drops the row if
+                // the server really doesn't have it.
+                self.sync.trigger(&msg.summary.account_id, Trigger::Folder(msg.summary.folder_id.clone())).await;
                 Err(e.into())
             }
             Err(e) => Err(e.into()),

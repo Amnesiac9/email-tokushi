@@ -1,7 +1,7 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { groupConversations, sortRows, type ConversationRow } from '$lib/messageList';
 import {
-  api, errorMessage, isErrorKind,
+  api, errorMessage,
   type DeletedMessage, type FolderRef, type MessageAttachment, type MessageBody, type MessageQuery, type MessageSort,
   type MessageSummary, type ReportKind, type SearchHit,
 } from '$lib/api';
@@ -800,15 +800,10 @@ class MessageStore {
       this.selectedBody = body;
     } catch (e) {
       if (this.selectedId !== id) return;
-      if (isErrorKind(e, 'not_found')) {
-        const folder = this.messages.find(m => m.id === id)?.folder_id;
-        if (folder) this.deleted.set(id, folder);
-        this.selection.delete(id);
-        this.messages = this.messages.filter(m => m.id !== id);
-        this.selectedId = null;
-      } else {
-        this.bodyError = String(e instanceof Error ? e.message : e);
-      }
+      // Not found too: the message stays listed (it may only just have
+      // arrived and not be on every connection yet); the folder syncs, and
+      // the list drops it if it's really gone.
+      this.bodyError = String(e instanceof Error ? e.message : e);
       return;
     } finally {
       if (this.selectedId === id) this.bodyLoading = false;
