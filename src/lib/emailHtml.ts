@@ -20,7 +20,12 @@ import { THEMES, type EmailDarkPalette } from '$lib/themes';
 // rely on their height attribute).  Layouts wider than the frame anyway
 // (a fixed width, a wide table) shrink to fit (`FRAME_BRIDGE`), or scroll
 // sideways at their original size.
+//
+// Room around the email: with the body's usual 8px margin its text lines
+// up with the header above (20px in), with some air above and below.  On
+// `html`, so an email's own body margin and background stay as they are.
 const LAYOUT_RESET = [
+  'html { padding: 8px 12px 16px !important; }',
   'html, body { max-width: 100% !important; }',
   'html { overflow-x: hidden !important; }',
   'html.__tokushi_original { overflow-x: auto !important; }',
@@ -194,7 +199,13 @@ const FRAME_BRIDGE = `(function () {
     body.style.removeProperty('zoom');
     root.classList.toggle('__tokushi_original', original);
     var over = root.scrollWidth > root.clientWidth + 2;
-    if (over && !original) body.style.setProperty('zoom', String(root.clientWidth / root.scrollWidth), 'important');
+    if (over && !original) {
+      // The frame's padding (LAYOUT_RESET) stays; only the email shrinks.
+      // The scroll width counts the left padding, not the right.
+      var css = getComputedStyle(root);
+      var left = parseFloat(css.paddingLeft) || 0, right = parseFloat(css.paddingRight) || 0;
+      body.style.setProperty('zoom', String((root.clientWidth - left - right) / (root.scrollWidth - left)), 'important');
+    }
     if (over !== wide) { wide = over; post({ tokushiWide: wide }); }
   }
   function refit() {
@@ -305,10 +316,10 @@ export interface EmailFrame {
 function textDocument(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) {
-    return '<html><body style="font-family:system-ui;padding:20px;color:#888;font-size:14px">(No content)</body></html>';
+    return '<html><body style="font-family:system-ui;color:#888;font-size:14px">(No content)</body></html>';
   }
   const escaped = trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
-  return '<html><body style="font-family:system-ui;padding:20px;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>';
+  return '<html><body style="font-family:system-ui;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>';
 }
 
 /** An email body (HTML, or plain text) as a full, safe document for a frame. */
