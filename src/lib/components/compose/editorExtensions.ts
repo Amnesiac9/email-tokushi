@@ -1,9 +1,10 @@
 // The compose editor's TipTap extensions, shared so HTML can be put in the
 // editor's own form outside an editor (to recognise a signature in a draft).
 
-import { Extension, generateHTML, generateJSON, textInputRule, type Extensions } from '@tiptap/core';
+import { Extension, generateHTML, generateJSON, InputRule, textInputRule, wrappingInputRule, type Extensions } from '@tiptap/core';
 import { Plugin, TextSelection } from '@tiptap/pm/state';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import { findWrapping } from '@tiptap/pm/transform';
+import type { Node as PMNode, NodeType } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import { TextStyle } from '@tiptap/extension-text-style';
 import Color from '@tiptap/extension-color';
@@ -20,7 +21,8 @@ import { EMOTICONS } from '$lib/emoji';
  */
 export function documentExtensions({ resizableImages = false } = {}): Extensions {
   return [
-    StarterKit,
+    // StarterKit 3 brings its own Link and Underline; ours (configured) replace them.
+    StarterKit.configure({ link: false, underline: false }),
     Underline,
     TextStyle,
     Color,
@@ -37,8 +39,36 @@ export function documentExtensions({ resizableImages = false } = {}): Extensions
       },
     }),
     Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
+    ListStyles,
   ];
 }
+
+/** `<ol type>` → its CSS (attribute selectors can't tell `a` from `A`). */
+const LIST_STYLE: Record<string, string> = { a: 'lower-alpha', A: 'upper-alpha', i: 'lower-roman', I: 'upper-roman' };
+
+/**
+ * Lettered and roman lists carry their style inline as well as in `type`,
+ * so they show that way here (the app's CSS resets lists) and in mail
+ * clients that ignore `type`.
+ */
+const ListStyles = Extension.create({
+  name: 'listStyles',
+  addGlobalAttributes() {
+    return [{
+      types: ['orderedList'],
+      attributes: {
+        listStyle: {
+          default: null,
+          parseHTML: () => null,
+          renderHTML: attrs => {
+            const style = LIST_STYLE[attrs.type as string];
+            return style ? { style: `list-style-type: ${style}` } : {};
+          },
+        },
+      },
+    }];
+  },
+});
 
 let shared: Extensions | null = null;
 
@@ -63,6 +93,65 @@ export const Emoticons = Extension.create({
       textInputRule({ find: new RegExp(`(?:^|\\s)(${escapeRegExp(text)})$`), replace: emoji }));
   },
 });
+
+/**
+ * Lists as Outlook makes them while you type: "- ", "* " or "• " starts a
+ * bulleted list; "1. " or "1) " (any number up to 999) a numbered one
+ * starting there; "a. ", "A) ", "i. ", "I) " a lettered or roman one.  Only
+ * at the start of a line (a new paragraph, or after Shift+Enter), never in
+ * the middle of a sentence.  Backspace right after puts the typed text back
+ * (TipTap's undoable input rules).  Runs before StarterKit's own rules.
+ */
+export const AutoLists = Extension.create({
+  name: 'autoLists',
+  priority: 1000,
+  addInputRules() {
+    const { bulletList, orderedList } = this.editor.schema.nodes;
+    if (!bulletList || !orderedList) return [];
+    const BULLET = /^\s*([-*•])\s$/;
+    const NUMBER = /^(\d{1,3}|[aAiI])[.)]\s$/;
+    return [
+      wrappingInputRule({ find: BULLET, type: bulletList }),
+      wrappingInputRule({
+        find: NUMBER,
+        type: orderedList,
+        getAttributes: m => orderedAttrs(m[1]),
+        // "3. " right under a list that ends at 2 carries it on.
+        joinPredicate: (m, node) => /^\d+$/.test(m[1]) && !node.attrs.type
+          && node.childCount + node.attrs.start === Number(m[1]),
+      }),
+      afterLineBreak(/(?<=\n)[ \t]*([-*•])\s$/, bulletList, () => ({})),
+      afterLineBreak(/(?<=\n)(\d{1,3}|[aAiI])[.)]\s$/, orderedList, m => orderedAttrs(m[1])),
+    ];
+  },
+});
+
+/** `<ol>` attributes for a typed marker: a number to start at, or a letter style. */
+function orderedAttrs(marker: string): Record<string, unknown> {
+  return /^\d+$/.test(marker) ? { start: Number(marker), type: null } : { start: 1, type: marker };
+}
+
+/**
+ * A list started on a line after Shift+Enter: the line break goes, the rest
+ * of the paragraph becomes its own paragraph, and that's wrapped in the list.
+ * In input rules' text a line break reads as "\n"; `find` only looks behind
+ * for it, as a match must be the paragraph's own text.
+ */
+function afterLineBreak(find: RegExp, type: NodeType, attrs: (m: RegExpMatchArray) => Record<string, unknown>) {
+  return new InputRule({
+    find,
+    handler: ({ state, range, match }) => {
+      const tr = state.tr;
+      const at = range.from - 1;
+      if (tr.doc.nodeAt(at)?.type.name !== 'hardBreak') return null;
+      tr.delete(at, range.to).split(at);
+      const block = tr.doc.resolve(at + 2).blockRange();
+      const wrapping = block && findWrapping(block, type, attrs(match));
+      if (!block || !wrapping) return null;
+      tr.wrap(block, wrapping);
+    },
+  });
+}
 
 /**
  * Up / Down that always reach the next line.  WebKitGTK's caret gets stuck
