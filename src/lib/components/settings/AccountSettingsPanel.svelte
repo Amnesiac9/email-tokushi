@@ -21,6 +21,7 @@
   import AccountIcon from '$lib/components/ui/AccountIcon.svelte';
   import { SOFT_COLORS } from '$lib/avatars';
   import { colorPicker } from '$lib/stores/colorPicker.svelte';
+  import { fontChoices } from '$lib/fonts';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -69,14 +70,7 @@
   let savedSelection   = $state<{ from: number; to: number } | null>(null);
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const FONTS = [
-    { value: '',                              label: 'Default'         },
-    { value: 'Arial, sans-serif',             label: 'Arial'           },
-    { value: 'Georgia, serif',                label: 'Georgia'         },
-    { value: "'Courier New', monospace",      label: 'Courier New'     },
-    { value: "'Times New Roman', serif",      label: 'Times New Roman' },
-    { value: "'Trebuchet MS', sans-serif",    label: 'Trebuchet MS'    },
-  ];
+  const fonts = $derived(fontChoices(currentFont));
 
   function refreshStates() {
     if (!editor) return;
@@ -114,7 +108,8 @@
     editor = new Editor({
       element: editorEl,
       extensions: [
-        StarterKit,
+        // StarterKit 3 brings its own Link and Underline; ours (configured) replace them.
+        StarterKit.configure({ link: false, underline: false }),
         Underline,
         TextStyle,
         Color,
@@ -505,8 +500,8 @@
             title="Text color"
           ><span class="color-a">A</span></button>
           <!-- Font family -->
-          <select class="sig-font-select" value={currentFont} onmousedown={() => { if (editor) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to }; }} onchange={applyFont} title="Font family">
-            {#each FONTS as f}
+          <select class="sig-font-select" value={fonts.value} onmousedown={() => { if (editor) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to }; }} onchange={applyFont} title="Font family">
+            {#each fonts.options as f}
               <option value={f.value}>{f.label}</option>
             {/each}
           </select>
@@ -1009,7 +1004,9 @@
   }
 
   :global(.sig-editor .ProseMirror a)  { color: var(--accent); text-decoration: underline; }
-  :global(.sig-editor .ProseMirror img) { max-width: 100%; height: auto; border-radius: 3px; }
+  /* Inline, as mail shows it (Tailwind's reset makes images blocks, which
+     put the cursor after one on a line of its own). */
+  :global(.sig-editor .ProseMirror img) { display: inline; vertical-align: baseline; max-width: 100%; height: auto; border-radius: 3px; }
 
   /* Danger zone */
   .danger-zone {

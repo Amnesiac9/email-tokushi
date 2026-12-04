@@ -371,6 +371,86 @@ export const SelectedImages = Extension.create({
   },
 });
 
+/**
+ * A picture pasted in WebKitGTK (the Linux app) arrives as a `blob:` URL,
+ * which only this page can read: the paste event doesn't carry the picture
+ * as a file, so the engine's own paste puts it in.  Sent like that it's
+ * blank everywhere else.  Each one becomes a `data:` URI (sent as an inline
+ * part, like an inserted picture), sized to fit the editor as inserted
+ * ones are.  One that can't be read (a draft's, from an earlier session)
+ * stays as it is.
+ */
+export const PastedImages = Extension.create({
+  name: 'pastedImages',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        view(view) {
+          const read = new Map<string, Promise<ReadImage | null>>();
+          let destroyed = false;
+          const replace = (src: string, image: ReadImage) => {
+            if (destroyed) return;
+            const { tr } = view.state;
+            view.state.doc.descendants((node, pos) => {
+              if (node.type.name !== 'image' || node.attrs.src !== src) return;
+              const size = node.attrs.width ? {} : image.size ?? {};
+              tr.setNodeMarkup(pos, undefined, { ...node.attrs, src: image.src, alt: node.attrs.alt || 'Image', ...size });
+            });
+            // Part of the paste: undo takes the picture out, not back to `blob:`.
+            if (tr.docChanged) view.dispatch(tr.setMeta('addToHistory', false));
+          };
+          const check = () => {
+            const blobs = new Set<string>();
+            view.state.doc.descendants(node => {
+              const src = node.type.name === 'image' ? String(node.attrs.src ?? '') : '';
+              if (src.startsWith('blob:')) blobs.add(src);
+            });
+            for (const src of blobs) {
+              let job = read.get(src);
+              if (!job) {
+                job = readBlobImage(src, view.dom.clientWidth - 12);
+                read.set(src, job);
+              }
+              job.then(image => image && replace(src, image));
+            }
+          };
+          check();
+          return {
+            update(v, prev) {
+              if (v.state.doc !== prev.doc) check();
+            },
+            destroy() {
+              destroyed = true;
+            },
+          };
+        },
+      }),
+    ];
+  },
+});
+
+interface ReadImage {
+  src:  string;
+  size: { width: number; height: number } | null;
+}
+
+/** A `blob:` picture as a `data:` URI and the size to show it at. */
+async function readBlobImage(src: string, room: number): Promise<ReadImage | null> {
+  try {
+    const blob = await (await fetch(src)).blob();
+    if (!blob.type.startsWith('image/')) return null;
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+    return { src: data, size: await imageStartSize(data, room) };
+  } catch {
+    return null;
+  }
+}
+
 const linkTargetKey = new PluginKey<DecorationSet>('linkTarget');
 
 /**
