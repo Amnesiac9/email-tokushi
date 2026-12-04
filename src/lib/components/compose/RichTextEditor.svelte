@@ -7,7 +7,7 @@
   import LinkPopover from './LinkPopover.svelte';
   import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, markLinkTarget, splitLinesInSelection } from './editorExtensions';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, splitLinesInSelection } from './editorExtensions';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
 
@@ -135,6 +135,7 @@
         AutoLists,
         LinkShortcut,
         LinkTarget,
+        ListMarkerClicks,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',

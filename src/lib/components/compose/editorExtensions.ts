@@ -275,6 +275,52 @@ function afterLineBreak(find: RegExp, type: NodeType, attrs: (m: RegExpMatchArra
  * the caret, it moves a line here: past the next line break, or into the
  * next paragraph (Up: the same, backwards).
  */
+/**
+ * A click on a list's number or bullet (drawn by CSS, so not text to
+ * select) puts the cursor at the start of that item, as in Outlook:
+ * Backspace then takes the number off, or the list button does.  Browsers
+ * differ in where such a click lands; this makes it the same everywhere.
+ */
+export const ListMarkerClicks = Extension.create({
+  name: 'listMarkerClicks',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            mousedown(view, event) {
+              if (event.button !== 0 || event.shiftKey || event.detail > 1) return false;
+              const target = event.target as HTMLElement | null;
+              // The marker belongs to its <li>; next to it is the list's own padding.
+              let item = target?.closest('li') ?? null;
+              if (!item && target && /^(OL|UL)$/.test(target.tagName)) {
+                item = [...target.children].find((li): li is HTMLLIElement => {
+                  const r = li.getBoundingClientRect();
+                  return li.tagName === 'LI' && event.clientY >= r.top && event.clientY < r.bottom;
+                }) ?? null;
+              }
+              const text = item?.firstElementChild;
+              if (!item || !text || !view.dom.contains(item)) return false;
+              // Only left of the item's text: a click on the text is a normal click.
+              if (event.clientX >= text.getBoundingClientRect().left) return false;
+              let pos: number;
+              try {
+                pos = view.posAtDOM(text, 0);
+              } catch {
+                return false;
+              }
+              event.preventDefault();
+              view.focus();
+              view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+              return true;
+            },
+          },
+        },
+      }),
+    ];
+  },
+});
+
 const linkTargetKey = new PluginKey<DecorationSet>('linkTarget');
 
 /**
