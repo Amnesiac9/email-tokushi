@@ -40,7 +40,86 @@ export function documentExtensions({ resizableImages = false } = {}): Extensions
     }),
     Link.configure({ openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } }),
     ListStyles,
+    Indent,
   ];
+}
+
+/** Indent steps (Tab / Shift+Tab), as Outlook's: 40px each. */
+const INDENT_STEP = 40;
+const MAX_INDENT = 8;
+const INDENTED = ['paragraph', 'heading'];
+
+/**
+ * Paragraph indents: a selection (or the cursor at a line's start) moves
+ * right with Tab and back with Shift+Tab, kept as `margin-left` (which
+ * mail clients show).  In lists, Tab / Shift+Tab nest and un-nest the
+ * items instead (TipTap's list keymap).
+ */
+export const Indent = Extension.create({
+  name: 'indent',
+  priority: 1000,
+  addGlobalAttributes() {
+    return [{
+      types: INDENTED,
+      attributes: {
+        indent: {
+          default: 0,
+          parseHTML: el => {
+            const px = parseFloat((el as HTMLElement).style.marginLeft) || 0;
+            return Math.max(0, Math.min(MAX_INDENT, Math.round(px / INDENT_STEP)));
+          },
+          renderHTML: attrs => (attrs.indent ? { style: `margin-left: ${attrs.indent * INDENT_STEP}px` } : {}),
+        },
+      },
+    }];
+  },
+  addKeyboardShortcuts() {
+    const shift = (by: 1 | -1) => () => {
+      const { state, view } = this.editor;
+      const { selection } = state;
+      // Lists nest instead (handled by the list keymap after this).
+      if (this.editor.isActive('listItem')) return false;
+      // Tab mid-line with nothing selected isn't an indent.
+      if (by > 0 && selection.empty && selection.$from.parentOffset > 0) return false;
+      const tr = state.tr;
+      state.doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+        if (!INDENTED.includes(node.type.name)) return true;
+        const indent = Math.max(0, Math.min(MAX_INDENT, (node.attrs.indent ?? 0) + by));
+        if (indent !== node.attrs.indent) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent });
+        return false;
+      });
+      if (!tr.docChanged) return by < 0 ? false : true;
+      view.dispatch(tr);
+      return true;
+    };
+    return { Tab: shift(1), 'Shift-Tab': shift(-1) };
+  },
+});
+
+/**
+ * Lines of a paragraph (Shift+Enter breaks) become paragraphs of their own
+ * in the selection, so a list made from them gets an item per line.  A
+ * break that ends a paragraph just goes.
+ */
+export function splitLinesInSelection(state: import('@tiptap/pm/state').EditorState, tr: import('@tiptap/pm/state').Transaction) {
+  const breaks: { pos: number; last: boolean }[] = [];
+  state.doc.nodesBetween(state.selection.from, state.selection.to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    node.forEach((child, offset) => {
+      if (child.type.name === 'hardBreak') breaks.push({ pos: pos + 1 + offset, last: offset + child.nodeSize === node.content.size });
+    });
+    return false;
+  });
+  if (!breaks.length) return;
+  const { $from, $to } = state.selection;
+  const [start, end] = [$from.start(), $to.end()];
+  // From the end, so the positions before stay valid.
+  for (const { pos, last } of breaks.reverse()) {
+    tr.delete(pos, pos + 1);
+    if (!last) tr.split(pos);
+  }
+  // Every line of those paragraphs goes in the list, not just the cursor's.
+  tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(start), tr.mapping.map(end, -1)));
 }
 
 /** `<ol type>` → its CSS (attribute selectors can't tell `a` from `A`). */

@@ -70,7 +70,10 @@ function prepareHtmlForSending(html: string): string {
   // Outlook's Word engine collapses them to zero height when margin is 0,
   // but a non-breaking space forces the line box to retain its line-height.
   doc.querySelectorAll('p').forEach(p => {
-    if (!p.style.margin)  p.style.margin  = '0';
+    // Side by side, so an indent (margin-left) stays.
+    for (const side of ['marginTop', 'marginRight', 'marginBottom', 'marginLeft'] as const) {
+      if (!p.style[side]) p.style[side] = '0';
+    }
     if (!p.style.padding) p.style.padding = '0';
     const isEmpty = p.childNodes.length === 0;
     const onlyBr  = p.childNodes.length === 1 && p.firstChild!.nodeName === 'BR';

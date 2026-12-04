@@ -193,6 +193,11 @@
   // ── Preferences (Settings) ─────────────────────────────────────────────
   const general = {};
   if (params.has('rail')) general.modeSwitcher = 'rail';
+  // Any general setting: ?g.tagStyle=chips&g.senderAvatars=true (JSON values, else strings).
+  for (const [key, value] of params) {
+    if (!key.startsWith('g.')) continue;
+    try { general[key.slice(2)] = JSON.parse(value); } catch { general[key.slice(2)] = value; }
+  }
   if (params.has('senders')) general.imageSenders = Array.from({ length: 40 }, (_, i) =>
     `${['news', 'billing', 'team', 'hello', 'updates'][i % 5]}@${['zeta', 'acme', 'kumo', 'orbit', 'maple', 'birch', 'lumen', 'atlas'][i % 8]}${i}.example`);
   const accountPrefs = params.has('senddelay') ? { work: { sendDelay: 10 } } : {};

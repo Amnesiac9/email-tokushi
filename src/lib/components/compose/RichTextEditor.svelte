@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { Editor, Extension, getMarkRange } from '@tiptap/core';
+  import { TextSelection } from '@tiptap/pm/state';
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import LinkDialog from './LinkDialog.svelte';
   import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows } from './editorExtensions';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, splitLinesInSelection } from './editorExtensions';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
 
@@ -249,6 +250,21 @@
     };
   }
 
+  /**
+   * The list buttons: each line of the selected paragraphs (Shift+Enter
+   * breaks included) becomes an item.  In that list already, it goes.
+   */
+  function toggleList(type: 'bulletList' | 'orderedList') {
+    if (!editor) return;
+    const chain = editor.chain().focus();
+    const { head, empty } = editor.state.selection;
+    if (!editor.isActive(type)) chain.command(({ state, tr }) => { splitLinesInSelection(state, tr); return true; });
+    (type === 'bulletList' ? chain.toggleBulletList() : chain.toggleOrderedList());
+    // The cursor stays where it was (a selection stays selected).
+    if (empty) chain.command(({ tr }) => { tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(head)))); return true; });
+    chain.run();
+  }
+
   // ── Links ─────────────────────────────────────────────────────────────────
   /**
    * Insert link: the dialog starts with the selected text as the display
@@ -388,7 +404,7 @@
         tabindex="-1"
         class="toolbar-btn"
         class:active={isBullet}
-        onmousedown={cmd(() => editor?.chain().focus().toggleBulletList().run())}
+        onmousedown={cmd(() => toggleList('bulletList'))}
         title="Bullet list"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -405,7 +421,7 @@
         tabindex="-1"
         class="toolbar-btn"
         class:active={isOrdered}
-        onmousedown={cmd(() => editor?.chain().focus().toggleOrderedList().run())}
+        onmousedown={cmd(() => toggleList('orderedList'))}
         title="Numbered list"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

@@ -456,15 +456,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    vertical-align: bottom;
     margin-right: 6px;
     padding: 0 5px;
     border-radius: 3px;
     background: var(--bg-overlay);
     color: var(--text-secondary);
     font-size: 10px;
-    line-height: 15px;
-    vertical-align: 1px;
+    line-height: 16px;
+    /* With overflow hidden, an inline-block's baseline is its bottom edge:
+       4px under the text's baseline centres it on the line. */
+    vertical-align: -4px;
   }
 
   /* Tags as chips (Settings → Tags in the list: Chips), in the tag's colour. */
@@ -482,8 +483,9 @@
     color: color-mix(in srgb, var(--tag) 45%, var(--text-primary));
     font-size: 10.5px;
     font-weight: var(--weight-medium);
-    line-height: 15px;
-    vertical-align: 1px;
+    line-height: 14px;
+    /* Centred on the line, as .msg-folder (16px tall with the border). */
+    vertical-align: -4px;
   }
 
   /* ── Delete strip ── */

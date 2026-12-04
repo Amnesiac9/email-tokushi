@@ -58,7 +58,8 @@ Light theme, another size, and mock flags (`?rail` = icon bar setting,
 `?senddelay` = the Outlook account delays sending by 10 s, `?signature` = the
 Outlook account has a signature, for new emails only, `?senders` = 40 senders
 whose remote images always load, `?pinthread` = a pinned message with a newer
-reply in its conversation):
+reply in its conversation, `?g.KEY=VALUE` = any general setting, e.g.
+`?g.tagStyle=chips`, values read as JSON when they parse):
 
 ```bash
 node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
