@@ -80,6 +80,11 @@ Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar
 switcher), `.view-btn`.
 
+Search (Ctrl+F) uses a small stand-in for the backend's parser (words,
+`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`; close matches
+for `from:`), so the result tabs, highlights and suggestions can be seen;
+the real parsing is tested in `cargo test -p tokushi-core search`.
+
 Sending goes through the mock's outbox: queued, sending, then a copy in
 Sent (its `folder_changed` comes 1.5 s later); a To address containing
 `fail` fails instead.  "Re: Sprint retro agenda" is a two-message

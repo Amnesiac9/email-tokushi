@@ -752,3 +752,11 @@ html, body {
   --color-unread:       var(--color-unread);
   --color-error:        var(--color-error);
 }
+
+/* Words a search matched (message list, search results). */
+mark.search-mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-warning) 38%, transparent);
+  color: inherit;
+}

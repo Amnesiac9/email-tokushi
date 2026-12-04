@@ -11,7 +11,8 @@ use tokushi_core::calendar::{
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, ReportKind, SyncStatus, TagDefinition, TrashedDraft,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, PersonResult, ReportKind, SearchRequest,
+    SearchResults, SyncStatus, TagDefinition, TrashedDraft,
 };
 use tokushi_core::ApiError;
 
@@ -144,18 +145,6 @@ pub async fn list_unified_messages(
     state.service.unified_messages(&folders, query, offset, limit).await
 }
 
-/// Full-text search across several accounts' cached mail.
-#[tauri::command]
-#[specta::specta]
-pub async fn search_unified_messages(
-    state: State<'_, AppState>,
-    account_ids: Vec<String>,
-    text: String,
-    query: MessageQuery,
-    limit: u32,
-) -> Res<Vec<MessageSummary>> {
-    state.service.unified_search(&account_ids, &text, query, limit).await
-}
 
 /// Attach a file (base64) to a draft; it's sent (and saved to the server
 /// draft) with it.
@@ -285,17 +274,25 @@ pub async fn edit_server_draft(state: State<'_, AppState>, message_id: i64) -> R
     state.service.edit_server_draft(message_id).await
 }
 
-/// Full-text search of the account's cached mail across folders.
+/// The search box over cached mail: results, close matches and what matched.
 #[tauri::command]
 #[specta::specta]
-pub async fn search_messages(
-    state: State<'_, AppState>,
-    account_id: String,
-    text: String,
-    query: MessageQuery,
-    limit: u32,
-) -> Res<Vec<MessageSummary>> {
-    state.service.search(&account_id, &text, query, limit).await
+pub async fn search_mail(state: State<'_, AppState>, request: SearchRequest) -> Res<SearchResults> {
+    state.service.search_mail(request).await
+}
+
+/// Calendar events matching the search box's words (no accounts: all).
+#[tauri::command]
+#[specta::specta]
+pub async fn search_events(state: State<'_, AppState>, account_ids: Vec<String>, text: String, limit: u32) -> Res<Vec<CalendarEvent>> {
+    state.service.search_events(&account_ids, &text, limit).await
+}
+
+/// People mail was exchanged with, matching the search box's words.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_people(state: State<'_, AppState>, text: String, limit: u32) -> Res<Vec<PersonResult>> {
+    state.service.search_people(&text, limit).await
 }
 
 /// Search the server as well (Graph), caching new hits.  Returns how many

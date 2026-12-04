@@ -370,6 +370,57 @@
         && (address === ME.address || e.organizer?.address === address || e.attendees.some(a => a.address === address)))
         .map(e => ({ start: e.start, end: e.end, status: e.show_as === 'tentative' ? 'tentative' : 'busy' })),
     })),
+    // Search: a small stand-in for crates/core/src/search.rs (words, from:,
+    // to:, subject:, has:attachment, is:unread; close matches for from:).
+    search_mail: ({ request }) => {
+      const terms = [...request.text.matchAll(/(\w+):("[^"]*"|\S+)|("[^"]*")|(\S+)/g)].map(m => ({
+        key: m[1]?.toLowerCase() ?? null, value: (m[2] ?? m[3] ?? m[4] ?? '').replace(/"/g, '').toLowerCase(),
+      }));
+      const inScope = m => request.account_ids.includes(m.account_id)
+        && (!request.folder || (m.account_id === request.folder.account_id && m.folder_id === request.folder.folder_id))
+        && (!request.attachments_only || m.has_attachments);
+      const text = m => `${m.subject} ${m.from_name} ${m.from_address} ${m.preview}`.toLowerCase();
+      const test = (m, t, loose) => {
+        const v = t.value;
+        switch (t.key) {
+          case null: return text(m).includes(v);
+          case 'from': return loose ? `${m.from_address} ${m.to_addresses} ${m.preview}`.toLowerCase().includes(v.split('@')[0])
+            : v.includes('@') && v.includes('.') ? m.from_address.toLowerCase() === v : `${m.from_name} ${m.from_address}`.toLowerCase().includes(v);
+          case 'to': return m.to_addresses.toLowerCase().includes(v);
+          case 'subject': return m.subject.toLowerCase().includes(v);
+          case 'has': return m.has_attachments;
+          case 'is': return v === 'unread' ? !m.is_read : v === 'flagged' ? m.is_flagged : true;
+          default: return text(m).includes(v);
+        }
+      };
+      const found = messages.filter(m => inScope(m) && terms.every(t => test(m, t, false)));
+      const related = terms.some(t => t.key === 'from')
+        ? messages.filter(m => inScope(m) && !found.includes(m) && terms.every(t => test(m, t, true))) : [];
+      const highlight = terms.filter(t => t.value.length > 1 && !['has', 'is'].includes(t.key)).map(t => t.value);
+      const hits = [...found, ...related].flatMap(m => {
+        if (request.attachments_only) return [{ message_id: m.id, kind: 'attachment', text: '', attachments: m.id % 2 ? ['Logo directions.pdf', 'proofs.zip'] : [] }];
+        const to = terms.find(t => t.key === 'to');
+        return to ? [{ message_id: m.id, kind: 'to', text: m.to_addresses, attachments: [] }] : [];
+      });
+      return { messages: found, related, hits, highlight, warnings: [] };
+    },
+    search_people: ({ text }) => {
+      const words = text.toLowerCase().replace(/\w+:/g, '').split(/\s+/).filter(Boolean);
+      const seen = new Map();
+      for (const m of messages) {
+        const key = m.from_address.toLowerCase();
+        if (!words.every(w => `${m.from_name} ${key}`.toLowerCase().includes(w))) continue;
+        const p = seen.get(key) ?? { name: m.from_name, address: m.from_address, count: 0 };
+        p.count++;
+        seen.set(key, p);
+      }
+      return [...seen.values()].sort((a, b) => b.count - a.count);
+    },
+    search_events: ({ accountIds, text }) => {
+      const words = text.toLowerCase().replace(/\w+:/g, '').split(/\s+/).filter(Boolean);
+      return events.filter(e => (!accountIds.length || accountIds.includes(e.account_id))
+        && words.every(w => `${e.title} ${e.location}`.toLowerCase().includes(w)));
+    },
     suggest_people: ({ query }) => [MINA, JUN, PRIYA, DANA, { name: 'Lena Fischer', address: 'lena@kumostudio.example' }]
       .filter(p => (p.name + p.address).toLowerCase().includes(query.toLowerCase())),
     get_meeting_invite: ({ messageId }) => {

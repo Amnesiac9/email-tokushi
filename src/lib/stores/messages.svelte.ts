@@ -3,7 +3,7 @@ import { groupConversations, sortRows, type ConversationRow } from '$lib/message
 import {
   api, errorMessage, isErrorKind,
   type DeletedMessage, type FolderRef, type MessageAttachment, type MessageBody, type MessageQuery, type MessageSort,
-  type MessageSummary, type ReportKind,
+  type MessageSummary, type ReportKind, type SearchHit,
 } from '$lib/api';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
@@ -23,6 +23,21 @@ export interface ListFilter {
   flaggedOnly: boolean;
 }
 
+/** Where a search looks: every mail account, one account, or one folder. */
+export type SearchScope =
+  | { kind: 'all' }
+  | { kind: 'account'; accountId: string }
+  | { kind: 'folder'; accountId: string; folderId: string };
+
+/** The search results' tabs (Mail and Attachments are message lists). */
+export type SearchTab = 'mail' | 'attachments' | 'people' | 'events';
+
+interface SearchSpec {
+  text:            string;
+  scope:           SearchScope;
+  attachmentsOnly: boolean;
+}
+
 /** What the visible list was loaded for; replaced whenever any part changes. */
 interface ListContext {
   /** Account shown; '' for All Inboxes. */
@@ -32,8 +47,8 @@ interface ListContext {
   /** All Inboxes: the folders it combines (one per account). */
   sources?:  FolderRef[];
   query:     MessageQuery;
-  /** Full-text search across the account's folders instead of the folder. */
-  search?:   string;
+  /** Search results (across the scope's folders) instead of the folder. */
+  search?:   SearchSpec;
 }
 
 /** An action that takes messages out of the folder: delete or report. */
@@ -106,6 +121,17 @@ class MessageStore {
   searchText     = $state('');
   /** The server (Outlook) is being searched for older mail. */
   serverSearching = $state(false);
+  /** Where the search looks, and which results tab shows. */
+  searchScope    = $state<SearchScope>({ kind: 'all' });
+  searchTab      = $state<SearchTab>('mail');
+  /** Close matches, listed after the results. */
+  related        = $state<MessageSummary[]>([]);
+  /** What matched in each result, where its row can't show it (by message id). */
+  searchHits     = $state<Record<number, SearchHit>>({});
+  /** Words to mark in the results. */
+  highlight      = $state<string[]>([]);
+  /** Parts of the search the backend couldn't read. */
+  searchWarnings = $state<string[]>([]);
   /** Mail from beyond the sync window is being downloaded. */
   loadingOlder   = $state(false);
   olderError     = $state<string | null>(null);
@@ -116,7 +142,8 @@ class MessageStore {
   /** Where a Shift-click range starts. */
   private anchorId: number | null = null;
 
-  private context: ListContext | null = null;
+  // Raw: replaced whole (never changed in place), and compared by identity.
+  private context = $state.raw<ListContext | null>(null);
   private markReadTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Ids deleted this session → the folder they were deleted from.  Hidden
@@ -175,9 +202,10 @@ class MessageStore {
   /** The open message: from the list, or from a conversation (e.g. Sent). */
   selectedMessage = $derived(this.selectedId === null ? undefined : this.find(this.selectedId));
 
-  /** A loaded message by id (list first, then conversations). */
+  /** A loaded message by id (list first, close matches, then conversations). */
   find(id: number): MessageSummary | undefined {
     return this.messages.find(m => m.id === id)
+      ?? this.related.find(m => m.id === id)
       ?? Object.values(this.threads).flat().find(m => m.id === id);
   }
 
@@ -293,7 +321,19 @@ class MessageStore {
   private covers(accountId: string): boolean {
     const ctx = this.context;
     if (!ctx) return false;
+    if (ctx.search && this.scopeAccounts(ctx.search.scope).includes(accountId)) return true;
     return ctx.sources ? ctx.sources.some(s => s.account_id === accountId) : ctx.accountId === accountId;
+  }
+
+  /** The accounts a search scope covers. */
+  scopeAccounts(scope: SearchScope): string[] {
+    return scope.kind === 'all' ? accountStore.mailAccounts.map(a => a.id) : [scope.accountId];
+  }
+
+  /** Where a new search looks: the open account (or every account from All Inboxes). */
+  defaultScope(): SearchScope {
+    const ctx = this.context;
+    return !ctx || ctx.sources || !ctx.accountId ? { kind: 'all' } : { kind: 'account', accountId: ctx.accountId };
   }
 
   /** Read a conversation from the cache (all folders). */
@@ -433,6 +473,12 @@ class MessageStore {
     return !!this.context?.search;
   }
 
+  /** The folder a search can be narrowed to (the folder open before it). */
+  get searchableFolder(): FolderRef | null {
+    const ctx = this.context;
+    return ctx && !ctx.sources && ctx.accountId ? { account_id: ctx.accountId, folder_id: ctx.folderId } : null;
+  }
+
   /**
    * Whether a change to this folder affects the visible list.  New mail in
    * Sent changes the list's conversations (a reply joins its thread).
@@ -448,36 +494,71 @@ class MessageStore {
     return ctx.sources ? ctx.sources.map(s => s.account_id) : [ctx.accountId];
   }
 
-  /** Read rows for a list context from the cache. */
-  private fetch(ctx: ListContext, offset: number, limit: number): Promise<MessageSummary[]> {
-    if (ctx.search) {
-      return ctx.sources
-        ? api.searchUnifiedMessages(this.accountIds(ctx), ctx.search, ctx.query, limit)
-        : api.searchMessages(ctx.accountId, ctx.search, ctx.query, limit);
-    }
+  /** Read rows for a list context from the cache (search results: see `fetchSearch`). */
+  private async fetch(ctx: ListContext, offset: number, limit: number): Promise<MessageSummary[]> {
+    if (ctx.search) return this.fetchSearch(ctx, ctx.search, limit);
     return ctx.sources
       ? api.listUnifiedMessages(ctx.sources, ctx.query, offset, limit)
       : api.listMessages(ctx.accountId, ctx.folderId, ctx.query, offset, limit);
   }
 
   /**
-   * Show messages matching `text` across the account (cached mail first,
-   * then anything older the server finds).  Empty text returns to the folder.
+   * Search results for a context; the close matches, what matched and the
+   * words to mark are kept for the list as they arrive.
+   */
+  private async fetchSearch(ctx: ListContext, spec: SearchSpec, limit: number): Promise<MessageSummary[]> {
+    const scope = spec.scope;
+    const results = await api.searchMail({
+      account_ids:      this.scopeAccounts(scope),
+      folder:           scope.kind === 'folder' ? { account_id: scope.accountId, folder_id: scope.folderId } : null,
+      text:             spec.text,
+      query:            ctx.query,
+      attachments_only: spec.attachmentsOnly,
+      limit,
+    });
+    if (this.context === ctx) {
+      messageFlagsStore.syncFromServer(results.related);
+      this.related = results.related.filter(m => this.deleted.get(m.id) !== m.folder_id);
+      this.searchHits = Object.fromEntries(results.hits.map(h => [h.message_id, h]));
+      this.highlight = results.highlight;
+      this.searchWarnings = results.warnings;
+    }
+    return results.messages;
+  }
+
+  /**
+   * Show messages matching `text` (cached mail first, then anything older
+   * the server finds) in the search scope, on the Mail or Attachments tab.
+   * Empty text returns to the folder.
    */
   async search(text: string) {
     this.searchText = text;
     const ctx = this.context;
     if (!ctx) return;
-    const search = text.trim() || undefined;
-    if (search === ctx.search) return;
+    const trimmed = text.trim();
+    if (!trimmed) {
+      if (!ctx.search) return;
+      this.related = [];
+      this.searchHits = {};
+      this.highlight = [];
+      this.searchWarnings = [];
+      this.searchTab = 'mail';
+      this.context = { ...ctx, search: undefined };
+      await this.readFirstPage();
+      return;
+    }
+    if (!ctx.search) this.searchScope = this.defaultScope();
+    const search: SearchSpec = { text: trimmed, scope: this.searchScope, attachmentsOnly: this.searchTab === 'attachments' };
+    const same = ctx.search && ctx.search.text === search.text && ctx.search.attachmentsOnly === search.attachmentsOnly
+      && JSON.stringify(ctx.search.scope) === JSON.stringify(search.scope);
+    if (same) return;
     this.context = { ...ctx, search };
     await this.readFirstPage();
-    if (!search) return;
 
     const searchCtx = this.context;
     this.serverSearching = true;
     try {
-      const added = await Promise.all(this.accountIds(ctx).map(id => api.searchServer(id, search).catch(e => {
+      const added = await Promise.all(this.scopeAccounts(search.scope).map(id => api.searchServer(id, trimmed).catch(e => {
         console.error('Server search failed:', e);
         return 0;
       })));
@@ -487,6 +568,18 @@ class MessageStore {
     } finally {
       if (this.context === searchCtx) this.serverSearching = false;
     }
+  }
+
+  /** Search somewhere else (re-runs the open search). */
+  setSearchScope(scope: SearchScope) {
+    this.searchScope = scope;
+    if (this.context?.search) this.search(this.context.search.text);
+  }
+
+  /** Show another results tab (Mail and Attachments re-run the search). */
+  setSearchTab(tab: SearchTab) {
+    this.searchTab = tab;
+    if ((tab === 'mail' || tab === 'attachments') && this.context?.search) this.search(this.context.search.text);
   }
 
   private visible(list: MessageSummary[]): MessageSummary[] {
@@ -530,9 +623,21 @@ class MessageStore {
     }
   }
 
+  /** Opening a folder ends a search. */
+  private endSearch() {
+    this.searchText = '';
+    this.serverSearching = false;
+    this.related = [];
+    this.searchHits = {};
+    this.highlight = [];
+    this.searchWarnings = [];
+    this.searchTab = 'mail';
+  }
+
   /** Show a folder from the cache and ask sync to refresh it now. */
   async load(accountId: string, folderId: string) {
     this.olderError = null;
+    this.endSearch();
     if (this.unified || this.context?.accountId !== accountId) {
       this.threads = {};
       this.threadDrafts = {};
@@ -546,6 +651,7 @@ class MessageStore {
 
   /** Show All Inboxes: several accounts' Inboxes as one list. */
   async loadUnified(sources: FolderRef[]) {
+    this.endSearch();
     if (!this.unified) {
       this.threads = {};
       this.threadDrafts = {};
@@ -919,6 +1025,11 @@ class MessageStore {
     this.expanded.clear();
     this.searchText      = '';
     this.serverSearching = false;
+    this.related         = [];
+    this.searchHits      = {};
+    this.highlight       = [];
+    this.searchWarnings  = [];
+    this.searchTab       = 'mail';
     this.messages    = [];
     this.loadedRows  = 0;
     this.hasMore     = true;

@@ -23,7 +23,8 @@ use crate::store::{CachedMessage, Store};
 use crate::sync::{SyncManager, Trigger};
 use crate::types::{
     DeletedMessage, Draft, DraftAttachment, DraftInput, Folder, FolderIdChange, FolderRef, MessageAttachment, MessageBody,
-    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, ReportKind, SyncStatus, TagDefinition, TrashedDraft,
+    MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, PersonResult, ReportKind, SearchRequest, SearchResults,
+    SyncStatus, TagDefinition, TrashedDraft,
 };
 
 /// How long mail loaded from beyond the sync window stays cached.
@@ -1020,9 +1021,23 @@ impl MailService {
         Ok(self.store.list_messages(account_id, folder_id, query, offset, limit.min(500)).await?)
     }
 
-    /// Full-text search of the account's cached mail (all folders).
-    pub async fn search(&self, account_id: &str, text: &str, query: MessageQuery, limit: u32) -> ApiResult<Vec<MessageSummary>> {
-        Ok(self.store.search_messages(account_id, text, query, limit.min(500)).await?)
+    /// The search box over cached mail: results, close matches after them,
+    /// and what matched (see `crate::search` for what it understands).
+    pub async fn search_mail(&self, mut request: SearchRequest) -> ApiResult<SearchResults> {
+        request.limit = request.limit.min(500);
+        Ok(self.store.search_mail(&request).await?)
+    }
+
+    /// Calendar events for the search box's words (no accounts: all).
+    pub async fn search_events(&self, account_ids: &[String], text: &str, limit: u32) -> ApiResult<Vec<CalendarEvent>> {
+        let words = crate::search::ParsedSearch::parse(text).plain_words();
+        Ok(self.store.search_events(account_ids, &words, (limit as usize).min(200)).await?)
+    }
+
+    /// People mail was exchanged with, for the search box's words.
+    pub async fn search_people(&self, text: &str, limit: u32) -> ApiResult<Vec<PersonResult>> {
+        let words = crate::search::ParsedSearch::parse(text).plain_words();
+        Ok(self.store.search_people(&words, (limit as usize).min(200)).await?)
     }
 
     /// Several folders as one list (the unified inbox).
@@ -1034,17 +1049,6 @@ impl MailService {
         limit: u32,
     ) -> ApiResult<Vec<MessageSummary>> {
         Ok(self.store.list_folders_messages(folders, query, offset, limit.min(500)).await?)
-    }
-
-    /// Full-text search of several accounts' cached mail.
-    pub async fn unified_search(
-        &self,
-        account_ids: &[String],
-        text: &str,
-        query: MessageQuery,
-        limit: u32,
-    ) -> ApiResult<Vec<MessageSummary>> {
-        Ok(self.store.search_accounts(account_ids, text, query, limit.min(500)).await?)
     }
 
     /// Every message of a conversation (Sent included), newest first.
@@ -1062,8 +1066,11 @@ impl MailService {
     /// than the sync window; they're pruned again by a later sync).  Returns
     /// how many were added, or `None` if the provider can't search.
     pub async fn search_server(&self, account_id: &str, text: &str) -> ApiResult<Option<u32>> {
+        // The server gets what it can search for (KQL); states, dates and
+        // exclusions are applied to what's cached.
+        let Some(kql) = crate::search::ParsedSearch::parse(text).kql() else { return Ok(Some(0)) };
         let provider = self.provider(account_id).await?;
-        let Some(hits) = provider.search(text).await? else { return Ok(None) };
+        let Some(hits) = provider.search(&kql).await? else { return Ok(None) };
         let folders: std::collections::HashSet<String> =
             self.store.folders(account_id).await?.into_iter().map(|f| f.id).collect();
         let mut added = 0;
