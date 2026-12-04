@@ -4,6 +4,7 @@ import { PREF_SETTINGS, readPref, writePref } from '$lib/stores/persist';
 import { normalizeEmailColors } from '$lib/emailColors';
 import { DEFAULT_VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
 import { DEFAULT_THEME, THEMES, themeOption, type ColorTheme, type EmailDarkPalette } from '$lib/themes';
+import { softColor } from '$lib/avatars';
 
 /** App colour theme: follow the OS, or force light / dark. */
 export type AppTheme = 'system' | 'light' | 'dark';
@@ -75,10 +76,15 @@ export interface GeneralSettings {
   emailTheme:            EmailTheme;
   /** Scale of the whole interface (one of `UI_SCALES`; 1 = normal). */
   uiScale:               number;
-  /** Switch between Mail and Calendar with the sidebar's title, or an icon bar down the left edge. */
-  modeSwitcher:          'title' | 'rail';
-  /** Next to each account: its provider's logo, its first letter, or nothing. */
+  /**
+   * Switch between Mail and Calendar with the sidebar's title (a menu),
+   * icons in its place, or an icon bar down the left edge.
+   */
+  modeSwitcher:          'title' | 'icons' | 'rail';
+  /** Next to each account: its provider's logo, its first letter (in the account's colour), or nothing. */
   accountIcons:          'logos' | 'letters' | 'none';
+  /** A round icon with the sender's initials, in a soft colour of their own, by each message. */
+  senderAvatars:         boolean;
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
   closeToTray:           boolean;
@@ -103,9 +109,13 @@ export interface AccountSettings {
   notify: boolean;
   /** Seconds a sent message waits, with a countdown to cancel it (0 = sends at once). */
   sendDelay: number;
+  /** The account's letter icon colour (null: a soft colour picked for it). */
+  iconColor: string | null;
 }
 
-const ACCOUNT_DEFAULTS: AccountSettings = { signature: '', signatureMode: 'new', phishingReportTo: '', notify: true, sendDelay: 0 };
+const ACCOUNT_DEFAULTS: AccountSettings = {
+  signature: '', signatureMode: 'new', phishingReportTo: '', notify: true, sendDelay: 0, iconColor: null,
+};
 
 interface StorageShape {
   defaultAccountId: string | null;
@@ -140,7 +150,8 @@ const DEFAULTS: StorageShape = {
     emailTheme:           'app',
     uiScale:              1,
     modeSwitcher:         'title',
-    accountIcons:         'logos',
+    accountIcons:         'letters',
+    senderAvatars:        false,
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,
@@ -246,6 +257,11 @@ class SettingsStore {
 
   getAccountSettings(id: string): AccountSettings {
     return { ...ACCOUNT_DEFAULTS, ...this._accounts[id] };
+  }
+
+  /** The colour of an account's letter icon: chosen, or its own soft colour. */
+  accountColor(id: string): string {
+    return this._accounts[id]?.iconColor || softColor(id);
   }
 
   setAccountSettings(id: string, patch: Partial<AccountSettings>) {

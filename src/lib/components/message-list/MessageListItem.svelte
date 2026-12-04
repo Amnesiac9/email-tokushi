@@ -5,6 +5,8 @@
   import { messageStore } from '$lib/stores/messages.svelte';
   import TagPopover from './TagPopover.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import Avatar from '$lib/components/ui/Avatar.svelte';
+  import { initials, softColor } from '$lib/avatars';
   import { formatListDate } from '$lib/messageList';
   import { clock } from '$lib/stores/clock.svelte';
 
@@ -125,6 +127,7 @@
   class:pinned={isPinned}
   class:flagged={flagState === 'flagged'}
   class:compact={settingsStore.general.compactList}
+  class:avatars={settingsStore.general.senderAvatars}
   style:--preview-lines={settingsStore.general.previewLines}
   role="button"
   tabindex="0"
@@ -156,6 +159,16 @@
         <path d="m9 6 6 6-6 6"/>
       </svg>
     </button>
+  {/if}
+
+  {#if settingsStore.general.senderAvatars}
+    <span class="msg-avatar">
+      <Avatar
+        text={initials(message.from_name, message.from_address)}
+        color={softColor(message.from_address || message.from_name)}
+        size={settingsStore.general.compactList ? 26 : 32}
+      />
+    </span>
   {/if}
 
   <span class="msg-sender">{message.from_name || message.from_address}</span>
@@ -296,6 +309,21 @@
 {/if}
 
 <style>
+  /* ── Sender icons (Settings → Appearance → Sender icons) ── */
+  .msg-item.avatars { grid-template-columns: 10px auto 1fr auto; }
+  .msg-item.avatars .msg-sender { grid-column: 3; }
+  .msg-item.avatars .msg-time-group { grid-column: 4; }
+  .msg-item.avatars .msg-subject,
+  .msg-item.avatars .msg-preview { grid-column: 3 / 5; }
+
+  .msg-avatar {
+    grid-column: 2;
+    grid-row: 1 / 4;
+    align-self: start;
+    display: flex;
+    margin-top: 1px;
+  }
+
   /* ── Conversations ── */
   .msg-item.gutter {
     padding-left: 26px;

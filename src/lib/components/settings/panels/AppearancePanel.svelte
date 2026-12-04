@@ -2,8 +2,9 @@
   import { settingsStore, UI_SCALES, type AppTheme, type EmailTheme } from '$lib/stores/settings.svelte';
   import { THEMES, themeOption } from '$lib/themes';
 
-  const switchers: { value: 'title' | 'rail'; label: string }[] = [
-    { value: 'title', label: 'Sidebar title' },
+  const switchers: { value: 'title' | 'icons' | 'rail'; label: string }[] = [
+    { value: 'title', label: 'Title menu' },
+    { value: 'icons', label: 'Title icons' },
     { value: 'rail',  label: 'Icon bar' },
   ];
   const accountIcons: { value: 'logos' | 'letters' | 'none'; label: string }[] = [
@@ -110,7 +111,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Mail and Calendar switch</span>
-        <span class="setting-desc">Switch with the sidebar's title, or with icons down the left edge. Ctrl+1 and Ctrl+2 work either way.</span>
+        <span class="setting-desc">Switch with a menu on the sidebar's title ("Mailboxes"), with icons in place of that title, or with icons down the left edge. Ctrl+1 and Ctrl+2 work any way.</span>
       </div>
       <div class="setting-control">
         <div class="segmented" role="radiogroup" aria-label="Mail and Calendar switch">
@@ -129,7 +130,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Account icons</span>
-        <span class="setting-desc">Next to each account in the sidebars and Settings: the provider's logo, the first letter of its name, or none.</span>
+        <span class="setting-desc">Next to each account in the sidebars and Settings: the provider's logo, the first letter of its name in a color of its own (right-click the account to change it), or none.</span>
       </div>
       <div class="setting-control">
         <div class="segmented" role="radiogroup" aria-label="Account icons">
@@ -160,6 +161,22 @@
             type="checkbox"
             checked={settingsStore.general.compactList}
             onchange={(e) => settingsStore.setGeneral({ compactList: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Sender icons</span>
+        <span class="setting-desc">A round icon with the sender's initials beside each message, in a soft color of their own, as Outlook shows.</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.senderAvatars}
+            onchange={(e) => settingsStore.setGeneral({ senderAvatars: (e.target as HTMLInputElement).checked })}
           />
           <span class="settings-toggle-track"></span>
         </label>
