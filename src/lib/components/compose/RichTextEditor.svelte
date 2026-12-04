@@ -9,6 +9,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, PastedImages, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
   import { textOnlySelection } from '$lib/textSelection';
+  import { fontChoices } from '$lib/fonts';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
 
@@ -75,14 +76,7 @@
   let linkDialog     = $state<{ text: string; href: string; editing: boolean; from: number; to: number } | null>(null);
   let linkBar        = $state<{ href: string; left: number; top: number } | null>(null);
 
-  const FONTS = [
-    { value: '',                              label: 'Default'       },
-    { value: 'Arial, sans-serif',             label: 'Arial'         },
-    { value: 'Georgia, serif',                label: 'Georgia'       },
-    { value: "'Courier New', monospace",      label: 'Courier New'   },
-    { value: "'Times New Roman', serif",      label: 'Times New Roman' },
-    { value: "'Trebuchet MS', sans-serif",    label: 'Trebuchet MS'  },
-  ];
+  const fonts = $derived(fontChoices(currentFont));
 
   function refreshActiveStates() {
     if (!editor) return;
@@ -412,12 +406,12 @@
       <select
         tabindex="-1"
         class="font-select"
-        value={currentFont}
+        value={fonts.value}
         onmousedown={() => { if (editor) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to }; }}
         onchange={applyFont}
         title="Font family"
       >
-        {#each FONTS as f}
+        {#each fonts.options as f}
           <option value={f.value}>{f.label}</option>
         {/each}
       </select>
