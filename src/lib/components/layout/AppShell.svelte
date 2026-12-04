@@ -11,6 +11,7 @@
   import ContextMenu from '../ui/ContextMenu.svelte';
   import TagPopover from '../message-list/TagPopover.svelte';
   import { tagPopover } from '$lib/stores/tagPopover.svelte';
+  import { fileDropStore } from '$lib/stores/fileDrop.svelte';
   import LinkWarning from '../ui/LinkWarning.svelte';
   import FolderDialog from '../sidebar/FolderDialog.svelte';
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
@@ -46,6 +47,7 @@
   }
 
   onMount(async () => {
+    fileDropStore.start();
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
       settingsStore.init((accountStore.mailAccounts[0] ?? accountStore.accounts[0]).id);
@@ -113,9 +115,9 @@
   });
 
   /**
-   * Files reach the page's own drop zones (Tauri's file drop handler is off:
-   * it took every file drop, so the page never got one).  Dropped anywhere
-   * else, a file mustn't open in the window: no drop there.
+   * Where the page gets file drops itself (Windows: Tauri's drop handler is
+   * off there), a file dropped outside a drop zone mustn't open in the
+   * window: no drop there.  (On Linux Tauri takes file drops: fileDrop.svelte.ts.)
    */
   function blockFileDrop(e: DragEvent) {
     if (e.defaultPrevented || ![...(e.dataTransfer?.types ?? [])].includes('Files')) return;

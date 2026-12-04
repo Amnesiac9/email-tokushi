@@ -312,6 +312,11 @@
     restore_draft: ({ draft }) => ({
       ...draft, attachments: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }),
+    // Files dropped from the file manager (Linux: Tauri reports the paths).
+    attach_dropped_files: ({ draftId }) => ({
+      added: [{ id: `att-${Date.now()}`, draft_id: draftId, name: 'report.docx', content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 18432 }],
+      skipped: [],
+    }),
     // Files attached to a draft (picked, pasted or dropped).
     add_draft_attachment: ({ draftId, name, contentType, dataBase64 }) => ({
       id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, draft_id: draftId, name,
@@ -485,6 +490,11 @@
     'plugin:event|listen': ({ event, handler }) => { listeners.push({ event, handler }); return nextId++; },
   };
   const listeners = [];
+  // Any Tauri event by name, e.g. a file drop from the file manager (Linux):
+  //   __emitTauri('tauri://drag-drop', { paths: ['/home/a/report.docx'], position: { x: 10, y: 10 } })
+  window.__emitTauri = (event, payload) => {
+    for (const l of listeners.filter(l => l.event === event)) callbacks.get(l.handler)?.({ event, id: 0, payload });
+  };
   window.__emit = (payload) => {
     for (const l of listeners.filter(l => l.event === 'core://event')) callbacks.get(l.handler)?.({ event: l.event, id: 0, payload });
   };

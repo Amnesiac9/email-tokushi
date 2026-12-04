@@ -4,6 +4,7 @@
 mod commands;
 #[cfg(feature = "demo")]
 mod demo;
+mod dropped;
 mod files;
 mod loopback;
 mod events;
@@ -59,6 +60,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             delete_folder,
             get_reply_quote,
             add_draft_attachment,
+            attach_dropped_files,
             remove_draft_attachment,
             forward_attachments,
             list_unified_messages,
@@ -175,7 +177,11 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(tray::WindowBehavior::default())
-        .on_window_event(tray::on_window_event)
+        .manage(dropped::DroppedFiles::default())
+        .on_window_event(|window, event| {
+            dropped::on_window_event(window, event);
+            tray::on_window_event(window, event);
+        })
         .invoke_handler(specta.invoke_handler())
         .setup(move |app| {
             specta.mount_events(app);

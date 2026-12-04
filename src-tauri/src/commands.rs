@@ -16,7 +16,7 @@ use tokushi_core::types::{
 };
 use tokushi_core::ApiError;
 
-use crate::{files, oauth, tray, AppState};
+use crate::{dropped, files, oauth, tray, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -158,6 +158,18 @@ pub async fn add_draft_attachment(
     data_base64: String,
 ) -> Res<DraftAttachment> {
     state.service.add_draft_attachment(&draft_id, &name, &content_type, &data_base64).await
+}
+
+/// Attach the files just dropped on the window (where Tauri reports file
+/// drops: see `dropped.rs`).
+#[tauri::command]
+#[specta::specta]
+pub async fn attach_dropped_files(
+    state: State<'_, AppState>,
+    dropped: State<'_, dropped::DroppedFiles>,
+    draft_id: String,
+) -> Res<dropped::DroppedAttachments> {
+    dropped::attach(&state, &dropped, &draft_id).await
 }
 
 #[tauri::command]

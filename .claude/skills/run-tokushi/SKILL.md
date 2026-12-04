@@ -74,7 +74,10 @@ JSON; `window.__calls` lists the backend commands the page called),
 at px%,py% of the element, e.g. `@0,48@50,95` for an event's bottom edge),
 `hold:SEL@dx,dy` + `release` (to screenshot mid-drag).  In an `eval:`
 step, `window.__emit(payload)` sends a core event to the page, e.g. a due
-reminder (see the top of `mock.js`).
+reminder (see the top of `mock.js`), and `window.__emitTauri(name, payload)`
+any Tauri event, e.g. a file dropped from the file manager on Linux:
+`__emitTauri('tauri://drag-drop', { paths: ['/home/a/report.docx'], position: { x: 0, y: 0 } })`
+after a `text/uri-list` drag over the draft.
 Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 `.msg-item` (message rows), `.ev.block` / `.ev.bar` (timed / all-day
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar

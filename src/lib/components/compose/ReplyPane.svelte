@@ -6,6 +6,7 @@
   import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
+  import { fileDropStore, nativeFileDrops } from '$lib/stores/fileDrop.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -102,13 +103,16 @@
   let dropping = $state(false);
   /** dragenter / dragleave come for every child; count them to know when the drag left. */
   let dragDepth = 0;
+  /** Files are dragged (WebKitGTK shows a file manager's drag as addresses only). */
   function hasFiles(e: DragEvent): boolean {
-    return [...(e.dataTransfer?.types ?? [])].includes('Files');
+    const types = [...(e.dataTransfer?.types ?? [])];
+    return types.includes('Files') || (nativeFileDrops && types.includes('text/uri-list'));
   }
   function onDragEnter(e: DragEvent) {
     if (!hasFiles(e)) return;
     dragDepth++;
     dropping = true;
+    fileDropStore.over(draft.id);
   }
   function onDragLeave(e: DragEvent) {
     if (!hasFiles(e)) return;
@@ -120,6 +124,7 @@
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     dropping = true;
+    fileDropStore.over(draft.id);
   }
   function onDrop(e: DragEvent) {
     if (!hasFiles(e)) return;
@@ -134,6 +139,10 @@
     dragDepth = 0;
     dropping = false;
   }
+  // Where Tauri takes the drop, the page gets no drop event: end it then.
+  $effect(() => {
+    if (fileDropStore.ended) untrack(endDrag);
+  });
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {

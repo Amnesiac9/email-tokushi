@@ -486,6 +486,26 @@ class DraftStore {
     }
   }
 
+  /** Attach the files just dropped from the file manager (see fileDrop.svelte.ts). */
+  async attachDropped(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    draft.attaching = (draft.attaching ?? 0) + 1;
+    try {
+      const { added, skipped } = await api.attachDroppedFiles(draft.id);
+      if (added.length) {
+        draft.attachments.push(...added);
+        draft.isDirty = true;
+        this.scheduleAutoSave(id);
+      }
+      if (skipped.length) this.notice = `Couldn't attach ${skipped.join(', ')}`;
+    } catch (e) {
+      this.notice = `Couldn't attach the dropped files: ${errorMessage(e)}`;
+    } finally {
+      draft.attaching = (draft.attaching ?? 1) - 1;
+    }
+  }
+
   async removeAttachment(id: string, attachmentId: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (!draft) return;

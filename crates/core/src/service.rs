@@ -1766,6 +1766,11 @@ impl MailService {
             .map_err(|_| ApiError::invalid("The file couldn't be read"))?;
         let content_type = if content_type.trim().is_empty() { "application/octet-stream" } else { content_type };
         let file = FileAttachment { name: name.to_string(), content_type: content_type.to_string(), data };
+        self.add_draft_file(draft_id, file).await
+    }
+
+    /// Attach a file read on this side (dropped from the file manager).
+    pub async fn add_draft_file(&self, draft_id: &str, file: FileAttachment) -> ApiResult<DraftAttachment> {
         Ok(self.store.add_draft_attachment(draft_id, &file).await?)
     }
 

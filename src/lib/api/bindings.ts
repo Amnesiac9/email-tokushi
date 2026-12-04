@@ -68,6 +68,11 @@ export const commands = {
 	 *  draft) with it.
 	 */
 	addDraftAttachment: (draftId: string, name: string, contentType: string, dataBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment>("add_draft_attachment", { draftId, name, contentType, dataBase64 }, options),
+	/**
+	 *  Attach the files just dropped on the window (where Tauri reports file
+	 *  drops: see `dropped.rs`).
+	 */
+	attachDroppedFiles: (draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<DroppedAttachments>("attach_dropped_files", { draftId }, options),
 	removeDraftAttachment: (attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_draft_attachment", { attachmentId }, options),
 	/**  Copy a message's attached files onto a draft that forwards it. */
 	forwardAttachments: (messageId: number, draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment[]>("forward_attachments", { messageId, draftId }, options),
@@ -438,6 +443,12 @@ export type DraftInput = {
 	body_text: string,
 	in_reply_to: string | null,
 	is_html_capable: boolean,
+};
+
+export type DroppedAttachments = {
+	added: DraftAttachment[],
+	/**  Files that couldn't be attached, each with why. */
+	skipped: string[],
 };
 
 /**  Which events an edit or delete of an occurrence applies to. */
