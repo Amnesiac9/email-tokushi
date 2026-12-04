@@ -111,10 +111,21 @@
       draftStore.loadForAccount(a.id);
     }
   });
+
+  /**
+   * Files reach the page's own drop zones (Tauri's file drop handler is off:
+   * it took every file drop, so the page never got one).  Dropped anywhere
+   * else, a file mustn't open in the window: no drop there.
+   */
+  function blockFileDrop(e: DragEvent) {
+    if (e.defaultPrevented || ![...(e.dataTransfer?.types ?? [])].includes('Files')) return;
+    e.preventDefault();
+    if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  }
 </script>
 
 <!-- Ctrl+1 / Ctrl+2: Mail / Calendar -->
-<svelte:window onkeydown={modeShortcut} />
+<svelte:window onkeydown={modeShortcut} ondragover={blockFileDrop} ondrop={blockFileDrop} />
 
 <div
   class="app-shell"

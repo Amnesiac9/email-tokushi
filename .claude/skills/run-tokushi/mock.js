@@ -312,6 +312,11 @@
     restore_draft: ({ draft }) => ({
       ...draft, attachments: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }),
+    // Files attached to a draft (picked, pasted or dropped).
+    add_draft_attachment: ({ draftId, name, contentType, dataBase64 }) => ({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, draft_id: draftId, name,
+      content_type: contentType, size: Math.floor((dataBase64?.length ?? 0) * 3 / 4),
+    }),
     get_message_body: ({ messageId }) => { const m = messages.find(x => x.id === messageId); return { html: m ? body(m) : '', text: m?.preview ?? '' }; },
     get_message_images: () => ({}),
     get_reply_quote: ({ messageId }) => {
