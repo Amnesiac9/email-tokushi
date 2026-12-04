@@ -19,6 +19,11 @@
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
   import { messageMenu } from '$lib/menus';
   import Icon from '../ui/Icon.svelte';
+  import SearchBox from './SearchBox.svelte';
+  import SearchResultsBar from '../search/SearchResultsBar.svelte';
+  import SearchPeople from '../search/SearchPeople.svelte';
+  import SearchEvents from '../search/SearchEvents.svelte';
+  import { searchStore } from '$lib/stores/search.svelte';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -60,6 +65,8 @@
       }
     }
 
+    // A result was useful: keep the search among the recent ones.
+    if (messageStore.searching) searchStore.remember(messageStore.searchText);
     messageStore.select(id);
   }
 
@@ -161,25 +168,36 @@
   function onSearchInput(text: string) {
     messageStore.searchText = text;
     if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => messageStore.search(text), 250);
+    searchTimer = setTimeout(() => runSearch(text), 300);
+  }
+
+  /** Search now (Enter, a suggestion, a person or sender picked). */
+  function runSearch(text: string) {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchOpen = true;
+    messageStore.searchText = text;
+    searchStore.reset();
+    messageStore.search(text);
+    searchStore.loadTab();
   }
 
   function closeSearch() {
     if (searchTimer) clearTimeout(searchTimer);
     searchOpen = false;
+    searchStore.reset();
     messageStore.search('');
+    searchInput?.blur();
   }
 
-  function onSearchKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeSearch();
-      searchInput?.blur();
-    } else if (e.key === 'Enter') {
-      if (searchTimer) clearTimeout(searchTimer);
-      messageStore.search(messageStore.searchText);
-    }
-  }
+  // Elsewhere asks for a search (e.g. the reading pane's "Emails from …").
+  $effect(() => {
+    const request = searchStore.request;
+    if (!request) return;
+    untrack(() => {
+      searchStore.request = null;
+      runSearch(request);
+    });
+  });
 
   // Opening a folder ends a search.
   $effect(() => {
@@ -203,7 +221,10 @@
   }
 
   const emptyText = $derived(
-    messageStore.searching ? `No messages match “${messageStore.searchText.trim()}”`
+    messageStore.searching
+      ? messageStore.searchTab === 'attachments'
+        ? `No attachments match “${messageStore.searchText.trim()}”`
+        : `No messages match “${messageStore.searchText.trim()}”`
       : messageStore.filter.unreadOnly && messageStore.filter.flaggedOnly ? 'No unread flagged messages'
       : messageStore.filter.unreadOnly ? 'No unread messages'
       : messageStore.filter.flaggedOnly ? 'No flagged messages'
@@ -265,6 +286,8 @@
       messageStore.selectAll(displayOrder);
     } else if (e.key === 'Escape' && messageStore.multiSelected) {
       messageStore.collapseSelection();
+    } else if (e.key === 'Escape' && messageStore.searching) {
+      closeSearch();
     }
   }
 </script>
@@ -282,7 +305,15 @@
   >
     <Icon name="panelLeft" size={15} />
   </button>
-  <span class="list-title">{messageStore.searching ? 'Search results' : folderStore.activeFolderName}</span>
+  {#if messageStore.searching}
+    <!-- The list is filtered: say so, with a quick way back. -->
+    <span class="list-title search-title"><Icon name="search" size={13} /> Search results</span>
+    <button type="button" class="clear-search" title="Clear the search and show {folderStore.activeFolderName} (Esc)" onclick={closeSearch}>
+      <Icon name="close" size={10} strokeWidth={2.5} /> Clear
+    </button>
+  {:else}
+    <span class="list-title">{folderStore.activeFolderName}</span>
+  {/if}
   {#if !messageStore.searching && shownFolders.length > 0}
     <button
       type="button"
@@ -399,27 +430,18 @@
 </div>
 
 {#if showSearch}
-  <div class="search-row">
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
-    </svg>
-    <input
-      bind:this={searchInput}
-      class="search-input"
-      type="search"
-      placeholder={folderStore.unified ? 'Search these accounts' : 'Search this account'}
-      value={messageStore.searchText}
-      oninput={(e) => onSearchInput((e.target as HTMLInputElement).value)}
-      onkeydown={onSearchKeydown}
-    />
-    {#if messageStore.serverSearching}
-      <svg class="spin search-spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-        <title>Searching the server for older mail</title>
-        <path d="M21 12a9 9 0 1 1-9-9"/>
-      </svg>
-    {/if}
-    <button type="button" class="search-clear" aria-label="Close search" title="Close search (Esc)" onclick={closeSearch}>×</button>
-  </div>
+  <SearchBox
+    bind:inputEl={searchInput}
+    value={messageStore.searchText}
+    placeholder="Search mail, people, events (try from:, subject:)"
+    busy={messageStore.serverSearching}
+    oninput={onSearchInput}
+    onsearch={runSearch}
+    onclose={closeSearch}
+  />
+{/if}
+{#if messageStore.searching}
+  <SearchResultsBar />
 {/if}
 
 {#if messageStore.actionError}
@@ -478,11 +500,15 @@
 {/snippet}
 
 <div class="list-scroll" bind:this={scrollEl} onscroll={maybeLoadMore}>
-  {#if messageStore.loading && messageStore.messages.length === 0}
+  {#if messageStore.searching && messageStore.searchTab === 'people'}
+    <SearchPeople onsearch={runSearch} />
+  {:else if messageStore.searching && messageStore.searchTab === 'events'}
+    <SearchEvents />
+  {:else if messageStore.loading && messageStore.messages.length === 0}
     <MessageListSkeleton />
   {:else if messageStore.messages.length === 0 && progress && !messageStore.filterActive}
     <MessageListSkeleton />
-  {:else if messageStore.messages.length === 0}
+  {:else if messageStore.messages.length === 0 && !(messageStore.searching && messageStore.related.length)}
     <div class="list-empty">
       <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.3">
         <rect x="2" y="4" width="20" height="16" rx="2"/>
@@ -555,6 +581,8 @@
               ontoggle={() => messageStore.toggleExpanded(message)}
               folderLabel={folderLabel(message)}
               {hasDraft}
+              highlight={messageStore.searching ? messageStore.highlight : []}
+              hit={messageStore.searching ? messageStore.searchHits[message.id] : undefined}
               onclick={(e) => onRowClick(message.id, e)}
               oncontextmenu={(e) => contextMenu.open(e, messageMenu(message, selectMessage))}
             />
@@ -565,6 +593,28 @@
         {/if}
       </section>
     {/each}
+
+    <!-- Close matches, after the results and clearly apart from them. -->
+    {#if messageStore.searching && messageStore.related.length}
+      <section class="msg-group related">
+        <div class="related-header">
+          <span class="related-title">Close matches</span>
+          <span class="related-desc">Not exactly what you searched for, but related: to or mentioning them, or the words anywhere</span>
+        </div>
+        {#each messageStore.related as message (message.id)}
+          <MessageListItem
+            {message}
+            accountId={message.account_id}
+            selected={messageStore.isSelected(message.id)}
+            folderLabel={folderLabel(message)}
+            highlight={messageStore.highlight}
+            hit={messageStore.searchHits[message.id]}
+            onclick={(e) => { if (!(e.shiftKey || e.ctrlKey || e.metaKey)) selectMessage(message.id); }}
+            oncontextmenu={(e) => contextMenu.open(e, messageMenu(message, selectMessage))}
+          />
+        {/each}
+      </section>
+    {/if}
 
     {#if !tailOpen && messageStore.hasMore && !messageStore.loadingMore}
       <button type="button" class="load-older" onclick={() => messageStore.loadMore()}>Load older messages</button>
@@ -644,43 +694,58 @@
 
   .undo-close:hover { color: var(--text-primary); }
 
-  .search-row {
-    display: flex;
+  .search-title {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 8px 6px 12px;
-    border-bottom: 1px solid var(--border-subtle);
-    color: var(--text-tertiary);
+    color: var(--accent);
+  }
+
+  .clear-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-shrink: 0;
-  }
-
-  .search-input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    outline: none;
-    background: none;
-    color: var(--text-primary);
+    padding: 2px 8px 2px 6px;
+    border: 1px solid var(--accent-border);
+    border-radius: 10px;
+    background: var(--accent-dim);
+    color: var(--accent);
     font: inherit;
-    font-size: var(--text-sm);
-    user-select: text;
-  }
-
-  .search-input::-webkit-search-cancel-button { display: none; }
-
-  .search-spin { flex-shrink: 0; }
-
-  .search-clear {
-    border: none;
-    background: none;
-    color: var(--text-tertiary);
-    font-size: 15px;
-    line-height: 1;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
     cursor: pointer;
-    padding: 0 2px;
   }
 
-  .search-clear:hover { color: var(--text-primary); }
+  .clear-search:hover {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  /* ── Close matches (search) ── */
+  .related-header {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 10px 12px 7px;
+    border-top: 3px double var(--border-muted);
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-overlay);
+  }
+
+  .related-title {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-wide);
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  .related-desc {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
 
   .list-title {
     overflow: hidden;

@@ -15,6 +15,7 @@ pub mod preview;
 pub mod provider;
 pub mod reconcile;
 pub mod reply;
+pub mod search;
 pub mod secrets;
 pub mod service;
 pub mod store;

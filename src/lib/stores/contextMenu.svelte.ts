@@ -28,6 +28,8 @@ interface OpenMenu {
 
 class ContextMenuStore {
   menu = $state<OpenMenu | null>(null);
+  /** Where the last menu opened (for what an item opens next, e.g. Tag…). */
+  point = { x: 0, y: 0 };
 
   /** Show `items` at the pointer (replaces the browser's menu). */
   open(e: MouseEvent, items: MenuItem[]) {
@@ -37,6 +39,7 @@ class ContextMenuStore {
     const tidy = items.filter((item, i, all) =>
       item.kind !== 'separator' || (i > 0 && i < all.length - 1 && all[i - 1].kind !== 'separator'));
     this.menu = { x: e.clientX, y: e.clientY, items: tidy };
+    this.point = { x: e.clientX, y: e.clientY };
   }
 
   close() {

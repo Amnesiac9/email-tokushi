@@ -1,16 +1,27 @@
+<script lang="ts" module>
+  /** A message to tag, and the account whose tag list it uses. */
+  export interface TagTarget {
+    id:        number;
+    accountId: string;
+  }
+</script>
+
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
+  import { messageFlagsStore, TAG_COLOR_PRESETS, type TagDef } from '$lib/stores/messageFlags.svelte';
 
   let {
-    accountId,
-    messageId,
+    targets,
     anchorEl,
+    at,
     onclose,
   }: {
-    accountId:  string;
-    messageId:  number;
-    anchorEl:   HTMLElement;
+    /** The messages (several from a multi-selection, maybe of different accounts). */
+    targets:    TagTarget[];
+    /** Opens under this button (which toggles it)… */
+    anchorEl?:  HTMLElement;
+    /** …or at this point (a right-click menu's Tag…). */
+    at?:        { x: number; y: number };
     onclose:    () => void;
   } = $props();
 
@@ -18,21 +29,50 @@
   let selectedColor = $state(TAG_COLOR_PRESETS[0]);
   let inputEl       = $state<HTMLInputElement | null>(null);
 
-  // Position the popover below the anchor button (fixed so it escapes scroll clip)
-  const rect  = anchorEl.getBoundingClientRect();
-  const top   = rect.bottom + 4;
-  const right = window.innerWidth - rect.right;
+  // Below the anchor button, right edges lined up, or at the point (fixed,
+  // so it escapes scroll clipping); kept inside the window.
+  let popoverEl = $state<HTMLDivElement | null>(null);
+  // svelte-ignore state_referenced_locally (placed once, where it opened)
+  const rect  = anchorEl?.getBoundingClientRect();
+  // svelte-ignore state_referenced_locally
+  let top     = $state(rect ? rect.bottom + 4 : (at?.y ?? 0));
+  // svelte-ignore state_referenced_locally
+  const left  = at && !rect ? Math.max(8, Math.min(at.x, window.innerWidth - 228)) : null;
+  const right = rect ? window.innerWidth - rect.right : null;
 
-  const appliedTags = $derived(messageFlagsStore.getFlags(messageId).tags);
-  const tagDefs     = $derived(messageFlagsStore.getTagDefs(accountId));
-  const recentTags  = $derived(messageFlagsStore.getRecentTags(accountId));
+  /** Above the point / button when it would run off the bottom. */
+  function fit() {
+    const h = popoverEl?.offsetHeight ?? 0;
+    if (top + h <= window.innerHeight - 8) return;
+    const above = (rect ? rect.top - 4 : (at?.y ?? 0)) - h;
+    top = Math.max(8, above);
+  }
+
+  // svelte-ignore state_referenced_locally (the messages it opened for)
+  const accounts = [...new Set(targets.map(t => t.accountId))];
+
+  /** The accounts' tags (one entry per name; the first account's colour). */
+  const tagDefs = $derived.by(() => {
+    const seen = new Map<string, TagDef>();
+    for (const a of accounts) {
+      for (const d of messageFlagsStore.getTagDefs(a)) if (!seen.has(d.name)) seen.set(d.name, d);
+    }
+    return [...seen.values()];
+  });
+  // (As they were at open, like appliedAtOpen below.)
+  const recentTags = untrack(() => accounts.flatMap(a => messageFlagsStore.getRecentTags(a)));
+
+  /** How many of the messages have the tag. */
+  function countWith(name: string): number {
+    return targets.filter(t => messageFlagsStore.getFlags(t.id).tags.includes(name)).length;
+  }
 
   /**
-   * The message's tags when the list opened: they're listed first, so one is
-   * easy to take off.  Fixed while it's open, so a tag doesn't jump away
+   * Tags the messages had when the list opened: they're listed first, so one
+   * is easy to take off.  Fixed while it's open, so a tag doesn't jump away
    * from under the pointer when it's clicked.
    */
-  const appliedAtOpen = untrack(() => [...messageFlagsStore.getFlags(messageId).tags]);
+  const appliedAtOpen = untrack(() => [...new Set(targets.flatMap(t => messageFlagsStore.getFlags(t.id).tags))]);
 
   // Filtered list: the message's tags, then recents, then the rest, all searched by query
   const filteredDefs = $derived.by(() => {
@@ -55,14 +95,23 @@
     !tagDefs.some(d => d.name.toLowerCase() === query.trim().toLowerCase())
   );
 
+  /** Off all of them when they all have it, else on the rest. */
   function toggleTag(name: string) {
-    messageFlagsStore.toggleTag(accountId, messageId, name);
+    if (countWith(name) === targets.length) {
+      for (const t of targets) messageFlagsStore.removeTag(t.id, name);
+      return;
+    }
+    const color = tagDefs.find(d => d.name === name)?.color ?? TAG_COLOR_PRESETS[0];
+    for (const t of targets) {
+      // (Adds the tag to an account's list that doesn't have it yet.)
+      if (!messageFlagsStore.getFlags(t.id).tags.includes(name)) messageFlagsStore.createAndAddTag(t.accountId, t.id, name, color);
+    }
   }
 
   function createTag() {
     const name = query.trim();
     if (!name) return;
-    messageFlagsStore.createAndAddTag(accountId, messageId, name, selectedColor);
+    for (const t of targets) messageFlagsStore.createAndAddTag(t.accountId, t.id, name, selectedColor);
     query         = '';
     selectedColor = TAG_COLOR_PRESETS[0];
     inputEl?.focus();
@@ -87,13 +136,14 @@
     const target = e.target as Element;
     // The button that opened it toggles it (closing it here would let its
     // click open it again).
-    if (anchorEl.contains(target)) return;
+    if (anchorEl?.contains(target)) return;
     if (!target.closest('.tag-popover')) {
       onclose();
     }
   }
 
   $effect(() => {
+    untrack(fit);
     requestAnimationFrame(() => inputEl?.focus());
     document.addEventListener('mousedown', onClickOutside, true);
     return () => document.removeEventListener('mousedown', onClickOutside, true);
@@ -102,8 +152,11 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={popoverEl}
   class="tag-popover"
-  style="top:{top}px; right:{right}px"
+  style:top="{top}px"
+  style:right={right === null ? undefined : `${right}px`}
+  style:left={left === null ? undefined : `${left}px`}
   onkeydown={onKeydown}
 >
   <!-- Search input -->
@@ -124,10 +177,13 @@
   {#if filteredDefs.length > 0}
     <div class="tag-list">
       {#each filteredDefs as def, i (def.name)}
-        {@const applied = appliedTags.includes(def.name)}
+        {@const n = countWith(def.name)}
+        {@const applied = n > 0 && n === targets.length}
         <button
           class="tag-option"
           class:applied
+          class:partial={n > 0 && !applied}
+          title={n > 0 && !applied ? `On ${n} of ${targets.length}: click to add it to all` : undefined}
           class:last-applied={i === appliedCount - 1 && i < filteredDefs.length - 1}
           onclick={() => toggleTag(def.name)}
           type="button"
@@ -137,6 +193,10 @@
           {#if applied}
             <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"/>
+            </svg>
+          {:else if n > 0}
+            <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <line x1="6" y1="12" x2="18" y2="12"/>
             </svg>
           {/if}
         </button>
@@ -256,7 +316,8 @@
     box-shadow: 0 4px 0 -3px var(--border-subtle);
   }
 
-  .tag-option.applied {
+  .tag-option.applied,
+  .tag-option.partial {
     color: var(--text-primary);
   }
 

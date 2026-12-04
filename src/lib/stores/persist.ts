@@ -13,6 +13,7 @@ export const PREF_ACCOUNT_ORDER = 'account_order';
 export const PREF_LIST_PREFS   = 'list_prefs';
 export const PREF_FAVORITE_ORDER = 'favorite_order';
 export const PREF_RECENT_EMOJI = 'recent_emoji';
+export const PREF_RECENT_SEARCHES = 'recent_searches';
 
 let prefs: Record<string, unknown> = {};
 let messageTags: MessageTags[] = [];

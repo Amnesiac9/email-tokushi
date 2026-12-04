@@ -270,6 +270,7 @@
         {#each bars as bar (bar.event.id)}
           <button
             class="ev bar {eventClasses(bar.event)}"
+            data-event-id={bar.event.id}
             class:peeked={isPeeked(bar.event)}
             class:cont-before={bar.continuesBefore}
             class:cont-after={bar.continuesAfter}
@@ -325,6 +326,7 @@
             {@const minutes = b.bottom - b.top}
             <button
               class="ev block {eventClasses(b.event)}"
+              data-event-id={b.event.id}
               class:peeked={isPeeked(b.event)}
               class:lifted={drag?.active && drag.event?.id === b.event.id}
               class:movable={eventEditor.canMove(b.event)}

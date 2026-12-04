@@ -68,13 +68,16 @@ export const commands = {
 	 *  draft) with it.
 	 */
 	addDraftAttachment: (draftId: string, name: string, contentType: string, dataBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment>("add_draft_attachment", { draftId, name, contentType, dataBase64 }, options),
+	/**
+	 *  Attach the files just dropped on the window (where Tauri reports file
+	 *  drops: see `dropped.rs`).
+	 */
+	attachDroppedFiles: (draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<DroppedAttachments>("attach_dropped_files", { draftId }, options),
 	removeDraftAttachment: (attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_draft_attachment", { attachmentId }, options),
 	/**  Copy a message's attached files onto a draft that forwards it. */
 	forwardAttachments: (messageId: number, draftId: string, options?: InvokeOptions) => __TAURI_INVOKE<DraftAttachment[]>("forward_attachments", { messageId, draftId }, options),
 	/**  Several folders' cached messages as one list (the unified inbox). */
 	listUnifiedMessages: (folders: FolderRef[], query: MessageQuery, offset: number, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("list_unified_messages", { folders, query, offset, limit }, options),
-	/**  Full-text search across several accounts' cached mail. */
-	searchUnifiedMessages: (accountIds: string[], text: string, query: MessageQuery, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("search_unified_messages", { accountIds, text, query, limit }, options),
 	getMessageBody: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageBody>("get_message_body", { messageId }, options),
 	/**  `cid` → `data:` URI for the message's inline images (fast; cached with the body). */
 	getMessageImages: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("get_message_images", { messageId }, options),
@@ -96,8 +99,12 @@ export const commands = {
 	setMessagePinned: (messageId: number, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_pinned", { messageId, pinned }, options),
 	/**  "Mark as complete" (completing also clears the follow-up flag). */
 	setMessageCompleted: (messageId: number, completed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_message_completed", { messageId, completed }, options),
-	/**  Full-text search of the account's cached mail across folders. */
-	searchMessages: (accountId: string, text: string, query: MessageQuery, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<MessageSummary[]>("search_messages", { accountId, text, query, limit }, options),
+	/**  The search box over cached mail: results, close matches and what matched. */
+	searchMail: (request: SearchRequest, options?: InvokeOptions) => __TAURI_INVOKE<SearchResults>("search_mail", { request }, options),
+	/**  Calendar events matching the search box's words (no accounts: all). */
+	searchEvents: (accountIds: string[], text: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<CalendarEvent[]>("search_events", { accountIds, text, limit }, options),
+	/**  People mail was exchanged with, matching the search box's words. */
+	searchPeople: (text: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<PersonResult[]>("search_people", { text, limit }, options),
 	/**  Open an http(s) link in the default browser (e.g. "create an app password"). */
 	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	/**
@@ -438,6 +445,12 @@ export type DraftInput = {
 	is_html_capable: boolean,
 };
 
+export type DroppedAttachments = {
+	added: DraftAttachment[],
+	/**  Files that couldn't be attached, each with why. */
+	skipped: string[],
+};
+
 /**  Which events an edit or delete of an occurrence applies to. */
 export type EditScope = 
 /**  Just this one (a single event, or one occurrence). */
@@ -764,6 +777,14 @@ export type OutgoingInput = {
 	scheduled?: boolean,
 };
 
+/**  Someone mail was exchanged with, found by a search. */
+export type PersonResult = {
+	name: string,
+	address: string,
+	/**  Messages from or to them in the cache. */
+	count: number,
+};
+
 /**
  *  Which kind of mailbox an account is.  Decides the preset and (in the
  *  shell's provider factory) which [`crate::provider::MailProvider`] serves it.
@@ -838,6 +859,51 @@ export type RsvpInput = {
 	/**  Tentative / decline: a time to suggest instead (RFC 3339). */
 	proposed_start: string | null,
 	proposed_end: string | null,
+};
+
+export type SearchHit = {
+	message_id: number,
+	kind: SearchHitKind,
+	/**  A bit of the text around the match, or the recipient that matched. */
+	text: string,
+	/**  File names (attachment searches), matching ones first. */
+	attachments: string[],
+};
+
+export type SearchHitKind = "body" | "to" | "cc" | "attachment";
+
+/**
+ *  A search of cached mail (the search box; see `crate::search` for what it
+ *  understands).
+ */
+export type SearchRequest = {
+	account_ids: string[],
+	/**  Only this folder (else every folder of those accounts). */
+	folder: FolderRef | null,
+	text: string,
+	query: MessageQuery,
+	/**
+	 *  Only mail with files, and words match file names too (the
+	 *  Attachments tab).
+	 */
+	attachments_only: boolean,
+	limit: number,
+};
+
+export type SearchResults = {
+	messages: MessageSummary[],
+	/**
+	 *  Close matches, after the results: for a property search (`from:`,
+	 *  `subject:`, ...), mail that matches it loosely (to or mentioning
+	 *  that person, the words anywhere).
+	 */
+	related: MessageSummary[],
+	/**  What matched where the list can't show it (text, recipients, files). */
+	hits: SearchHit[],
+	/**  Words to mark in the list. */
+	highlight: string[],
+	/**  Parts of the search that couldn't be read. */
+	warnings: string[],
 };
 
 export type Security = 

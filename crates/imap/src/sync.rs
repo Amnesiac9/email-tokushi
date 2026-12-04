@@ -4,7 +4,7 @@
 //! start it covers.  Exchange has no CONDSTORE, so deletions and flag changes
 //! are found by re-fetching FLAGS for the cached range (`full_reconcile`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
@@ -171,7 +171,7 @@ pub async fn sync_folder(session: &mut ImapSession, req: SyncRequest<'_>, sink: 
 
             // ── Deletions, moves, flag changes ───────────────────────────────
             if req.full_reconcile {
-                reconcile_folder(session, mailbox.exists, keywords, sink).await?;
+                reconcile_folder(session, mailbox.exists, keywords, Recover { up_to: last_uid, window }, sink).await?;
             }
             last_uid
         }
@@ -253,7 +253,21 @@ pub async fn fetch_meta(session: &mut ImapSession, uid_set: &str, keywords: bool
     Ok(out)
 }
 
-async fn reconcile_folder(session: &mut ImapSession, exists: u32, keywords: bool, sink: &mut dyn SyncSink) -> Result<()> {
+/// Which server messages missing from the cache a reconcile fetches again.
+#[derive(Clone, Copy)]
+struct Recover {
+    /// Above this, new-mail sync fetches them (and announces them).
+    up_to:  u32,
+    window: Window,
+}
+
+async fn reconcile_folder(
+    session: &mut ImapSession,
+    exists: u32,
+    keywords: bool,
+    recover: Recover,
+    sink: &mut dyn SyncSink,
+) -> Result<()> {
     let cached: Vec<(u32, Flags)> = sink
         .cached_flags()
         .await?
@@ -274,7 +288,63 @@ async fn reconcile_folder(session: &mut ImapSession, exists: u32, keywords: bool
     }
     sink.remove(plan.deleted.iter().map(u32::to_string).collect()).await?;
     sink.update_flags(plan.updated.into_iter().map(|(uid, f)| (uid.to_string(), f)).collect()).await?;
+
+    let known: HashSet<u32> = cached.iter().map(|(uid, _)| *uid).collect();
+    let missing: Vec<u32> = server.keys().copied().filter(|uid| *uid <= recover.up_to && !known.contains(uid)).collect();
+    recover_missing(session, missing, recover.window, keywords, sink).await
+}
+
+/// Fetch again messages the server has (at or below the cursor) that the
+/// cache lost: new-mail sync only looks above the cursor, so a row dropped
+/// by mistake (a download that missed a message which had only just
+/// arrived) never came back.  Only mail inside the window, as new-mail sync
+/// would fetch it.
+async fn recover_missing(
+    session: &mut ImapSession,
+    missing: Vec<u32>,
+    window: Window,
+    keywords: bool,
+    sink: &mut dyn SyncSink,
+) -> Result<()> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let wanted: Vec<u32> = match window.criteria() {
+        None => missing,
+        Some(w) => {
+            let set: HashSet<u32> = missing.iter().copied().collect();
+            let criteria = format!("UID {} {w}", compress_uids(missing));
+            search(session, &criteria).await?.into_iter().filter(|u| set.contains(u)).collect()
+        }
+    };
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    // The window prunes by the Date header, SEARCH SINCE goes by arrival:
+    // skip what pruning would drop again, or it would come back every time.
+    let cutoff = match window {
+        Window::Since(d) => Some(format!("{}T00:00:00+00:00", d.format("%Y-%m-%d"))),
+        Window::All => None,
+    };
+    let mut recovered = 0;
+    for chunk in wanted.chunks(BATCH) {
+        let messages: Vec<RemoteMessage> = fetch_meta(session, &compress_uids(chunk.iter().copied()), keywords)
+            .await?
+            .into_iter()
+            .filter(|m| !outside_window(&m.date, cutoff.as_deref()))
+            .collect();
+        recovered += messages.len();
+        sink.upsert(messages).await?;
+    }
+    if recovered > 0 {
+        tracing::info!(recovered, "fetched messages missing from the cache again");
+    }
     Ok(())
+}
+
+/// What `Store::prune_before` drops: an RFC 3339 date before the cutoff.
+fn outside_window(date: &str, cutoff: Option<&str>) -> bool {
+    cutoff.is_some_and(|c| date.starts_with(|ch: char| ch.is_ascii_digit()) && date < c)
 }
 
 /// Current flags and tags of every message with UID ≥ `min_uid`.  Must be
@@ -320,6 +390,17 @@ mod tests {
         assert_eq!(backfill_criteria(mar, Window::All).as_deref(), Some("BEFORE 1-Mar-2026"));
         assert_eq!(backfill_criteria(jan, mar), None, "shrinking is handled by pruning");
         assert_eq!(backfill_criteria(Window::All, jan), None);
+    }
+
+    #[test]
+    fn recovery_skips_what_pruning_drops() {
+        let cutoff = Some("2026-09-01T00:00:00+00:00");
+        assert!(outside_window("2026-08-31T23:59:59+00:00", cutoff));
+        assert!(!outside_window("2026-09-01T00:00:00+00:00", cutoff));
+        assert!(!outside_window("2026-12-03T19:12:00+00:00", cutoff));
+        // Unparsed dates are kept by pruning, so recovered too.
+        assert!(!outside_window("Wed, 3 Dec 2026 (garbled)", cutoff));
+        assert!(!outside_window("2020-01-01T00:00:00+00:00", None), "no window");
     }
 
     #[test]

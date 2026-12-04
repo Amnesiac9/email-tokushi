@@ -1,7 +1,7 @@
 // Right-click menus for folders, accounts and messages.
 
 import { api, errorMessage, type Folder, type MessageSummary } from '$lib/api';
-import type { MenuItem } from '$lib/stores/contextMenu.svelte';
+import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 import { folderDialog } from '$lib/stores/folderDialog.svelte';
@@ -9,10 +9,12 @@ import { messageStore } from '$lib/stores/messages.svelte';
 import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { syncStore } from '$lib/stores/sync.svelte';
+import { tagPopover } from '$lib/stores/tagPopover.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
 import { reportItems, respond } from '$lib/messageActions';
 import { isGmailSystem, isLocked, leafName } from '$lib/folderActions';
+import { SOFT_COLORS } from '$lib/avatars';
 
 /** Folder icon colours: the tag palette plus a couple of brighter ones. */
 export const FOLDER_COLORS = [...TAG_COLOR_PRESETS, '#e0b341', '#5b8def'];
@@ -151,6 +153,16 @@ export function accountMenu(accountId: string): MenuItem[] {
         }]
       : []),
     { kind: 'separator' },
+    // The letter icon's colour (when accounts show letters).
+    ...(settingsStore.general.accountIcons === 'letters'
+      ? [{
+          kind: 'colors' as const,
+          label: 'Icon color',
+          value: settingsStore.getAccountSettings(accountId).iconColor,
+          colors: SOFT_COLORS,
+          pick: (color: string | null) => settingsStore.setAccountSettings(accountId, { iconColor: color }),
+        }, { kind: 'separator' as const }]
+      : []),
     { label: 'Move up', icon: 'arrowUp', disabled: i <= 0, action: () => accountStore.move(accountId, -1, shown) },
     {
       label: 'Move down',
@@ -187,6 +199,17 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
         action: () => ids.forEach(id => messageFlagsStore.setFlagState(id, 'flagged')),
       },
       { label: 'Clear flag', action: () => ids.forEach(id => messageFlagsStore.setFlagState(id, null)) },
+      {
+        label: 'Tags…',
+        icon: 'tag',
+        action: () => tagPopover.open(
+          ids.flatMap(id => {
+            const msg = messageStore.find(id);
+            return msg ? [{ id, accountId: msg.account_id }] : [];
+          }),
+          contextMenu.point,
+        ),
+      },
       { kind: 'separator' },
       ...reportItems(ids),
       { label: `Delete ${n} messages`, icon: 'trash', danger: true, hint: 'Del', action: () => messageStore.removeSelected() },
@@ -223,6 +246,11 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       label: (row?.pinned ?? flags.isPinned) ? 'Unpin' : 'Pin to top',
       icon: 'pin',
       action: () => (row ? messageStore.togglePinRow(m.id) : messageFlagsStore.togglePin(m.id)),
+    },
+    {
+      label: flags.tags.length ? 'Tags…' : 'Add tag…',
+      icon: 'tag',
+      action: () => tagPopover.open([{ id: m.id, accountId: m.account_id }], contextMenu.point),
     },
     { kind: 'separator' },
     ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),

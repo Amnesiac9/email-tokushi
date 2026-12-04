@@ -1,10 +1,13 @@
 <script lang="ts">
-  import type { MessageSummary } from '$lib/api';
+  import type { MessageSummary, SearchHit } from '$lib/api';
+  import Marked from '$lib/components/ui/Marked.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import TagPopover from './TagPopover.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import Avatar from '$lib/components/ui/Avatar.svelte';
+  import { initials, softColor } from '$lib/avatars';
   import { formatListDate } from '$lib/messageList';
   import { clock } from '$lib/stores/clock.svelte';
 
@@ -22,6 +25,8 @@
     folderLabel,
     accountId,
     onclick,
+    highlight = [],
+    hit,
   }: {
     message:    MessageSummary;
     selected?:  boolean;
@@ -43,6 +48,10 @@
     accountId:  string;
     /** Gets the event so the list can read Shift / Ctrl for multi-select. */
     onclick?:   (e: MouseEvent | KeyboardEvent) => void;
+    /** Search results: words to mark. */
+    highlight?: string[];
+    /** Search results: what matched, where the row wouldn't show it. */
+    hit?:       SearchHit;
   } = $props();
 
   // ── Derived per-message flag state ────────────────────────────────────────
@@ -125,6 +134,7 @@
   class:pinned={isPinned}
   class:flagged={flagState === 'flagged'}
   class:compact={settingsStore.general.compactList}
+  class:avatars={settingsStore.general.senderAvatars}
   style:--preview-lines={settingsStore.general.previewLines}
   role="button"
   tabindex="0"
@@ -158,7 +168,17 @@
     </button>
   {/if}
 
-  <span class="msg-sender">{message.from_name || message.from_address}</span>
+  {#if settingsStore.general.senderAvatars}
+    <span class="msg-avatar">
+      <Avatar
+        text={initials(message.from_name, message.from_address)}
+        color={softColor(message.from_address || message.from_name)}
+        size={settingsStore.general.compactList ? 26 : 32}
+      />
+    </span>
+  {/if}
+
+  <span class="msg-sender"><Marked text={message.from_name || message.from_address} words={highlight} /></span>
 
   <!-- Time group: actions + draft badge + time -->
   <div class="msg-time-group">
@@ -247,12 +267,24 @@
   </div>
 
   <span class="msg-subject">
-    {#if threadCount > 1}<span class="msg-thread-count" title="{threadCount} messages in this conversation">{threadCount}</span>{/if}{message.subject || '(no subject)'}
+    {#if threadCount > 1}<span class="msg-thread-count" title="{threadCount} messages in this conversation">{threadCount}</span>{/if}<Marked text={message.subject || '(no subject)'} words={highlight} />
   </span>
   <span class="msg-preview">
     {#if folderLabel}<span class="msg-folder">{folderLabel}</span>{/if}{#if tagChips}{#each appliedTagDefs as def (def.name)}<span
-      class="msg-tag-chip" style:--tag={def.color} title="Tag: {def.name}">{def.name}</span>{/each}{/if}{message.preview}
+      class="msg-tag-chip" style:--tag={def.color} title="Tag: {def.name}">{def.name}</span>{/each}{/if}{#if hit?.kind === 'body'}<span
+      class="msg-hit-label">In the message:</span><Marked text={hit.text} words={highlight} />{:else if hit?.kind === 'to' || hit?.kind === 'cc'}<span
+      class="msg-hit-label">{hit.kind === 'to' ? 'To' : 'Cc'}:</span><span class="msg-hit-text"><Marked text={hit.text} words={highlight} /></span> <Marked
+      text={message.preview} words={highlight} />{:else}<Marked text={message.preview} words={highlight} />{/if}
   </span>
+  {#if hit?.kind === 'attachment'}
+    <span class="msg-files">
+      {#each hit.attachments as name (name)}
+        <span class="msg-file" title={name}><Icon name="paperclip" size={10} /><Marked text={name} words={highlight} /></span>
+      {:else}
+        <span class="msg-file pending" title="The file names show once the message has been opened"><Icon name="paperclip" size={10} />Attachments</span>
+      {/each}
+    </span>
+  {/if}
 
   <!-- Full-height delete strip on the right edge -->
   <button
@@ -273,8 +305,7 @@
 <!-- Tag popover (opens on click) -->
 {#if showTagPopover && tagBtnEl}
   <TagPopover
-    {accountId}
-    messageId={message.id}
+    targets={[{ id: message.id, accountId }]}
     anchorEl={tagBtnEl}
     onclose={() => (showTagPopover = false)}
   />
@@ -296,6 +327,80 @@
 {/if}
 
 <style>
+  /* ── Search results: what matched ── */
+  .msg-hit-label {
+    margin-right: 4px;
+    color: var(--text-secondary);
+    font-weight: var(--weight-medium);
+  }
+
+  .msg-hit-text { color: var(--text-secondary); }
+
+  .msg-files {
+    grid-column: 2 / 4;
+    grid-row: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 3px;
+  }
+
+  .msg-item.avatars .msg-files { grid-column: 2 / 4; }
+
+  .msg-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 1px 7px;
+    border: 1px solid var(--border-muted);
+    border-radius: 4px;
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    line-height: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .msg-file.pending { font-style: italic; color: var(--text-tertiary); }
+
+  /* ── Sender icons (Settings → Appearance → Sender icons) ──
+     The icon takes the unread dot's column; the dot (or pin) moves into the
+     left margin, centred in the conversation strip when there is one. */
+  .msg-item.avatars {
+    grid-template-columns: auto 1fr auto;
+    padding-left: 20px;
+  }
+  .msg-item.avatars.gutter { padding-left: 26px; }
+  .msg-item.avatars .msg-sender { grid-column: 2; }
+  .msg-item.avatars .msg-time-group { grid-column: 3; }
+  .msg-item.avatars .msg-subject,
+  .msg-item.avatars .msg-preview { grid-column: 2 / 4; }
+
+  .msg-item.avatars .msg-unread-dot {
+    /* (Out of the grid: placed against the row, not a grid cell.) */
+    grid-row: auto;
+    grid-column: auto;
+    position: absolute;
+    z-index: 1;
+    top: 10px;
+    left: 10px;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .msg-item.avatars.gutter .msg-unread-dot { left: 11px; }
+  .msg-item.avatars.compact .msg-unread-dot { top: 6px; }
+
+  .msg-avatar {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    align-self: start;
+    display: flex;
+    margin-top: 1px;
+  }
+
   /* ── Conversations ── */
   .msg-item.gutter {
     padding-left: 26px;
@@ -456,15 +561,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    vertical-align: bottom;
     margin-right: 6px;
     padding: 0 5px;
     border-radius: 3px;
     background: var(--bg-overlay);
     color: var(--text-secondary);
     font-size: 10px;
-    line-height: 15px;
-    vertical-align: 1px;
+    line-height: 16px;
+    /* With overflow hidden, an inline-block's baseline is its bottom edge:
+       4px under the text's baseline centres it on the line. */
+    vertical-align: -4px;
   }
 
   /* Tags as chips (Settings → Tags in the list: Chips), in the tag's colour. */
@@ -482,8 +588,9 @@
     color: color-mix(in srgb, var(--tag) 45%, var(--text-primary));
     font-size: 10.5px;
     font-weight: var(--weight-medium);
-    line-height: 15px;
-    vertical-align: 1px;
+    line-height: 14px;
+    /* Centred on the line, as .msg-folder (16px tall with the border). */
+    vertical-align: -4px;
   }
 
   /* ── Delete strip ── */

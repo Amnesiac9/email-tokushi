@@ -58,7 +58,7 @@
     if (folderStore.unified || accountStore.activeAccountId !== accountId) return;
     const folders = folderStore.getFolders(accountId);
     if (folders.some(f => f.id === folderStore.activeFolder)) {
-      if (messageStore.messages.length === 0) messageStore.load(accountId, folderStore.activeFolder);
+      if (messageStore.messages.length === 0 && !messageStore.searching) messageStore.load(accountId, folderStore.activeFolder);
       return;
     }
     const inbox = folderStore.findSpecial(accountId, 'Inbox') ?? folders.find(f => f.id.toLowerCase() === 'inbox');

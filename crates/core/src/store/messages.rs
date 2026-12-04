@@ -67,16 +67,6 @@ fn summary_from_row(r: SummaryRow) -> MessageSummary {
     }
 }
 
-/// FTS5 query for free text: each word as a quoted prefix term (so
-/// punctuation can't be read as FTS syntax), all required.
-fn fts_query(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
-}
-
 /// Same tags, ignoring order (server order needn't match the local one).
 fn same_tag_set(a: &[String], b: &[String]) -> bool {
     let mut a: Vec<&str> = a.iter().map(String::as_str).collect();
@@ -103,7 +93,7 @@ async fn replace_tags(tx: &mut sqlx::SqliteConnection, message_id: i64, tags: &[
 
 /// Which messages a list reads.
 #[derive(Clone, Copy)]
-enum Scope<'a> {
+pub(super) enum Scope<'a> {
     /// Messages in these folders (one, or several for a unified inbox).
     Folders(&'a [FolderRef]),
     /// Messages in any folder of these accounts (search).
@@ -150,8 +140,8 @@ impl Store {
         self.query_messages(Scope::Folders(folders), None, query, offset, limit).await
     }
 
-    /// Messages in any of the account's folders matching `text` (words are
-    /// prefix-matched, all must appear), sorted and filtered by `query`.
+    /// Messages in any of the account's folders matching `text` (as the
+    /// search box reads it: `crate::search`), sorted and filtered by `query`.
     pub async fn search_messages(
         &self,
         account_id: &str,
@@ -170,14 +160,17 @@ impl Store {
         query: MessageQuery,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
-        let Some(fts) = fts_query(text) else { return Ok(Vec::new()) };
-        self.query_messages(Scope::Accounts(account_ids), Some(&fts), query, 0, limit).await
+        let parsed = crate::search::ParsedSearch::parse(text);
+        if parsed.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.query_messages(Scope::Accounts(account_ids), Some(&parsed.sql(false)), query, 0, limit).await
     }
 
-    async fn query_messages(
+    pub(super) async fn query_messages(
         &self,
         scope: Scope<'_>,
-        fts: Option<&str>,
+        search: Option<&crate::search::SqlFilter>,
         query: MessageQuery,
         offset: u32,
         limit: u32,
@@ -189,8 +182,8 @@ impl Store {
             }
             Scope::Accounts(accounts) => format!("account_id IN ({})", vec!["?"; accounts.len()].join(",")),
         };
-        if fts.is_some() {
-            filter.push_str(" AND id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
+        if let Some(search) = search {
+            filter.push_str(&format!(" AND ({})", search.sql));
         }
         if query.unread_only {
             filter.push_str(" AND is_read = 0");
@@ -232,8 +225,11 @@ impl Store {
                 }
             }
         }
-        if let Some(fts) = fts {
-            q = q.bind(fts);
+        for value in search.map(|s| s.binds.as_slice()).unwrap_or_default() {
+            q = match value {
+                crate::search::SqlValue::Text(t) => q.bind(t.clone()),
+                crate::search::SqlValue::Int(i) => q.bind(*i),
+            };
         }
         let rows = q.bind(limit as i64).bind(offset as i64).fetch_all(&self.pool).await?;
         let mut list: Vec<MessageSummary> = rows.into_iter().map(summary_from_row).collect();
