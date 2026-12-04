@@ -1,6 +1,6 @@
 ---
 name: run-tokushi
-description: Run, drive and screenshot the Tokushi email client (mail and calendar views) headlessly. Use when asked to run the app, take a screenshot, check a UI change, see the calendar or mail view, or confirm a frontend change renders. Starts Vite, mocks the Tauri backend with demo data and drives it with Playwright Chromium.
+description: Run, drive and screenshot the Tokushi email client (mail and calendar views) headlessly. Use when asked to run the app, take a screenshot, check a UI change, see the calendar or mail view, or confirm a frontend change renders. Starts Vite, mocks the Tauri backend with demo data and drives it with Playwright Chromium, or with WebKitGTK (the Linux app's engine) offscreen for WebKit-only behavior.
 ---
 
 # Run Tokushi (headless screenshots)
@@ -99,6 +99,41 @@ It stops the Vite it started; `--keep-server` leaves it up for faster
 repeat runs (it prints the `kill -- -PID` to stop it), and a later run
 reuses a server already on the port.
 
+## Real WebKitGTK (the Linux app's engine)
+
+`driver.mjs` is Chromium. For what only WebKit shows (selection painting,
+list markers, CSS support, drag and drop quirks), `webkit.py` loads the same
+page (Vite + `mock.js`) in WebKitGTK 4.1, the engine of the Linux app, in an
+offscreen GTK window: nothing appears on screen, but GTK needs the desktop
+session's display to start (not for CI). Needs `python3-gi` and
+`gir1.2-webkit2-4.1` (there with Tauri's Linux build dependencies).
+
+```bash
+python3 .claude/skills/run-tokushi/webkit.py --out $TMPDIR/wk \
+  'click:.compose-btn' wait:800 \
+  "js:const ed = document.querySelector('.ProseMirror').editor; ed.commands.setContent('<p>Hi</p><ol><li><p>one</p></li></ol>'); ed.commands.focus(); ed.commands.selectAll(); 'ok'" \
+  wait:200 shot:selection
+```
+
+Steps: `js:CODE` (evaluates it, prints the last statement's value as
+JSON), `click:CSS` (`document.querySelector(CSS).click()`), `wait:MS`,
+`shot:NAME`. Options as the driver's: `--out`, `--query`, `--size`,
+`--scheme dark|light` (Adwaita, so the desktop's theme doesn't decide),
+`--port`, `--keep-server` (it starts Vite when nothing is on the port, and
+reuses a running one). Exits 1 when a step throws or the page reports an
+uncaught error.
+
+- There's no real mouse or keyboard: drive the page from `js:` steps. The
+  compose editor's TipTap instance is `document.querySelector('.ProseMirror').editor`
+  (`setContent`, `setTextSelection`, `commands.*`).
+- Screenshots are at the desktop's scale (2880x1800 for 1440x900 on a 2x
+  screen): crop at twice the CSS pixels.
+- Events such as `selectionchange` arrive after a step returns: read their
+  effect in a later step (after a `wait:`).
+- Snapshots are software-rendered (`WEBKIT_DISABLE_COMPOSITING_MODE`,
+  set by the script: without it WebKitGTK can't create a GL context
+  offscreen).
+
 ## When the frontend calls a new command
 
 `mock.js` answers by command name (snake_case, as in
@@ -142,9 +177,10 @@ npm run check
 
 ## Gotchas
 
-- This is Chromium, not the app's WebKitGTK. Layout and CSS match closely
-  (`color-mix`, grid, `inert` all work), but a WebKit-only quirk won't show
-  here; say so when reporting.
+- `driver.mjs` is Chromium, not the app's WebKitGTK. Layout and CSS match
+  closely (`color-mix`, grid, `inert` all work), but a WebKit-only quirk
+  won't show there: check it with `webkit.py` (above), or say so when
+  reporting.
 - Only the frontend is real. Sync, Graph / IMAP and the database aren't
   exercised; use `cargo test` for those.
 - Don't stop Vite with `pkill -f "vite --port 1440"` from the Bash tool:
