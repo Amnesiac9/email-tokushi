@@ -760,3 +760,18 @@ mark.search-mark {
   background: color-mix(in srgb, var(--color-warning) 38%, transparent);
   color: inherit;
 }
+
+/* ─── Compose editor: the selection on the text only (src/lib/textSelection.ts) ─── */
+.text-selection .ProseMirror::selection,
+.text-selection .ProseMirror *::selection {
+  background: transparent;
+}
+
+::highlight(editor-selection) {
+  background-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.text-selection .ProseMirror img.in-selection {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  filter: brightness(0.85);
+}

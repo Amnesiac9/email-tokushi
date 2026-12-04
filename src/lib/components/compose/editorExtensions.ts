@@ -321,6 +321,31 @@ export const ListMarkerClicks = Extension.create({
   },
 });
 
+/**
+ * Pictures inside a text selection get `in-selection` (a tint, where the
+ * selection is painted on text only: textSelection.ts).
+ */
+export const SelectedImages = Extension.create({
+  name: 'selectedImages',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          decorations(state) {
+            const { from, to, empty } = state.selection;
+            if (empty || !(state.selection instanceof TextSelection)) return null;
+            const marks: Decoration[] = [];
+            state.doc.nodesBetween(from, to, (node, pos) => {
+              if (node.type.name === 'image') marks.push(Decoration.node(pos, pos + node.nodeSize, { class: 'in-selection' }));
+            });
+            return marks.length ? DecorationSet.create(state.doc, marks) : null;
+          },
+        },
+      }),
+    ];
+  },
+});
+
 const linkTargetKey = new PluginKey<DecorationSet>('linkTarget');
 
 /**
