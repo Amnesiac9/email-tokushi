@@ -7,7 +7,7 @@
   import LinkPopover from './LinkPopover.svelte';
   import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, PastedImages, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
   import { textOnlySelection } from '$lib/textSelection';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
@@ -137,6 +137,7 @@
         LinkShortcut,
         LinkTarget,
         ListMarkerClicks,
+        PastedImages,
         SelectedImages,
         TextOnlySelection,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
@@ -151,6 +152,8 @@
         },
         // A pasted picture (a screenshot, a copied image) goes in where the
         // cursor is.  Copied HTML (with or without pictures) pastes as usual.
+        // WebKitGTK doesn't hand the picture over here; it pastes it itself
+        // as a `blob:` image, which PastedImages turns into data.
         handlePaste(_view, event) {
           const data = event.clipboardData;
           if (!data || data.types.includes('text/html')) return false;
@@ -207,7 +210,7 @@
         reader.readAsDataURL(file);
       }).catch(() => null);
       if (!src || !editor) continue;
-      const room = (editorEl?.clientWidth ?? 640) - 40;
+      const room = (editor.view.dom.clientWidth || 640) - 12;
       const size = await imageStartSize(src, room);
       const alt = file.name && file.name !== 'image.png' ? file.name : 'Image';
       editor.chain().focus().setImage({ src, alt, ...(size ?? {}) }).run();
@@ -596,7 +599,7 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: 3px 6px;
+    padding: 3px 12px;
     border-bottom: 1px solid var(--border-subtle);
     flex-shrink: 0;
   }
@@ -702,8 +705,9 @@
     min-height: 0;
   }
 
+  /* 20px in, as the message header and the email above */
   .rte-editor {
-    padding: 10px 14px;
+    padding: 14px 20px 16px;
     color: var(--text-primary);
     font-size: var(--text-sm);
     line-height: var(--leading-relaxed);
@@ -858,7 +862,7 @@
     background: transparent;
     border: none;
     outline: none;
-    padding: 10px 14px;
+    padding: 14px 20px 16px;
     color: var(--text-primary);
     font-size: var(--text-sm);
     font-family: var(--font-sans);

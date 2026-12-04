@@ -646,7 +646,11 @@ Behaviour worth knowing:
   copy are added as inline attachments.
 - **Inline images** (`crates/core/src/inline.rs`): `data:` images in
   outgoing HTML become `cid:img-<hash>@tokushi` inline parts (SMTP
-  `multipart/related`; Graph inline `fileAttachment`s).
+  `multipart/related`; Graph inline `fileAttachment`s). A picture pasted
+  in WebKitGTK isn't in the paste event; the engine pastes it as a
+  `blob:` image, which the editor reads back into a `data:` URI
+  (`PastedImages`, `editorExtensions.ts`; the app's `connect-src` allows
+  `blob:` for that). Sent as `blob:`, Outlook blanked it (`src=""`).
 
 - **All Inboxes.** `folderStore.activeFolder = UNIFIED_FOLDER`; the
   message list's context carries `sources` (one Inbox per included account)
