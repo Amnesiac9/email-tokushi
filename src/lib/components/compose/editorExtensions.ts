@@ -14,6 +14,7 @@ import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
 import Underline from '@tiptap/extension-underline';
 import { EMOTICONS } from '$lib/emoji';
+import { forgetSelection, paintSelection } from '$lib/textSelection';
 
 /**
  * Extensions that define the document (no editor-only UI like placeholders).
@@ -314,6 +315,30 @@ export const ListMarkerClicks = Extension.create({
               view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
               return true;
             },
+          },
+        },
+      }),
+    ];
+  },
+});
+
+/**
+ * The selection painted on the text only (see textSelection.ts): after each
+ * update, so it goes in the same frame as deleted text, and on focus / blur.
+ */
+export const TextOnlySelection = Extension.create({
+  name: 'textOnlySelection',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        view: view => {
+          paintSelection(view);
+          return { update: paintSelection, destroy: () => forgetSelection(view) };
+        },
+        props: {
+          handleDOMEvents: {
+            focus: view => { paintSelection(view); return false; },
+            blur: view => { paintSelection(view); return false; },
           },
         },
       }),

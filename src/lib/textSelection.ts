@@ -3,8 +3,16 @@
 // space after short lines) and CSS can't turn that off apart from the text's
 // own highlight; so where the CSS Custom Highlight API is available (WebKitGTK
 // 2.52, Chromium), the native selection is made transparent in the editor
-// (`.text-selection`, app.css) and the same range is painted as a highlight,
-// which only ever covers text.  Pictures in it are marked by `SelectedImages`.
+// (`.text-selection`, app.css) and the editor's selection is painted as a
+// highlight, which only ever covers text.  Pictures in it are marked by
+// `SelectedImages`.
+//
+// Painted from the editor's own selection after each of its updates (the
+// `TextOnlySelection` extension), with a Range made for it: the DOM
+// selection's live Range moved onto other text when the selected text was
+// deleted, and `selectionchange` (which cleared it) only came after a paint.
+
+import type { EditorView } from '@tiptap/pm/view';
 
 const NAME = 'editor-selection';
 
@@ -12,25 +20,37 @@ const NAME = 'editor-selection';
 export const textOnlySelection =
   typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function';
 
-let users = 0;
+/** The editor whose selection is painted (several can be open). */
+let owner: EditorView | null = null;
 
-function update() {
-  const selection = document.getSelection();
-  const range = selection && selection.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
-  const node = range?.commonAncestorContainer;
-  const el = node instanceof Element ? node : node?.parentElement;
-  // The selection's own range: live, so it follows the selection and the text.
-  if (range && el?.closest('.text-selection .ProseMirror')) CSS.highlights.set(NAME, new Highlight(range));
-  else CSS.highlights.delete(NAME);
+function clear(view: EditorView) {
+  if (owner !== view) return;
+  CSS.highlights.delete(NAME);
+  owner = null;
 }
 
-/** While an editor is open; returns the cleanup. */
-export function paintSelectionOnText(): () => void {
-  if (!textOnlySelection) return () => {};
-  if (users++ === 0) document.addEventListener('selectionchange', update);
-  return () => {
-    if (--users > 0) return;
-    document.removeEventListener('selectionchange', update);
-    CSS.highlights.delete(NAME);
-  };
+/** Paint `view`'s selection while it has the focus; clear it otherwise. */
+export function paintSelection(view: EditorView) {
+  if (!textOnlySelection) return;
+  const { from, to, empty } = view.state.selection;
+  if (empty || !view.hasFocus() || !view.dom.closest('.text-selection')) {
+    clear(view);
+    return;
+  }
+  try {
+    const start = view.domAtPos(from);
+    const end = view.domAtPos(to);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    CSS.highlights.set(NAME, new Highlight(range));
+    owner = view;
+  } catch {
+    clear(view);
+  }
+}
+
+/** The editor is going away. */
+export function forgetSelection(view: EditorView) {
+  clear(view);
 }

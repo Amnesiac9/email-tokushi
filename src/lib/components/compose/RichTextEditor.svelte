@@ -7,8 +7,8 @@
   import LinkPopover from './LinkPopover.svelte';
   import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, SelectedImages, splitLinesInSelection } from './editorExtensions';
-  import { paintSelectionOnText, textOnlySelection } from '$lib/textSelection';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
+  import { textOnlySelection } from '$lib/textSelection';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
 
@@ -138,6 +138,7 @@
         LinkTarget,
         ListMarkerClicks,
         SelectedImages,
+        TextOnlySelection,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',
@@ -226,11 +227,7 @@
     input.value = '';
   }
 
-  // The selection painted on the text only (no band over list numbers).
-  const stopSelectionPaint = paintSelectionOnText();
-
   onDestroy(() => {
-    stopSelectionPaint();
     editor?.destroy();
     editor = null;
   });
