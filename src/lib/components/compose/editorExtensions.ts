@@ -2,7 +2,7 @@
 // editor's own form outside an editor (to recognise a signature in a draft).
 
 import { Extension, generateHTML, generateJSON, InputRule, textInputRule, wrappingInputRule, type Extensions } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findWrapping } from '@tiptap/pm/transform';
 import type { Node as PMNode, NodeType } from '@tiptap/pm/model';
@@ -98,29 +98,64 @@ export const Indent = Extension.create({
 });
 
 /**
- * Lines of a paragraph (Shift+Enter breaks) become paragraphs of their own
- * in the selection, so a list made from them gets an item per line.  A
- * break that ends a paragraph just goes.
+ * The lines the selection touches (Shift+Enter breaks) become paragraphs of
+ * their own, so a list made from them gets an item per line; the lines
+ * before and after them in the same paragraph stay as they were.  A line
+ * counts when the selection has some of it (or the cursor is in it): not
+ * when the selection only starts at its end or ends at its start.
  */
 export function splitLinesInSelection(state: import('@tiptap/pm/state').EditorState, tr: import('@tiptap/pm/state').Transaction) {
-  const breaks: { pos: number; last: boolean }[] = [];
-  state.doc.nodesBetween(state.selection.from, state.selection.to, (node, pos) => {
+  const { doc } = state;
+  const selection = state.selection;
+  let { from, to } = selection;
+  if (from < to) {
+    // Starting at a line's end, or ending at a line's start, doesn't take that line.
+    const $from = doc.resolve(from);
+    if ($from.nodeAfter?.type.name === 'hardBreak') from += 1;
+    else if ($from.parent.isTextblock && $from.parentOffset === $from.parent.content.size) {
+      const next = Selection.findFrom(doc.resolve($from.after()), 1, true);
+      if (next && next.from < to) from = next.from;
+    }
+    const $to = doc.resolve(to);
+    if ($to.nodeBefore?.type.name === 'hardBreak' && to - 1 > from) to -= 1;
+    else if ($to.parent.isTextblock && $to.parentOffset === 0) {
+      const prev = Selection.findFrom(doc.resolve($to.before()), -1, true);
+      if (prev && prev.to > from) to = prev.to;
+    }
+  }
+
+  /** Breaks to turn into paragraph ends (`drop`: a paragraph's last, just deleted). */
+  const cuts: { pos: number; drop: boolean }[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
     if (!node.isTextblock) return true;
+    const contentStart = pos + 1;
+    const contentEnd = contentStart + node.content.size;
+    const breaks: number[] = [];
     node.forEach((child, offset) => {
-      if (child.type.name === 'hardBreak') breaks.push({ pos: pos + 1 + offset, last: offset + child.nodeSize === node.content.size });
+      if (child.type.name === 'hardBreak') breaks.push(contentStart + offset);
     });
+    const before = breaks.filter(b => b < from);
+    const inside = breaks.filter(b => b >= from && b < to);
+    const after = breaks.filter(b => b >= to);
+    // The line before the first one touched ends its own paragraph (and keeps
+    // a last empty line); the touched lines get one each; so does what follows.
+    if (before.length) cuts.push({ pos: before[before.length - 1], drop: false });
+    for (const b of inside) cuts.push({ pos: b, drop: b + 1 === contentEnd });
+    if (after.length) cuts.push({ pos: after[0], drop: after[0] + 1 === contentEnd });
     return false;
   });
-  if (!breaks.length) return;
-  const { $from, $to } = state.selection;
-  const [start, end] = [$from.start(), $to.end()];
+  if (!cuts.length && from === selection.from && to === selection.to) return;
   // From the end, so the positions before stay valid.
-  for (const { pos, last } of breaks.reverse()) {
+  for (const { pos, drop } of cuts.sort((a, b) => b.pos - a.pos)) {
     tr.delete(pos, pos + 1);
-    if (!last) tr.split(pos);
+    if (!drop) tr.split(pos);
   }
-  // Every line of those paragraphs goes in the list, not just the cursor's.
-  tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(start), tr.mapping.map(end, -1)));
+  // The selection, without the edges left out above: the list takes its
+  // lines.  A break turned into a paragraph end moves what comes after it
+  // one place on (a deleted one, one back); a position just before a break
+  // stays on its line, one just after goes to the next.
+  const moved = (p: number) => p + cuts.reduce((n, c) => n + (c.pos < p ? (c.drop ? -1 : 1) : 0), 0);
+  tr.setSelection(TextSelection.create(tr.doc, moved(from), moved(to)));
 }
 
 /** `<ol type>` → its CSS (attribute selectors can't tell `a` from `A`). */

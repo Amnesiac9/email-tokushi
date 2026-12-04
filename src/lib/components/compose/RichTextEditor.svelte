@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { Editor, Extension, getMarkRange } from '@tiptap/core';
-  import { TextSelection } from '@tiptap/pm/state';
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
@@ -258,11 +257,9 @@
   function toggleList(type: 'bulletList' | 'orderedList') {
     if (!editor) return;
     const chain = editor.chain().focus();
-    const { head, empty } = editor.state.selection;
+    // Only the lines the selection touches (or the cursor's) become items.
     if (!editor.isActive(type)) chain.command(({ state, tr }) => { splitLinesInSelection(state, tr); return true; });
     (type === 'bulletList' ? chain.toggleBulletList() : chain.toggleOrderedList());
-    // The cursor stays where it was (a selection stays selected).
-    if (empty) chain.command(({ tr }) => { tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(head)))); return true; });
     chain.run();
   }
 
