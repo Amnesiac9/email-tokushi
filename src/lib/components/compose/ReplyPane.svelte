@@ -6,6 +6,7 @@
   import SendLater from './SendLater.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { draftStore, type Draft } from '$lib/stores/draft.svelte';
+  import { fileDropStore, nativeFileDrops } from '$lib/stores/fileDrop.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
@@ -87,23 +88,61 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  // Files dropped anywhere on the pane are attached.
+  // ── Signatures for the Insert signature dropdown ──────────────────────────
+  function signatureOf(accountId: string) {
+    const html = settingsStore.getAccountSettings(accountId).signature;
+    return html.trim() ? [{ accountId, label: accountStore.nameOf(accountId), html }] : [];
+  }
+  const ownSignatures = $derived(signatureOf(draft.accountId));
+  const otherSignatures = $derived(
+    accountStore.mailAccounts.filter(a => a.id !== draft.accountId).flatMap(a => signatureOf(a.id)),
+  );
+
+  // ── Files dropped anywhere on the pane are attached (pictures too: paste
+  //    them, or use Insert image, to put them in the text) ──────────────────
   let dropping = $state(false);
+  /** dragenter / dragleave come for every child; count them to know when the drag left. */
+  let dragDepth = 0;
+  /** Files are dragged (WebKitGTK shows a file manager's drag as addresses only). */
   function hasFiles(e: DragEvent): boolean {
-    return [...(e.dataTransfer?.types ?? [])].includes('Files');
+    const types = [...(e.dataTransfer?.types ?? [])];
+    return types.includes('Files') || (nativeFileDrops && types.includes('text/uri-list'));
+  }
+  function onDragEnter(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    dragDepth++;
+    dropping = true;
+    fileDropStore.over(draft.id);
+  }
+  function onDragLeave(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropping = false;
   }
   function onDragOver(e: DragEvent) {
     if (!hasFiles(e)) return;
     e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     dropping = true;
+    fileDropStore.over(draft.id);
   }
   function onDrop(e: DragEvent) {
     if (!hasFiles(e)) return;
     e.preventDefault();
+    dragDepth = 0;
     dropping = false;
     const files = [...(e.dataTransfer?.files ?? [])];
     if (files.length) draftStore.attachFiles(draft.id, files);
   }
+  /** A drag that ended elsewhere (Esc, dropped outside the window). */
+  function endDrag() {
+    dragDepth = 0;
+    dropping = false;
+  }
+  // Where Tauri takes the drop, the page gets no drop event: end it then.
+  $effect(() => {
+    if (fileDropStore.ended) untrack(endDrag);
+  });
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -121,14 +160,16 @@
   {/if}
 {/snippet}
 
+<svelte:window ondragend={endDrag} ondrop={endDrag} />
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (file drops, Ctrl+Enter) -->
 <div
   class="reply-pane"
-  class:dropping
   role="region"
   aria-label={title}
+  ondragenter={onDragEnter}
   ondragover={onDragOver}
-  ondragleave={() => (dropping = false)}
+  ondragleave={onDragLeave}
   ondrop={onDrop}
   onkeydown={onKeydown}
 >
@@ -366,7 +407,8 @@
         initialHtml={draft.bodyHtml}
         autofocus={focusEditor}
         placeholder={draft.kind === 'new' ? 'Write your email…' : draft.kind === 'forward' ? 'Add a message…' : 'Write your reply…'}
-        signature={settingsStore.getAccountSettings(draft.accountId).signature}
+        signatures={ownSignatures}
+        {otherSignatures}
         onSetUpSignature={() => uiStore.openSettings({ type: 'account', accountId: draft.accountId })}
         onAttach={(files) => draftStore.attachFiles(draft.id, files)}
         onUpdate={(html, text) => {
@@ -375,6 +417,16 @@
         after={replyToId !== null ? quoted : undefined}
       />
     {/key}
+    {#if dropping}
+      <!-- Over the editor while files are dragged in: they're attached, not put in the text. -->
+      <div class="drop-overlay" role="presentation">
+        <div class="drop-card">
+          <Icon name="paperclip" size={22} />
+          <span class="drop-title">Drop to attach</span>
+          <span class="drop-hint">Files are added as attachments. To put a picture in the text, paste it or use Insert image.</span>
+        </div>
+      </div>
+    {/if}
   </div>
 
 </div>
@@ -397,8 +449,41 @@
     background: var(--bg-elevated);
   }
 
-  .reply-pane.dropping {
-    box-shadow: inset 0 0 0 2px var(--accent);
+  /* ── Files dragged over the pane ── */
+  .drop-overlay {
+    position: absolute;
+    inset: 6px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--bg-elevated) 82%, var(--accent));
+    /* Takes the drag from the editor (so it shows no caret where the file
+       would go); the drop reaches the pane through it. */
+  }
+
+  .drop-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: 320px;
+    padding: 16px;
+    color: var(--accent);
+    text-align: center;
+  }
+
+  .drop-title {
+    font-size: var(--text-base);
+    font-weight: var(--weight-semibold);
+  }
+
+  .drop-hint {
+    font-size: var(--text-xs);
+    line-height: var(--leading-normal);
+    color: var(--text-secondary);
   }
 
   /* ── Header: title, From, saved state … Send, pane buttons ── */
@@ -700,6 +785,7 @@
 
   /* ── Editor ── */
   .reply-editor-area {
+    position: relative;
     flex: 1;
     overflow: hidden;
     display: flex;

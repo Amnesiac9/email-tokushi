@@ -70,7 +70,10 @@ function prepareHtmlForSending(html: string): string {
   // Outlook's Word engine collapses them to zero height when margin is 0,
   // but a non-breaking space forces the line box to retain its line-height.
   doc.querySelectorAll('p').forEach(p => {
-    if (!p.style.margin)  p.style.margin  = '0';
+    // Side by side, so an indent (margin-left) stays.
+    for (const side of ['marginTop', 'marginRight', 'marginBottom', 'marginLeft'] as const) {
+      if (!p.style[side]) p.style[side] = '0';
+    }
     if (!p.style.padding) p.style.padding = '0';
     const isEmpty = p.childNodes.length === 0;
     const onlyBr  = p.childNodes.length === 1 && p.firstChild!.nodeName === 'BR';
@@ -480,6 +483,26 @@ class DraftStore {
       } finally {
         draft.attaching = (draft.attaching ?? 1) - 1;
       }
+    }
+  }
+
+  /** Attach the files just dropped from the file manager (see fileDrop.svelte.ts). */
+  async attachDropped(id: string) {
+    const draft = this.drafts.find(d => d.id === id);
+    if (!draft) return;
+    draft.attaching = (draft.attaching ?? 0) + 1;
+    try {
+      const { added, skipped } = await api.attachDroppedFiles(draft.id);
+      if (added.length) {
+        draft.attachments.push(...added);
+        draft.isDirty = true;
+        this.scheduleAutoSave(id);
+      }
+      if (skipped.length) this.notice = `Couldn't attach ${skipped.join(', ')}`;
+    } catch (e) {
+      this.notice = `Couldn't attach the dropped files: ${errorMessage(e)}`;
+    } finally {
+      draft.attaching = (draft.attaching ?? 1) - 1;
     }
   }
 

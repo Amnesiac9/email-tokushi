@@ -485,23 +485,35 @@ fn parse_uid(msg: &MessageRef) -> Result<u32> {
 
 // ── IMAP operations ──────────────────────────────────────────────────────────
 
+/// How long to wait before asking again for a message the server didn't
+/// return (it may only just have arrived).
+const NOT_FOUND_RETRY: Duration = Duration::from_millis(1500);
+
 async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Result<Vec<u8>> {
-    session.select(folder).await.context("SELECT")?;
-    // PEEK: opening a message must not set \Seen; read state is written explicitly.
-    let fetches = session
-        .uid_fetch(uid.to_string(), "BODY.PEEK[]")
-        .await
-        .context("UID FETCH BODY")?
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .context("UID FETCH BODY")?;
-    let fetch = fetches
-        .into_iter()
-        .find(|f| f.uid == Some(uid))
-        .ok_or_else(|| anyhow!(MailError::NotFound("Message not found. It may have been moved or deleted.".into())))?;
-    Ok(fetch.body().map(<[u8]>::to_vec).unwrap_or_default())
+    for attempt in 0..2 {
+        if attempt > 0 {
+            // A message that only just arrived can be missing on this
+            // connection for a moment (seen with Zoho): ask once more.
+            tracing::debug!(folder, uid, "message not returned; asking again");
+            tokio::time::sleep(NOT_FOUND_RETRY).await;
+        }
+        // SELECT every time: a fresh view of the folder.
+        session.select(folder).await.context("SELECT")?;
+        // PEEK: opening a message must not set \Seen; read state is written explicitly.
+        let fetches = session
+            .uid_fetch(uid.to_string(), "BODY.PEEK[]")
+            .await
+            .context("UID FETCH BODY")?
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .context("UID FETCH BODY")?;
+        if let Some(fetch) = fetches.into_iter().find(|f| f.uid == Some(uid)) {
+            return Ok(fetch.body().map(<[u8]>::to_vec).unwrap_or_default());
+        }
+    }
+    Err(anyhow!(MailError::NotFound("Message not found. It may have been moved or deleted.".into())))
 }
 
 async fn store_flag(session: &mut ImapSession, uid: u32, flag: &str, add: bool) -> Result<()> {

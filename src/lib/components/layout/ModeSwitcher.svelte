@@ -33,6 +33,23 @@
 <div class="mode-switcher" bind:this={root}>
   {#if settingsStore.general.modeSwitcher === 'rail'}
     <span class="switch-title static">{current.title}</span>
+  {:else if settingsStore.general.modeSwitcher === 'icons'}
+    <!-- Icons in the title's place: one click to switch, as on the icon bar. -->
+    <div class="switch-icons" role="tablist" aria-label="Mail and Calendar">
+      {#each MODES as m (m.mode)}
+        <button
+          class="switch-icon"
+          class:current={m.mode === uiStore.mode}
+          role="tab"
+          aria-selected={m.mode === uiStore.mode}
+          aria-label={m.label}
+          title="{m.label} ({m.key})"
+          onclick={() => switchMode(m.mode)}
+        >
+          <Icon name={m.icon} size={15} />
+        </button>
+      {/each}
+    </div>
   {:else}
     <button
       class="switch-btn"
@@ -71,6 +88,38 @@
   .mode-switcher {
     position: relative;
     min-width: 0;
+  }
+
+  .switch-icons {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: -6px;
+  }
+
+  .switch-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: background 80ms, color 80ms;
+  }
+
+  .switch-icon:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .switch-icon.current {
+    background: var(--accent-dim);
+    color: var(--accent);
   }
 
   .switch-btn {

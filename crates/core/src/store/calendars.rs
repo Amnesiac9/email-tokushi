@@ -486,6 +486,47 @@ impl Store {
         Ok(rows.into_iter().map(CalendarEvent::from).collect())
     }
 
+    /// Events with every word in their title, place, organizer, attendees,
+    /// preview or categories, nearest to now first; one occurrence (the
+    /// nearest) per series.  No accounts: all of them.
+    pub async fn search_events(&self, account_ids: &[String], words: &[String], limit: usize) -> Result<Vec<CalendarEvent>> {
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut filter = vec!["kind <> 'series_master'".to_string()];
+        if !account_ids.is_empty() {
+            filter.push(format!("account_id IN ({})", vec!["?"; account_ids.len()].join(",")));
+        }
+        let columns = ["title", "location", "organizer_name", "organizer_address", "attendees", "preview", "categories"];
+        let any = columns.iter().map(|c| format!("COALESCE({c}, '') LIKE ? ESCAPE '\\'")).collect::<Vec<_>>().join(" OR ");
+        for _ in words {
+            filter.push(format!("({any})"));
+        }
+        let sql = format!(
+            "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE {}
+             ORDER BY abs(julianday(start_at) - julianday('now')), start_at LIMIT ?",
+            filter.join(" AND ")
+        );
+        let mut q = sqlx::query_as::<_, EventRow>(&sql);
+        for a in account_ids {
+            q = q.bind(a);
+        }
+        for w in words {
+            let like = format!("%{}%", w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            for _ in columns {
+                q = q.bind(like.clone());
+            }
+        }
+        let rows = q.bind((limit * 8).min(2000) as i64).fetch_all(&self.pool).await?;
+        let mut series = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .map(CalendarEvent::from)
+            .filter(|e| e.series_id.as_ref().is_none_or(|s| series.insert((e.account_id.clone(), s.clone()))))
+            .take(limit)
+            .collect())
+    }
+
     pub async fn calendar_event(&self, id: i64) -> Result<Option<CalendarEvent>> {
         let row: Option<EventRow> = sqlx::query_as(&format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE id = ?"))
             .bind(id)

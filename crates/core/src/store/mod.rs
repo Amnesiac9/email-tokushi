@@ -8,6 +8,7 @@ mod folders;
 mod messages;
 mod outbox;
 mod prefs;
+mod search;
 
 use std::collections::HashMap;
 use std::path::Path;

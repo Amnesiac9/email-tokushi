@@ -9,6 +9,9 @@
   import MessageViewer from '../viewer/MessageViewer.svelte';
   import SettingsPage from '../settings/SettingsPage.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
+  import TagPopover from '../message-list/TagPopover.svelte';
+  import { tagPopover } from '$lib/stores/tagPopover.svelte';
+  import { fileDropStore } from '$lib/stores/fileDrop.svelte';
   import LinkWarning from '../ui/LinkWarning.svelte';
   import FolderDialog from '../sidebar/FolderDialog.svelte';
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
@@ -44,6 +47,7 @@
   }
 
   onMount(async () => {
+    fileDropStore.start();
     await accountStore.load();
     if (accountStore.accounts.length > 0) {
       settingsStore.init((accountStore.mailAccounts[0] ?? accountStore.accounts[0]).id);
@@ -109,10 +113,21 @@
       draftStore.loadForAccount(a.id);
     }
   });
+
+  /**
+   * Where the page gets file drops itself (Windows: Tauri's drop handler is
+   * off there), a file dropped outside a drop zone mustn't open in the
+   * window: no drop there.  (On Linux Tauri takes file drops: fileDrop.svelte.ts.)
+   */
+  function blockFileDrop(e: DragEvent) {
+    if (e.defaultPrevented || ![...(e.dataTransfer?.types ?? [])].includes('Files')) return;
+    e.preventDefault();
+    if (e.type === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  }
 </script>
 
 <!-- Ctrl+1 / Ctrl+2: Mail / Calendar -->
-<svelte:window onkeydown={modeShortcut} />
+<svelte:window onkeydown={modeShortcut} ondragover={blockFileDrop} ondrop={blockFileDrop} />
 
 <div
   class="app-shell"
@@ -152,6 +167,12 @@
 </div>
 
 <ContextMenu />
+{#if tagPopover.target}
+  {@const t = tagPopover.target}
+  {#key t}
+    <TagPopover targets={t.targets} at={{ x: t.x, y: t.y }} onclose={() => tagPopover.close()} />
+  {/key}
+{/if}
 <LinkWarning />
 <FolderDialog />
 <ColorPickerHost />

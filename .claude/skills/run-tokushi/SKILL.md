@@ -1,6 +1,6 @@
 ---
 name: run-tokushi
-description: Run, drive and screenshot the Tokushi email client (mail and calendar views) headlessly. Use when asked to run the app, take a screenshot, check a UI change, see the calendar or mail view, or confirm a frontend change renders. Starts Vite, mocks the Tauri backend with demo data and drives it with Playwright Chromium.
+description: Run, drive and screenshot the Tokushi email client (mail and calendar views) headlessly. Use when asked to run the app, take a screenshot, check a UI change, see the calendar or mail view, or confirm a frontend change renders. Starts Vite, mocks the Tauri backend with demo data and drives it with Playwright Chromium, or with WebKitGTK (the Linux app's engine) offscreen for WebKit-only behavior.
 ---
 
 # Run Tokushi (headless screenshots)
@@ -58,7 +58,8 @@ Light theme, another size, and mock flags (`?rail` = icon bar setting,
 `?senddelay` = the Outlook account delays sending by 10 s, `?signature` = the
 Outlook account has a signature, for new emails only, `?senders` = 40 senders
 whose remote images always load, `?pinthread` = a pinned message with a newer
-reply in its conversation):
+reply in its conversation, `?g.KEY=VALUE` = any general setting, e.g.
+`?g.tagStyle=chips`, values read as JSON when they parse):
 
 ```bash
 node .claude/skills/run-tokushi/driver.mjs --scheme light --size 1280x720 \
@@ -73,11 +74,19 @@ JSON; `window.__calls` lists the backend commands the page called),
 at px%,py% of the element, e.g. `@0,48@50,95` for an event's bottom edge),
 `hold:SEL@dx,dy` + `release` (to screenshot mid-drag).  In an `eval:`
 step, `window.__emit(payload)` sends a core event to the page, e.g. a due
-reminder (see the top of `mock.js`).
+reminder (see the top of `mock.js`), and `window.__emitTauri(name, payload)`
+any Tauri event, e.g. a file dropped from the file manager on Linux:
+`__emitTauri('tauri://drag-drop', { paths: ['/home/a/report.docx'], position: { x: 0, y: 0 } })`
+after a `text/uri-list` drag over the draft.
 Selectors are Playwright's (`:has-text()`, `>> nth=0`). Useful ones:
 `.msg-item` (message rows), `.ev.block` / `.ev.bar` (timed / all-day
 events), `.cal-row` (calendar checkboxes), `.switch-btn` (Mail / Calendar
 switcher), `.view-btn`.
+
+Search (Ctrl+F) uses a small stand-in for the backend's parser (words,
+`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`; close matches
+for `from:`), so the result tabs, highlights and suggestions can be seen;
+the real parsing is tested in `cargo test -p tokushi-core search`.
 
 Sending goes through the mock's outbox: queued, sending, then a copy in
 Sent (its `folder_changed` comes 1.5 s later); a To address containing
@@ -89,6 +98,41 @@ The driver exits 1 on an uncaught page error and prints console errors
 It stops the Vite it started; `--keep-server` leaves it up for faster
 repeat runs (it prints the `kill -- -PID` to stop it), and a later run
 reuses a server already on the port.
+
+## Real WebKitGTK (the Linux app's engine)
+
+`driver.mjs` is Chromium. For what only WebKit shows (selection painting,
+list markers, CSS support, drag and drop quirks), `webkit.py` loads the same
+page (Vite + `mock.js`) in WebKitGTK 4.1, the engine of the Linux app, in an
+offscreen GTK window: nothing appears on screen, but GTK needs the desktop
+session's display to start (not for CI). Needs `python3-gi` and
+`gir1.2-webkit2-4.1` (there with Tauri's Linux build dependencies).
+
+```bash
+python3 .claude/skills/run-tokushi/webkit.py --out $TMPDIR/wk \
+  'click:.compose-btn' wait:800 \
+  "js:const ed = document.querySelector('.ProseMirror').editor; ed.commands.setContent('<p>Hi</p><ol><li><p>one</p></li></ol>'); ed.commands.focus(); ed.commands.selectAll(); 'ok'" \
+  wait:200 shot:selection
+```
+
+Steps: `js:CODE` (evaluates it, prints the last statement's value as
+JSON), `click:CSS` (`document.querySelector(CSS).click()`), `wait:MS`,
+`shot:NAME`. Options as the driver's: `--out`, `--query`, `--size`,
+`--scheme dark|light` (Adwaita, so the desktop's theme doesn't decide),
+`--port`, `--keep-server` (it starts Vite when nothing is on the port, and
+reuses a running one). Exits 1 when a step throws or the page reports an
+uncaught error.
+
+- There's no real mouse or keyboard: drive the page from `js:` steps. The
+  compose editor's TipTap instance is `document.querySelector('.ProseMirror').editor`
+  (`setContent`, `setTextSelection`, `commands.*`).
+- Screenshots are at the desktop's scale (2880x1800 for 1440x900 on a 2x
+  screen): crop at twice the CSS pixels.
+- Events such as `selectionchange` arrive after a step returns: read their
+  effect in a later step (after a `wait:`).
+- Snapshots are software-rendered (`WEBKIT_DISABLE_COMPOSITING_MODE`,
+  set by the script: without it WebKitGTK can't create a GL context
+  offscreen).
 
 ## When the frontend calls a new command
 
@@ -133,9 +177,10 @@ npm run check
 
 ## Gotchas
 
-- This is Chromium, not the app's WebKitGTK. Layout and CSS match closely
-  (`color-mix`, grid, `inert` all work), but a WebKit-only quirk won't show
-  here; say so when reporting.
+- `driver.mjs` is Chromium, not the app's WebKitGTK. Layout and CSS match
+  closely (`color-mix`, grid, `inert` all work), but a WebKit-only quirk
+  won't show there: check it with `webkit.py` (above), or say so when
+  reporting.
 - Only the frontend is real. Sync, Graph / IMAP and the database aren't
   exercised; use `cargo test` for those.
 - Don't stop Vite with `pkill -f "vite --port 1440"` from the Bash tool:

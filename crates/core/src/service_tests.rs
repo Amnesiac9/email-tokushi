@@ -70,6 +70,8 @@ struct FakeProvider {
     deleted:    Mutex<Vec<(String, Option<String>)>>,
     /// Mark all as read goes on (1 of 10 done) until it's stopped.
     slow_mark_read: bool,
+    /// Downloading a body finds no such message.
+    body_not_found: bool,
     /// The server can hold scheduled mail (Outlook).
     can_schedule: bool,
     /// Scheduled mail the server sent already when it's taken back.
@@ -128,7 +130,12 @@ impl MailProvider for FakeProvider {
     async fn sync_folder(&self, _: SyncRequest<'_>, _: &mut dyn SyncSink) -> Result<serde_json::Value> {
         Ok(serde_json::json!({}))
     }
-    async fn fetch_body(&self, _: &MessageRef) -> Result<FetchedBody> { unimplemented!() }
+    async fn fetch_body(&self, _: &MessageRef) -> Result<FetchedBody> {
+        if self.body_not_found {
+            anyhow::bail!(crate::MailError::NotFound("Message not found".into()));
+        }
+        unimplemented!()
+    }
     async fn set_flag(&self, _: &MessageRef, _: FlagChange) -> Result<()> { Ok(()) }
     async fn mark_folder_read(&self, _: &str, job: &dyn JobProgress) -> Result<()> {
         while self.slow_mark_read && !job.stopped() {
@@ -256,6 +263,17 @@ async fn setup_with_events(
     let provider = Arc::new(provider);
     let service = MailService::new(store, events, Arc::new(MemorySecrets::default()), Arc::new(Factory(provider.clone())));
     (service, provider, id)
+}
+
+#[tokio::test]
+async fn a_body_not_found_keeps_the_message() {
+    // A connection can miss mail that only just arrived: the row stays, and
+    // the folder's sync decides whether it's gone.
+    let provider = FakeProvider { body_not_found: true, ..Default::default() };
+    let (service, _, id) = setup(provider, &standard_folders(), "INBOX").await;
+    let err = service.message_body(id).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotFound);
+    assert!(service.store().message(id).await.unwrap().is_some(), "the row is still cached");
 }
 
 fn standard_folders() -> Vec<Folder> {

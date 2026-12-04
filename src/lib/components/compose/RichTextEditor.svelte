@@ -1,12 +1,16 @@
 <script lang="ts">
   import { onMount, onDestroy, type Snippet } from 'svelte';
-  import { Editor } from '@tiptap/core';
+  import { Editor, Extension, getMarkRange } from '@tiptap/core';
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
+  import LinkPopover from './LinkPopover.svelte';
+  import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { documentExtensions, Emoticons, imageStartSize, LineArrows } from './editorExtensions';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
+  import { textOnlySelection } from '$lib/textSelection';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { api } from '$lib/api';
 
   let {
     onUpdate,
@@ -15,7 +19,8 @@
     disabled      = false,
     initialHtml   = '',
     autofocus     = false,
-    signature     = '',
+    signatures,
+    otherSignatures = [],
     onSetUpSignature,
     onAttach,
     after,
@@ -27,9 +32,14 @@
     initialHtml?:   string;
     /** Put the cursor at the start of the text once the editor is ready. */
     autofocus?:     boolean;
-    /** HTML the "Insert signature" button inserts. */
-    signature?:     string;
-    /** "Insert signature" without a signature: where to write one (no button without either). */
+    /**
+     * The sending account's signatures, offered by the Insert signature
+     * dropdown (no button when this is left out).
+     */
+    signatures?:    SignatureOption[];
+    /** Other accounts' signatures, at the bottom of that dropdown. */
+    otherSignatures?: SignatureOption[];
+    /** Where signatures are written (the dropdown's last item). */
     onSetUpSignature?: () => void;
     /** Files picked with "Attach file" (no button without it). */
     onAttach?:      (files: File[]) => void;
@@ -59,6 +69,12 @@
   let colorBtnEl      = $state<HTMLButtonElement | null>(null);
   let savedSelection  = $state<{ from: number; to: number } | null>(null);
 
+  // Signature dropdown, link popover, and the bar under a link at the cursor
+  let showSignatures = $state(false);
+  let signatureBtnEl = $state<HTMLButtonElement | null>(null);
+  let linkDialog     = $state<{ text: string; href: string; editing: boolean; from: number; to: number } | null>(null);
+  let linkBar        = $state<{ href: string; left: number; top: number } | null>(null);
+
   const FONTS = [
     { value: '',                              label: 'Default'       },
     { value: 'Arial, sans-serif',             label: 'Arial'         },
@@ -77,7 +93,36 @@
     isOrdered    = editor.isActive('orderedList');
     currentColor = editor.getAttributes('textStyle').color ?? null;
     currentFont  = editor.getAttributes('textStyle').fontFamily ?? '';
+    placeLinkBar();
   }
+
+  /** The link bar shows under a link the cursor is in, while the editor has focus. */
+  function placeLinkBar() {
+    if (!editor || editor.isDestroyed || !editor.isFocused || !editor.isActive('link') || linkDialog) {
+      linkBar = null;
+      return;
+    }
+    const href = (editor.getAttributes('link').href as string | undefined) ?? '';
+    const range = getMarkRange(editor.state.selection.$from, editor.schema.marks.link);
+    const at = editor.view.coordsAtPos(range?.from ?? editor.state.selection.from);
+    const end = editor.view.coordsAtPos(range?.to ?? editor.state.selection.from);
+    linkBar = {
+      href,
+      left: Math.max(8, Math.min(at.left, window.innerWidth - 360)),
+      top: Math.max(at.bottom, end.bottom) + 4,
+    };
+  }
+
+  /** Ctrl+K in the text opens the link dialog. */
+  const LinkShortcut = Extension.create({
+    name: 'linkShortcut',
+    addKeyboardShortcuts: () => ({
+      'Mod-k': () => {
+        openLinkDialog();
+        return true;
+      },
+    }),
+  });
 
   onMount(() => {
     if (plaintextMode || !editorEl) return;
@@ -88,11 +133,22 @@
         ...documentExtensions({ resizableImages: true }),
         Placeholder.configure({ placeholder }),
         LineArrows,
+        AutoLists,
+        LinkShortcut,
+        LinkTarget,
+        ListMarkerClicks,
+        SelectedImages,
+        TextOnlySelection,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',
       editable: !disabled,
       editorProps: {
+        // Files dropped on the text are attached (by the compose pane), not
+        // put in the text: insert pictures with Paste or Insert image.
+        handleDrop(_view, event) {
+          return [...(event.dataTransfer?.types ?? [])].includes('Files');
+        },
         // A pasted picture (a screenshot, a copied image) goes in where the
         // cursor is.  Copied HTML (with or without pictures) pastes as usual.
         handlePaste(_view, event) {
@@ -111,6 +167,9 @@
         onUpdate(e.getHTML(), e.getText());
       },
       onSelectionUpdate() { refreshActiveStates(); },
+      // After the focus change settles (not inside Svelte's update; see below).
+      onFocus() { setTimeout(placeLinkBar, 0); },
+      onBlur() { setTimeout(placeLinkBar, 0); },
       // Focus changes don't change the toolbar, and the blur when the pane
       // closes comes in the middle of Svelte's update, where state can't change.
       onTransaction({ transaction }) {
@@ -128,12 +187,11 @@
     editor?.chain().focus().insertContent(char).run();
   }
 
-  function insertSignature() {
-    if (!signature) { onSetUpSignature?.(); return; }
+  function insertSignature(html: string) {
     if (!editor) return;
     // After text: a blank line first, as new emails start.
     const after = editor.state.selection.$from.parent.textContent.length > 0;
-    editor.chain().focus().insertContent(after ? `<p></p>${signature}` : signature).run();
+    editor.chain().focus().insertContent(after ? `<p></p>${html}` : html).run();
   }
 
   /**
@@ -196,13 +254,86 @@
     };
   }
 
-  function addLink() {
+  /**
+   * The list buttons: each line of the selected paragraphs (Shift+Enter
+   * breaks included) becomes an item.  In that list already, it goes.
+   */
+  function toggleList(type: 'bulletList' | 'orderedList') {
     if (!editor) return;
-    const prev = editor.getAttributes('link').href as string | undefined;
-    const url  = window.prompt('Enter URL', prev ?? 'https://');
-    if (!url) return;
-    if (url.trim() === '') editor.chain().focus().unsetLink().run();
-    else editor.chain().focus().setLink({ href: url }).run();
+    const chain = editor.chain().focus();
+    // Only the lines the selection touches (or the cursor's) become items.
+    if (!editor.isActive(type)) chain.command(({ state, tr }) => { splitLinesInSelection(state, tr); return true; });
+    (type === 'bulletList' ? chain.toggleBulletList() : chain.toggleOrderedList());
+    chain.run();
+  }
+
+  // ── Links ─────────────────────────────────────────────────────────────────
+  /**
+   * Insert link: the popover starts with the selected text as the display
+   * text; in a link, it edits that whole link. The text stays highlighted
+   * while the popover has the focus.
+   */
+  function openLinkDialog() {
+    if (!editor) return;
+    const { state } = editor;
+    let { from, to } = state.selection;
+    let href = '';
+    const editing = editor.isActive('link');
+    if (editing) {
+      const range = getMarkRange(state.selection.$from, state.schema.marks.link);
+      if (range) ({ from, to } = range);
+      href = (editor.getAttributes('link').href as string | undefined) ?? '';
+    }
+    linkDialog = { text: state.doc.textBetween(from, to, ' '), href, editing, from, to };
+    linkBar = null;
+    markLinkTarget(editor.view, { from, to });
+  }
+
+  /** Where the link's text is on screen, for the popover. */
+  function linkAnchor() {
+    const d = linkDialog;
+    if (!editor || editor.isDestroyed || !d) return { top: 0, bottom: 0, left: 0 };
+    const start = editor.view.coordsAtPos(d.from);
+    const end = editor.view.coordsAtPos(d.to);
+    return { top: start.top, bottom: Math.max(start.bottom, end.bottom), left: start.left };
+  }
+
+  /** The popover closes: the highlight goes; `refocus` puts the cursor back. */
+  function closeLinkDialog(refocus = false) {
+    linkDialog = null;
+    if (!editor || editor.isDestroyed) return;
+    markLinkTarget(editor.view, null);
+    if (refocus) editor.commands.focus();
+  }
+
+  function saveLink(text: string, href: string) {
+    const d = linkDialog;
+    closeLinkDialog();
+    if (!editor || !d) return;
+    const same = d.from !== d.to && text === editor.state.doc.textBetween(d.from, d.to, ' ');
+    const chain = editor.chain().focus();
+    if (same) {
+      // The text stays (and keeps its formatting): link it, or change the address.
+      chain.setTextSelection({ from: d.from, to: d.to }).setLink({ href }).setTextSelection(d.to);
+    } else {
+      // New text, or nothing was selected: the display text goes in, linked.
+      chain
+        .insertContentAt({ from: d.from, to: d.to }, { type: 'text', text, marks: [{ type: 'link', attrs: { href } }] })
+        .unsetMark('link');
+    }
+    chain.run();
+  }
+
+  function removeLink(range?: { from: number; to: number }) {
+    closeLinkDialog();
+    if (!editor) return;
+    const chain = editor.chain().focus();
+    if (range) chain.setTextSelection(range);
+    chain.extendMarkRange('link').unsetLink().run();
+  }
+
+  function openLinkTarget(href: string) {
+    if (/^https?:\/\//i.test(href)) api.openLink(href).catch(e => console.error('Could not open link:', e));
   }
 
   function applyColor(color: string | null) {
@@ -227,7 +358,7 @@
   }
 </script>
 
-<div class="rte-root">
+<div class="rte-root" class:text-selection={textOnlySelection}>
   {#if !plaintextMode}
     <!-- ── Formatting toolbar ──────────────────────────────────────────────── -->
     <!-- Controls are out of the Tab order so Tab moves subject → body. -->
@@ -294,7 +425,7 @@
         tabindex="-1"
         class="toolbar-btn"
         class:active={isBullet}
-        onmousedown={cmd(() => editor?.chain().focus().toggleBulletList().run())}
+        onmousedown={cmd(() => toggleList('bulletList'))}
         title="Bullet list"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -311,7 +442,7 @@
         tabindex="-1"
         class="toolbar-btn"
         class:active={isOrdered}
-        onmousedown={cmd(() => editor?.chain().focus().toggleOrderedList().run())}
+        onmousedown={cmd(() => toggleList('orderedList'))}
         title="Numbered list"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -329,13 +460,10 @@
       <button
         tabindex="-1"
         class="toolbar-btn"
-        onmousedown={cmd(addLink)}
-        title="Insert link"
+        onmousedown={cmd(openLinkDialog)}
+        title="Insert link (Ctrl+K)"
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-        </svg>
+        <Icon name="link" size={13} />
       </button>
 
       <!-- Insert emoji, image, signature; attach files -->
@@ -352,14 +480,19 @@
       <button tabindex="-1" class="toolbar-btn" onmousedown={cmd(() => imageInput?.click())} title="Insert image">
         <Icon name="image" size={13} />
       </button>
-      {#if signature || onSetUpSignature}
+      {#if signatures}
         <button
           tabindex="-1"
-          class="toolbar-btn"
-          onmousedown={cmd(insertSignature)}
-          title={signature ? 'Insert signature' : 'Insert signature (none yet: set one up in this account\'s settings)'}
+          bind:this={signatureBtnEl}
+          class="toolbar-btn signature-btn"
+          class:active={showSignatures}
+          aria-haspopup="menu"
+          aria-expanded={showSignatures}
+          onmousedown={cmd(() => (showSignatures = !showSignatures))}
+          title="Insert signature"
         >
           <Icon name="signature" size={13} />
+          <Icon name="arrowDown" size={9} strokeWidth={2.5} />
         </button>
       {/if}
       {#if onAttach}
@@ -374,7 +507,7 @@
     </div>
 
     <!-- ── Tiptap editor mount point ──────────────────────────────────────── -->
-    <div class="rte-scroll">
+    <div class="rte-scroll" onscroll={() => linkBar && placeLinkBar()}>
       <div class="rte-editor" class:rte-editor-fill={!after} bind:this={editorEl}></div>
       {@render after?.()}
     </div>
@@ -388,6 +521,50 @@
     ></textarea>
   {/if}
 </div>
+
+{#if showSignatures && signatureBtnEl && signatures}
+  <SignatureMenu
+    anchorEl={signatureBtnEl}
+    own={signatures}
+    others={otherSignatures}
+    onpick={insertSignature}
+    onsetup={() => onSetUpSignature?.()}
+    onclose={() => (showSignatures = false)}
+  />
+{/if}
+
+{#if linkDialog}
+  {@const d = linkDialog}
+  <LinkPopover
+    anchor={linkAnchor}
+    text={d.text}
+    href={d.href}
+    editing={d.editing}
+    onsave={saveLink}
+    onremove={() => removeLink({ from: d.from, to: d.to })}
+    onclose={closeLinkDialog}
+  />
+{/if}
+
+<!-- Under a link at the cursor: where it goes, open, edit, remove. -->
+{#if linkBar}
+  {@const bar = linkBar}
+  <div class="link-bar" style:left="{bar.left}px" style:top="{bar.top}px" role="toolbar" aria-label="Link">
+    <Icon name="link" size={12} />
+    <span class="link-bar-href" title={bar.href}>{bar.href.replace(/^mailto:/i, '')}</span>
+    {#if /^https?:\/\//i.test(bar.href)}
+      <button type="button" class="link-bar-btn" title="Open in your browser" onmousedown={cmd(() => openLinkTarget(bar.href))}>
+        <Icon name="open" size={12} />
+      </button>
+    {/if}
+    <button type="button" class="link-bar-btn" title="Edit link (Ctrl+K)" onmousedown={cmd(openLinkDialog)}>
+      <Icon name="pencil" size={12} />
+    </button>
+    <button type="button" class="link-bar-btn" title="Remove link" onmousedown={cmd(() => removeLink())}>
+      <Icon name="unlink" size={12} />
+    </button>
+  </div>
+{/if}
 
 {#if showEmoji && emojiBtnEl}
   <EmojiPicker
@@ -612,10 +789,68 @@
   :global(.rte-editor [data-resize-handle='top-right']),
   :global(.rte-editor [data-resize-handle='bottom-left']) { cursor: nesw-resize; }
 
+  /* Bullets and numbers (the app's CSS reset takes them off lists). */
   :global(.rte-editor .ProseMirror ul),
   :global(.rte-editor .ProseMirror ol) {
-    padding-left: 1.4em;
+    padding-left: 1.6em;
+    margin: 0.2em 0;
   }
+  :global(.rte-editor .ProseMirror ul) { list-style: disc; }
+  :global(.rte-editor .ProseMirror ul ul) { list-style: circle; }
+  :global(.rte-editor .ProseMirror ul ul ul) { list-style: square; }
+  :global(.rte-editor .ProseMirror ol) { list-style: decimal; }
+  :global(.rte-editor .ProseMirror li > p) { margin: 0; }
+  :global(.rte-editor .ProseMirror .link-target) {
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .link-bar {
+    position: fixed;
+    z-index: 500;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 350px;
+    padding: 3px 4px 3px 8px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-overlay);
+    box-shadow: var(--shadow-md);
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+  }
+
+  .link-bar-href {
+    min-width: 0;
+    margin-right: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--accent);
+  }
+
+  .link-bar-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .link-bar-btn:hover {
+    background: var(--accent-dim);
+    color: var(--text-primary);
+  }
+
+  :global(.rte-toolbar .signature-btn) { gap: 2px; padding-right: 5px; }
 
   .rte-textarea {
     flex: 1;

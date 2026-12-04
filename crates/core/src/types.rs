@@ -106,6 +106,64 @@ pub struct MessageSummary {
     pub cc_addresses:        String,
 }
 
+/// A search of cached mail (the search box; see `crate::search` for what it
+/// understands).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct SearchRequest {
+    pub account_ids:      Vec<String>,
+    /// Only this folder (else every folder of those accounts).
+    pub folder:           Option<FolderRef>,
+    pub text:             String,
+    pub query:            MessageQuery,
+    /// Only mail with files, and words match file names too (the
+    /// Attachments tab).
+    pub attachments_only: bool,
+    pub limit:            u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+pub struct SearchResults {
+    pub messages:  Vec<MessageSummary>,
+    /// Close matches, after the results: for a property search (`from:`,
+    /// `subject:`, ...), mail that matches it loosely (to or mentioning
+    /// that person, the words anywhere).
+    pub related:   Vec<MessageSummary>,
+    /// What matched where the list can't show it (text, recipients, files).
+    pub hits:      Vec<SearchHit>,
+    /// Words to mark in the list.
+    pub highlight: Vec<String>,
+    /// Parts of the search that couldn't be read.
+    pub warnings:  Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct SearchHit {
+    pub message_id:  i64,
+    pub kind:        SearchHitKind,
+    /// A bit of the text around the match, or the recipient that matched.
+    pub text:        String,
+    /// File names (attachment searches), matching ones first.
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchHitKind {
+    Body,
+    To,
+    Cc,
+    Attachment,
+}
+
+/// Someone mail was exchanged with, found by a search.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct PersonResult {
+    pub name:    String,
+    pub address: String,
+    /// Messages from or to them in the cache.
+    pub count:   u32,
+}
+
 /// A draft deleted with `MailService::trash_draft`, for `restore_draft`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct TrashedDraft {

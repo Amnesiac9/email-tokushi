@@ -517,7 +517,10 @@ async fn full_text_search_across_folders() {
     assert_eq!(find("invoice").await, ["Lunch?", "Quarterly invoice"], "prefix match, both folders, newest first");
     assert_eq!(find("acme inv").await, ["Quarterly invoice"], "all words required");
     assert_eq!(find("cafe").await, ["Lunch?"], "diacritics folded");
-    assert_eq!(find("\"bring\" OR").await, Vec::<String>::new(), "quotes and operators are just text");
+    assert_eq!(find("\"bring\" OR").await, ["Lunch?"], "a quoted phrase; a dangling OR is ignored");
+    assert_eq!(find("invoice -acme").await, ["Lunch?"], "left out");
+    assert_eq!(find("subject:invoice").await, ["Quarterly invoice"]);
+    assert_eq!(find("inv*s").await, ["Lunch?"], "inner wildcard");
     assert!(find("   ").await.is_empty());
 
     // Index follows updates and deletes.
@@ -827,4 +830,83 @@ async fn database_is_private() {
     first.pool.close().await;
     second.pool.close().await;
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn search_box_properties_close_matches_and_hits() {
+    use crate::types::{MessageAttachment, SearchHitKind, SearchRequest};
+    let store = store_with_account().await;
+    let mut a = remote("1", "2026-01-01T00:00:00+00:00");
+    a.subject = "Logo proofs".into();
+    a.from_name = "John Smith".into();
+    a.from_address = "john@marsbytes.example".into();
+    let mut b = remote("2", "2026-01-02T00:00:00+00:00");
+    b.subject = "Re: Logo proofs".into();
+    b.from_address = "a@example.com".into();
+    b.to = Some("John Smith <john@marsbytes.example>, bob@x.example".into());
+    let mut c = remote("3", "2026-01-03T00:00:00+00:00");
+    c.subject = "From his other address".into();
+    c.from_name = "John Smith".into();
+    c.from_address = "jsmith@home.example".into();
+    c.has_attachments = true;
+    let mut d = remote("4", "2026-01-04T00:00:00+00:00");
+    d.subject = "Unrelated".into();
+    d.from_address = "bigjohn@marsbytes.example".into();
+    store.upsert_remote("a", "INBOX", &[a, c, d]).await.unwrap();
+    store.upsert_remote("a", "Sent", &[b]).await.unwrap();
+    let id_of = |subject: &'static str| {
+        let store = store.clone();
+        async move {
+            store.search_messages("a", "", MessageQuery::default(), 50).await.unwrap();
+            let all = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 50).await.unwrap();
+            all.into_iter().find(|m| m.subject == subject).map(|m| m.id).unwrap()
+        }
+    };
+    let c_id = id_of("From his other address").await;
+    store.set_attachments(c_id, &[MessageAttachment { id: "0".into(), name: "Quarterly report.pdf".into(), content_type: "application/pdf".into(), size: 10 }]).await.unwrap();
+    store.cache_body(c_id, &MessageBody { html: None, text: Some(format!("{} the zebra budget is here", "word ".repeat(40))) }, &HashMap::new()).await.unwrap();
+
+    let search = |text: &'static str, attachments_only: bool| {
+        let store = store.clone();
+        async move {
+            store.search_mail(&SearchRequest {
+                account_ids: vec!["a".into()], folder: None, text: text.into(), query: MessageQuery::default(),
+                attachments_only, limit: 50,
+            }).await.unwrap()
+        }
+    };
+    let subjects = |list: &[crate::types::MessageSummary]| list.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
+
+    let r = search("FROM:John@MarsBytes.example", false).await;
+    assert_eq!(subjects(&r.messages), ["Logo proofs"], "that exact address only");
+    assert_eq!(subjects(&r.related), ["From his other address", "Re: Logo proofs"], "same name, mail to them");
+
+    let r = search("from:john@marsb", false).await;
+    assert_eq!(subjects(&r.messages), ["Logo proofs"], "start of an address");
+    let r = search("from:*@marsbytes.example", false).await;
+    assert_eq!(subjects(&r.messages), ["Unrelated", "Logo proofs"]);
+
+    let r = search("to:john@marsbytes.example", false).await;
+    assert_eq!(subjects(&r.messages), ["Re: Logo proofs"]);
+    let hit = r.hits.iter().find(|h| h.message_id == r.messages[0].id).unwrap();
+    assert_eq!((hit.kind, hit.text.as_str()), (SearchHitKind::To, "John Smith <john@marsbytes.example>"));
+
+    let r = search("zebra", false).await;
+    assert_eq!(subjects(&r.messages), ["From his other address"]);
+    assert_eq!(r.hits[0].kind, SearchHitKind::Body);
+    assert!(r.hits[0].text.starts_with('…') && r.hits[0].text.contains("zebra budget"), "{}", r.hits[0].text);
+
+    let r = search("quarterly", true).await;
+    assert_eq!(subjects(&r.messages), ["From his other address"], "file names count on the Attachments tab");
+    assert_eq!(r.hits[0].attachments, ["Quarterly report.pdf"]);
+    assert!(search("quarterly", false).await.messages.is_empty());
+    assert_eq!(subjects(&search("attachment:report has:attachment", false).await.messages), ["From his other address"]);
+    // Dates are local (covered with a fixed zone in `search::tests`).
+    assert_eq!(search("before:2027-01-01", false).await.messages.len(), 4);
+    assert!(search("after:2027-01-01", false).await.messages.is_empty());
+
+    let people = store.search_people(&["john".into()], 10).await.unwrap();
+    let addresses: Vec<&str> = people.iter().map(|p| p.address.as_str()).collect();
+    assert_eq!(addresses[0], "john@marsbytes.example", "most mailed first: {addresses:?}");
+    assert!(addresses.contains(&"bigjohn@marsbytes.example"));
 }

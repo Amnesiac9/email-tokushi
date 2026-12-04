@@ -19,6 +19,8 @@
   import { folderStore } from '$lib/stores/folders.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import AccountIcon from '$lib/components/ui/AccountIcon.svelte';
+  import { SOFT_COLORS } from '$lib/avatars';
+  import { colorPicker } from '$lib/stores/colorPicker.svelte';
 
   let { accountId }: { accountId: string } = $props();
 
@@ -364,6 +366,58 @@
           />
         </div>
       </div>
+      {#if settingsStore.general.accountIcons === 'letters'}
+        {@const chosen = acctSettings.iconColor}
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Icon color</span>
+            <span class="setting-desc">The color of the account's letter icon.</span>
+          </div>
+          <div class="setting-control icon-colors" role="radiogroup" aria-label="Icon color">
+            <AccountIcon {account} size={22} />
+            <button
+              type="button"
+              class="icon-swatch icon-swatch-auto"
+              role="radio"
+              aria-checked={chosen === null}
+              class:picked={chosen === null}
+              title="Automatic"
+              aria-label="Automatic color"
+              onclick={() => settingsStore.setAccountSettings(accountId, { iconColor: null })}
+            >A</button>
+            {#each SOFT_COLORS as color (color)}
+              <button
+                type="button"
+                class="icon-swatch"
+                role="radio"
+                aria-checked={chosen === color}
+                class:picked={chosen === color}
+                style:background={color}
+                title={color}
+                aria-label="Color {color}"
+                onclick={() => settingsStore.setAccountSettings(accountId, { iconColor: color })}
+              ></button>
+            {/each}
+            <button
+              type="button"
+              class="icon-swatch icon-swatch-custom"
+              role="radio"
+              aria-checked={chosen !== null && !SOFT_COLORS.includes(chosen)}
+              class:picked={chosen !== null && !SOFT_COLORS.includes(chosen)}
+              style:background={chosen !== null && !SOFT_COLORS.includes(chosen) ? chosen : undefined}
+              title="Another color…"
+              aria-label="Another color"
+              onclick={(e) => {
+                const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                colorPicker.open({
+                  x: r.left, y: r.bottom + 4, current: chosen,
+                  pick: (color) => settingsStore.setAccountSettings(accountId, { iconColor: color }),
+                });
+              }}
+            ></button>
+          </div>
+        </div>
+      {/if}
       <div class="setting-row">
         <div class="setting-info">
           <span class="setting-label">Use for mail</span>
@@ -1037,5 +1091,41 @@
     resize: vertical;
     font-family: var(--font-mono, monospace);
     font-size: 12px;
+  }
+
+  .icon-colors {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    max-width: 280px;
+  }
+
+  .icon-colors > :global(:first-child) { margin-right: 6px; }
+
+  .icon-swatch {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--border-muted);
+    border-radius: 50%;
+    cursor: pointer;
+  }
+
+  .icon-swatch.picked {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .icon-swatch-auto {
+    background: var(--bg-overlay);
+    color: var(--text-secondary);
+    font-size: 9px;
+    font-weight: var(--weight-semibold);
+  }
+
+  .icon-swatch-custom {
+    background: conic-gradient(#e06c6c, #e0c36c, #6ce08a, #6cc6e0, #8a6ce0, #e06cc3, #e06c6c);
   }
 </style>
