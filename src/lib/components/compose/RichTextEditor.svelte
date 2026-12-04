@@ -5,10 +5,10 @@
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
-  import LinkDialog from './LinkDialog.svelte';
+  import LinkPopover from './LinkPopover.svelte';
   import SignatureMenu, { type SignatureOption } from './SignatureMenu.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, splitLinesInSelection } from './editorExtensions';
+  import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, markLinkTarget, splitLinesInSelection } from './editorExtensions';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { api } from '$lib/api';
 
@@ -69,7 +69,7 @@
   let colorBtnEl      = $state<HTMLButtonElement | null>(null);
   let savedSelection  = $state<{ from: number; to: number } | null>(null);
 
-  // Signature dropdown, link dialog, and the bar under a link at the cursor
+  // Signature dropdown, link popover, and the bar under a link at the cursor
   let showSignatures = $state(false);
   let signatureBtnEl = $state<HTMLButtonElement | null>(null);
   let linkDialog     = $state<{ text: string; href: string; editing: boolean; from: number; to: number } | null>(null);
@@ -135,6 +135,7 @@
         LineArrows,
         AutoLists,
         LinkShortcut,
+        LinkTarget,
         ...(settingsStore.general.autoEmoji ? [Emoticons] : []),
       ],
       content: initialHtml || '',
@@ -267,8 +268,9 @@
 
   // ── Links ─────────────────────────────────────────────────────────────────
   /**
-   * Insert link: the dialog starts with the selected text as the display
-   * text; in a link, it edits that whole link.
+   * Insert link: the popover starts with the selected text as the display
+   * text; in a link, it edits that whole link. The text stays highlighted
+   * while the popover has the focus.
    */
   function openLinkDialog() {
     if (!editor) return;
@@ -283,11 +285,29 @@
     }
     linkDialog = { text: state.doc.textBetween(from, to, ' '), href, editing, from, to };
     linkBar = null;
+    markLinkTarget(editor.view, { from, to });
+  }
+
+  /** Where the link's text is on screen, for the popover. */
+  function linkAnchor() {
+    const d = linkDialog;
+    if (!editor || editor.isDestroyed || !d) return { top: 0, bottom: 0, left: 0 };
+    const start = editor.view.coordsAtPos(d.from);
+    const end = editor.view.coordsAtPos(d.to);
+    return { top: start.top, bottom: Math.max(start.bottom, end.bottom), left: start.left };
+  }
+
+  /** The popover closes: the highlight goes; `refocus` puts the cursor back. */
+  function closeLinkDialog(refocus = false) {
+    linkDialog = null;
+    if (!editor || editor.isDestroyed) return;
+    markLinkTarget(editor.view, null);
+    if (refocus) editor.commands.focus();
   }
 
   function saveLink(text: string, href: string) {
     const d = linkDialog;
-    linkDialog = null;
+    closeLinkDialog();
     if (!editor || !d) return;
     const same = d.from !== d.to && text === editor.state.doc.textBetween(d.from, d.to, ' ');
     const chain = editor.chain().focus();
@@ -304,7 +324,7 @@
   }
 
   function removeLink(range?: { from: number; to: number }) {
-    linkDialog = null;
+    closeLinkDialog();
     if (!editor) return;
     const chain = editor.chain().focus();
     if (range) chain.setTextSelection(range);
@@ -514,13 +534,14 @@
 
 {#if linkDialog}
   {@const d = linkDialog}
-  <LinkDialog
+  <LinkPopover
+    anchor={linkAnchor}
     text={d.text}
     href={d.href}
     editing={d.editing}
     onsave={saveLink}
     onremove={() => removeLink({ from: d.from, to: d.to })}
-    onclose={() => { linkDialog = null; editor?.commands.focus(); }}
+    onclose={closeLinkDialog}
   />
 {/if}
 
@@ -778,6 +799,10 @@
   :global(.rte-editor .ProseMirror ul ul ul) { list-style: square; }
   :global(.rte-editor .ProseMirror ol) { list-style: decimal; }
   :global(.rte-editor .ProseMirror li > p) { margin: 0; }
+  :global(.rte-editor .ProseMirror .link-target) {
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
 
   .link-bar {
     position: fixed;

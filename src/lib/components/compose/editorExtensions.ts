@@ -2,7 +2,8 @@
 // editor's own form outside an editor (to recognise a signature in a draft).
 
 import { Extension, generateHTML, generateJSON, InputRule, textInputRule, wrappingInputRule, type Extensions } from '@tiptap/core';
-import { Plugin, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findWrapping } from '@tiptap/pm/transform';
 import type { Node as PMNode, NodeType } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
@@ -239,6 +240,42 @@ function afterLineBreak(find: RegExp, type: NodeType, attrs: (m: RegExpMatchArra
  * the caret, it moves a line here: past the next line break, or into the
  * next paragraph (Up: the same, backwards).
  */
+const linkTargetKey = new PluginKey<DecorationSet>('linkTarget');
+
+/**
+ * Keeps the text a link is being made from highlighted while the link
+ * popover has the focus (the selection itself doesn't show then).
+ * `markLinkTarget(view, range)` sets it; `null` clears it.
+ */
+export const LinkTarget = Extension.create({
+  name: 'linkTarget',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: linkTargetKey,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, set) {
+            const meta = tr.getMeta(linkTargetKey) as { from: number; to: number } | null | undefined;
+            if (meta === null) return DecorationSet.empty;
+            if (meta) {
+              return meta.from < meta.to
+                ? DecorationSet.create(tr.doc, [Decoration.inline(meta.from, meta.to, { class: 'link-target' })])
+                : DecorationSet.empty;
+            }
+            return set.map(tr.mapping, tr.doc);
+          },
+        },
+        props: { decorations: state => linkTargetKey.getState(state) },
+      }),
+    ];
+  },
+});
+
+export function markLinkTarget(view: import('@tiptap/pm/view').EditorView, range: { from: number; to: number } | null) {
+  view.dispatch(view.state.tr.setMeta(linkTargetKey, range).setMeta('addToHistory', false));
+}
+
 export const LineArrows = Extension.create({
   name: 'lineArrows',
   addProseMirrorPlugins() {
