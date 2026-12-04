@@ -894,7 +894,13 @@ class MessageStore {
     const position = new Map(before.map((m, i) => [m.id, i]));
     // Messages opened from a conversation (e.g. a reply in Sent).
     const elsewhere = ids.filter(id => !position.has(id) && this.find(id));
-    if (elsewhere.length) this.removeFromThreads(elsewhere, op);
+    if (elsewhere.length) {
+      // (It reads the messages before its first await.)
+      this.removeFromThreads(elsewhere, op);
+      // Close matches in search results go from their list too.
+      const set = new Set(elsewhere);
+      this.related = this.related.filter(m => !set.has(m.id));
+    }
     const doomed = ids.filter(id => position.has(id));
     if (doomed.length === 0) return;
     const gone = new Set(doomed);
