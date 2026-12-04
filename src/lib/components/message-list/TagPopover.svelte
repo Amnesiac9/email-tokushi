@@ -6,11 +6,15 @@
     accountId,
     messageId,
     anchorEl,
+    at,
     onclose,
   }: {
     accountId:  string;
     messageId:  number;
-    anchorEl:   HTMLElement;
+    /** Opens under this button (which toggles it)… */
+    anchorEl?:  HTMLElement;
+    /** …or at this point (a right-click menu's Tag…). */
+    at?:        { x: number; y: number };
     onclose:    () => void;
   } = $props();
 
@@ -18,10 +22,24 @@
   let selectedColor = $state(TAG_COLOR_PRESETS[0]);
   let inputEl       = $state<HTMLInputElement | null>(null);
 
-  // Position the popover below the anchor button (fixed so it escapes scroll clip)
-  const rect  = anchorEl.getBoundingClientRect();
-  const top   = rect.bottom + 4;
-  const right = window.innerWidth - rect.right;
+  // Below the anchor button, right edges lined up, or at the point (fixed,
+  // so it escapes scroll clipping); kept inside the window.
+  let popoverEl = $state<HTMLDivElement | null>(null);
+  // svelte-ignore state_referenced_locally (placed once, where it opened)
+  const rect  = anchorEl?.getBoundingClientRect();
+  // svelte-ignore state_referenced_locally
+  let top     = $state(rect ? rect.bottom + 4 : (at?.y ?? 0));
+  // svelte-ignore state_referenced_locally
+  const left  = at && !rect ? Math.max(8, Math.min(at.x, window.innerWidth - 228)) : null;
+  const right = rect ? window.innerWidth - rect.right : null;
+
+  /** Above the point / button when it would run off the bottom. */
+  function fit() {
+    const h = popoverEl?.offsetHeight ?? 0;
+    if (top + h <= window.innerHeight - 8) return;
+    const above = (rect ? rect.top - 4 : (at?.y ?? 0)) - h;
+    top = Math.max(8, above);
+  }
 
   const appliedTags = $derived(messageFlagsStore.getFlags(messageId).tags);
   const tagDefs     = $derived(messageFlagsStore.getTagDefs(accountId));
@@ -87,13 +105,14 @@
     const target = e.target as Element;
     // The button that opened it toggles it (closing it here would let its
     // click open it again).
-    if (anchorEl.contains(target)) return;
+    if (anchorEl?.contains(target)) return;
     if (!target.closest('.tag-popover')) {
       onclose();
     }
   }
 
   $effect(() => {
+    untrack(fit);
     requestAnimationFrame(() => inputEl?.focus());
     document.addEventListener('mousedown', onClickOutside, true);
     return () => document.removeEventListener('mousedown', onClickOutside, true);
@@ -102,8 +121,11 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={popoverEl}
   class="tag-popover"
-  style="top:{top}px; right:{right}px"
+  style:top="{top}px"
+  style:right={right === null ? undefined : `${right}px`}
+  style:left={left === null ? undefined : `${left}px`}
   onkeydown={onKeydown}
 >
   <!-- Search input -->

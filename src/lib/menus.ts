@@ -1,7 +1,7 @@
 // Right-click menus for folders, accounts and messages.
 
 import { api, errorMessage, type Folder, type MessageSummary } from '$lib/api';
-import type { MenuItem } from '$lib/stores/contextMenu.svelte';
+import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 import { folderDialog } from '$lib/stores/folderDialog.svelte';
@@ -9,6 +9,7 @@ import { messageStore } from '$lib/stores/messages.svelte';
 import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { syncStore } from '$lib/stores/sync.svelte';
+import { tagPopover } from '$lib/stores/tagPopover.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
 import { reportItems, respond } from '$lib/messageActions';
@@ -234,6 +235,11 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       label: (row?.pinned ?? flags.isPinned) ? 'Unpin' : 'Pin to top',
       icon: 'pin',
       action: () => (row ? messageStore.togglePinRow(m.id) : messageFlagsStore.togglePin(m.id)),
+    },
+    {
+      label: flags.tags.length ? 'Tags…' : 'Add tag…',
+      icon: 'tag',
+      action: () => tagPopover.open(m.account_id, m.id, contextMenu.point),
     },
     { kind: 'separator' },
     ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),
