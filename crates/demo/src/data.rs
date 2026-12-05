@@ -29,7 +29,7 @@ pub(crate) struct MailboxData {
 }
 
 pub(crate) fn tag_definitions() -> Vec<TagDefinition> {
-    [("Design", "#4f8ad6"), ("Client", "#d4694e"), ("Finance", "#4f9a62"), ("Internal", "#9a78d0")]
+    [("Design", "#5ca9e5"), ("Client", "#e8825d"), ("Finance", "#4ca64c"), ("Internal", "#a589cb")]
         .into_iter()
         .map(|(name, color)| TagDefinition { name: name.into(), color: Some(color.into()) })
         .collect()

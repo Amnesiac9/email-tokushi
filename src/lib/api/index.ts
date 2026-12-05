@@ -4,6 +4,7 @@
 // it).  A web/mobile build can provide another `MailBackend` (HTTP +
 // WebSocket) with the same shape.
 
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { commands, CORE_EVENT, OPEN_EVENT, type ApiError, type CoreEvent, type ErrorKind, type OpenRequest } from './bindings';
 
@@ -46,7 +47,12 @@ export type MailBackend = Commands & {
   onEvent(cb: (event: CoreEvent) => void): Promise<() => void>;
   /** A notification was clicked: show this message (or folder). */
   onOpen(cb: (request: OpenRequest) => void): Promise<() => void>;
+  /** A downloaded translation engine or model file (a path from `prepareTranslation`). */
+  translationFile(path: string): Promise<ArrayBuffer>;
 };
+
+/** The scheme the backend serves translation files on (`TRANSLATIONS_SCHEME`, src-tauri/src/lib.rs). */
+const TRANSLATIONS_SCHEME = 'tokushi-translations';
 
 function wrap<F extends (...args: never[]) => Promise<unknown>>(fn: F): F {
   return (async (...args: Parameters<F>) => {
@@ -66,4 +72,9 @@ export const api: MailBackend = {
   ...wrapped,
   onEvent: (cb) => listen<CoreEvent>(CORE_EVENT, (e) => cb(e.payload)),
   onOpen: (cb) => listen<OpenRequest>(OPEN_EVENT, (e) => cb(e.payload)),
+  translationFile: async (path) => {
+    const res = await fetch(convertFileSrc(path, TRANSLATIONS_SCHEME));
+    if (!res.ok) throw new Error(`Couldn't read the translation file ${path} (${res.status}).`);
+    return res.arrayBuffer();
+  },
 };

@@ -1986,6 +1986,13 @@ impl MailService {
         }
         Ok(())
     }
+
+    /// Change a tag's colour in the account's server-side tag list (Outlook
+    /// categories); a no-op for accounts whose tags are only local.
+    pub async fn update_tag_definition(&self, account_id: &str, tag: TagDefinition) -> ApiResult<()> {
+        let provider = self.provider(account_id).await?;
+        Ok(provider.update_tag_definition(&tag).await?)
+    }
 }
 
 /// The frontend's settings blob (`src/lib/stores/settings.svelte.ts`).

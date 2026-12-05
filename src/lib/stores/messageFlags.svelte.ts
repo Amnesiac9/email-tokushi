@@ -8,6 +8,7 @@
 
 import { api, type MessageSummary, type TagDefinition } from '$lib/api';
 import { PREF_TAG_DEFS, initialMessageTags, readPref, writeMessageTags, writePref } from '$lib/stores/persist';
+import { AUTO_TAG_COLORS, DEFAULT_TAG_COLOR } from '$lib/tagColors';
 
 export type FlagState = 'flagged' | 'done' | null;
 
@@ -21,18 +22,6 @@ export interface TagDef {
   name:  string;
   color: string;
 }
-
-/** 8 muted colours that read well on the dark theme. */
-export const TAG_COLOR_PRESETS: string[] = [
-  '#c8a882', // warm beige (accent)
-  '#7ba7cc', // cornflower blue
-  '#6aa876', // sage green
-  '#c99a4b', // amber
-  '#d4614e', // coral red
-  '#9b7eb8', // muted lavender
-  '#7ab8b0', // soft teal
-  '#b87a9a', // dusty rose
-];
 
 interface TagStore {
   defs:   TagDef[];   // every tag created for this account (with colour)
@@ -52,7 +41,7 @@ function migrateTagStore(raw: Record<string, unknown>): TagStore {
   }
   const oldAll = Array.isArray(raw['all']) ? (raw['all'] as string[]) : [];
   return {
-    defs:   oldAll.map((name, i) => ({ name, color: TAG_COLOR_PRESETS[i % TAG_COLOR_PRESETS.length] })),
+    defs:   oldAll.map((name, i) => ({ name, color: AUTO_TAG_COLORS[i % AUTO_TAG_COLORS.length] })),
     recent: (raw['recent'] as string[]) ?? [],
   };
 }
@@ -144,7 +133,7 @@ class MessageFlagsStore {
 
   getTagColor(accountId: string, name: string): string {
     const def = (this._tagStores[accountId]?.defs ?? []).find(d => d.name === name);
-    return def?.color ?? TAG_COLOR_PRESETS[0];
+    return def?.color ?? DEFAULT_TAG_COLOR;
   }
 
   getRecentTags(accountId: string): string[] {
@@ -237,7 +226,7 @@ class MessageFlagsStore {
     for (const { name, color } of incoming) {
       const i = defs.findIndex(d => d.name === name);
       if (i === -1) {
-        defs.push({ name, color: color ?? TAG_COLOR_PRESETS[defs.length % TAG_COLOR_PRESETS.length] });
+        defs.push({ name, color: color ?? AUTO_TAG_COLORS[defs.length % AUTO_TAG_COLORS.length] });
         changed = true;
       } else if (serverColors && color && defs[i].color !== color) {
         defs[i] = { name, color };
@@ -280,6 +269,18 @@ class MessageFlagsStore {
       api.createTagDefinition(accountId, { name: trimmed, color }).catch(logError('create tag'));
     }
     this.addTag(accountId, id, trimmed);
+  }
+
+  /** Change a tag's colour (for an Outlook account, its category's colour everywhere). */
+  setTagColor(accountId: string, name: string, color: string) {
+    const store = this._tagStores[accountId];
+    const i = store?.defs.findIndex(d => d.name === name) ?? -1;
+    if (!store || i === -1 || store.defs[i].color === color) return;
+    const defs = [...store.defs];
+    defs[i] = { name, color };
+    this._tagStores = { ...this._tagStores, [accountId]: { ...store, defs } };
+    this.saveTagStores();
+    api.updateTagDefinition(accountId, { name, color }).catch(logError('change tag colour'));
   }
 
   private _touchRecent(accountId: string, tag: string) {
