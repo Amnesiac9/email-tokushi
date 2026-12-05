@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import MessageHeader from './MessageHeader.svelte';
   import EmailWebView from './EmailWebView.svelte';
   import AttachmentBar from './AttachmentBar.svelte';
@@ -6,6 +7,7 @@
   import ReplyPane from '$lib/components/compose/ReplyPane.svelte';
   import MessageActionBar from './MessageActionBar.svelte';
   import InviteBar from './InviteBar.svelte';
+  import TranslateBar from './TranslateBar.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { reportItems } from '$lib/messageActions';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
@@ -14,6 +16,7 @@
   import { folderStore } from '$lib/stores/folders.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { outboxStore } from '$lib/stores/outbox.svelte';
+  import { translateStore } from '$lib/stores/translate.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import { emailDocument } from '$lib/emailHtml';
   import { openDraft } from '$lib/draftActions';
@@ -63,11 +66,21 @@
 
   /** Remote images (and CSS, fonts) load only when allowed: they tell the sender you opened it. */
   const remoteAllowed = $derived(messageStore.remoteAllowed(messageStore.selectedMessage));
+  /** The translation, when the message was translated (and not switched back); its own
+   *  derived so translation progress doesn't rebuild (and blank) the frame. */
+  const shownBody = $derived(translateStore.bodyFor(messageStore.selectedId) ?? messageStore.selectedBody);
   const selectedFrame = $derived.by(() => {
-    const body = messageStore.selectedBody;
+    const body = shownBody;
     return body
       ? emailDocument(body, messageStore.selectedImages, { dark: darkMode, remoteContent: remoteAllowed, palette: settingsStore.emailPalette })
       : null;
+  });
+
+  // ── Another language: offer to translate (or translate, if set to) ─────────
+  $effect(() => {
+    const id = messageStore.selectedId;
+    const body = messageStore.selectedBody;
+    if (id !== null && body && !messageStore.bodyLoading) untrack(() => translateStore.check(id, body));
   });
 
   // ── Reply / draft handler ─────────────────────────────────────────────────────
@@ -222,6 +235,10 @@
     </div>
 
     <InviteBar message={messageStore.selectedMessage} />
+
+    {#if messageStore.selectedBody && !messageStore.bodyLoading}
+      <TranslateBar messageId={messageStore.selectedMessage.id} body={messageStore.selectedBody} />
+    {/if}
 
     <!-- Only when there are images you'd see; fonts, stylesheets and tracking pixels stay blocked quietly. -->
     {#if selectedFrame?.remoteImages && !remoteAllowed && !messageStore.bodyLoading}

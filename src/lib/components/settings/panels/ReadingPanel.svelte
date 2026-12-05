@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { api, errorMessage, type DownloadedLanguage } from '$lib/api';
+  import { languageName, systemLanguage, targetLanguages } from '$lib/translate/languages';
   import { VIEWER_ACTIONS, type ViewerActionId } from '$lib/viewerActions';
   import Icon from '$lib/components/ui/Icon.svelte';
 
@@ -87,6 +90,32 @@
       .filter(s => s.includes(q))
       .sort((a, b) => a.localeCompare(b));
   });
+
+  // ── Translation: downloaded models ──────────────────────────────────────
+  let downloaded = $state<DownloadedLanguage[] | null>(null);
+  let downloadError = $state<string | null>(null);
+
+  async function loadDownloaded() {
+    try {
+      downloaded = await api.listTranslationLanguages();
+      downloadError = null;
+    } catch (e) {
+      downloadError = errorMessage(e);
+    }
+  }
+
+  async function deleteDownloaded(language: string | null) {
+    try {
+      await api.deleteTranslationLanguage(language);
+    } catch (e) {
+      downloadError = errorMessage(e);
+    }
+    await loadDownloaded();
+  }
+
+  onMount(loadDownloaded);
+
+  const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
 
   const markReadOptions = [
     { value:  0, label: 'Instantly' },
@@ -193,6 +222,96 @@
         </div>
       </div>
     {/if}
+  </section>
+
+  <section class="setting-group">
+    <h3 class="group-title">Translation</h3>
+    <p class="group-desc">Messages are translated on this computer with Firefox's translation models, so their text never leaves it. Each language's model (about 20–50 MB) is downloaded from Mozilla the first time it's needed.</p>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Messages in other languages</span>
+        <span class="setting-desc">A bar above the message offers to translate it, or it's translated as it opens.</span>
+      </div>
+      <div class="setting-control">
+        <select
+          class="select-input"
+          value={settingsStore.general.translateMode}
+          onchange={(e) => settingsStore.setGeneral({ translateMode: (e.target as HTMLSelectElement).value as 'ask' | 'always' | 'off' })}
+        >
+          <option value="ask">Offer to translate</option>
+          <option value="always">Translate automatically</option>
+          <option value="off">Don't translate</option>
+        </select>
+      </div>
+    </div>
+    {#if settingsStore.general.translateMode !== 'off'}
+      <div class="setting-row">
+        <div class="setting-info">
+          <span class="setting-label">Translate into</span>
+        </div>
+        <div class="setting-control">
+          <select
+            class="select-input"
+            value={settingsStore.general.translateTo}
+            onchange={(e) => settingsStore.setGeneral({ translateTo: (e.target as HTMLSelectElement).value })}
+          >
+            <option value="">{languageName(systemLanguage())} (system language)</option>
+            {#each targetLanguages() as code (code)}
+              <option value={code}>{languageName(code)}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
+      <div class="setting-row senders-row">
+        <div class="setting-info">
+          <span class="setting-label">Never translate</span>
+          {#if settingsStore.general.neverTranslate.length === 0}
+            <span class="setting-desc">No languages yet. Choose “Never translate” on a message to add its language.</span>
+          {:else}
+            <div class="sender-chips">
+              {#each settingsStore.general.neverTranslate as code (code)}
+                <span class="sender-chip">
+                  {languageName(code)}
+                  <button
+                    aria-label="Offer to translate {languageName(code)} again"
+                    title="Remove"
+                    onclick={() => settingsStore.setGeneral({ neverTranslate: settingsStore.general.neverTranslate.filter(c => c !== code) })}
+                  ><Icon name="close" size={10} strokeWidth={2.5} /></button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    <div class="setting-row senders-row">
+      <div class="setting-info">
+        <span class="setting-label">Downloaded languages</span>
+        {#if downloadError}
+          <span class="setting-desc error-text">{downloadError}</span>
+        {:else if downloaded && downloaded.length === 0}
+          <span class="setting-desc">None yet.</span>
+        {:else if downloaded}
+          <div class="sender-chips">
+            {#each downloaded as lang (lang.language)}
+              <span class="sender-chip">
+                {languageName(lang.language)} · {mb(lang.bytes)}
+                <button
+                  aria-label="Delete the {languageName(lang.language)} model"
+                  title="Delete (downloaded again when needed)"
+                  onclick={() => deleteDownloaded(lang.language)}
+                ><Icon name="close" size={10} strokeWidth={2.5} /></button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      {#if downloaded && downloaded.length > 0}
+        <div class="setting-control">
+          <button class="action-btn" onclick={() => deleteDownloaded(null)}>Delete all</button>
+        </div>
+      {/if}
+    </div>
   </section>
 
   <section class="setting-group">
@@ -384,6 +503,22 @@
   }
 
   .sender-chip button:hover { color: var(--color-error); }
+
+  .error-text { color: var(--color-error); }
+
+  .action-btn {
+    padding: 4px 12px;
+    border-radius: 5px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-muted);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-family: var(--font-sans);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .action-btn:hover { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--border-subtle); }
 
   .group-desc {
     margin: -4px 0 6px;

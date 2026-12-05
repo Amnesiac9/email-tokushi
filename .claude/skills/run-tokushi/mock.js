@@ -7,6 +7,10 @@
 //                               ?empty      no accounts at all
 //                               ?senddelay  the Outlook account delays sending by 10 s
 //
+// Translation: a French email in the Outlook Inbox ("Devis pour le salon de
+// Lyon") gets the translate bar.  The engine is faked (a phrasebook in a
+// stand-in Worker); the first translation "downloads" for about a second.
+//
 // window.__emit(payload) sends a core event to the page, e.g. a reminder:
 //   __emit({ type: 'reminders', reminders: [{ event_id: 1, account_id: 'work', title: 'Standup',
 //     start: new Date(Date.now() + 5 * 60e3).toISOString(), end: ..., all_day: false, location: '', online_url: null }] })
@@ -90,6 +94,20 @@
         <td colspan="3" style="background:#2d3e50; color:#fff; padding:28px; font-size:28px">Hoshi Books · Winter reading list</td></tr><tr>
         ${['The Calendar Year', 'Snow Country Days', 'A Lantern in Kyoto'].map(t => `<td width="300" style="padding:20px; vertical-align:top; border:1px solid #ddd"><div style="height:120px; background:#c8a882"></div><h3>${t}</h3><p>Picked by our staff for long evenings. Read the first chapter on our site.</p></td>`).join('')}
         </tr><tr><td colspan="3" style="padding:16px; text-align:right; color:#888">Unsubscribe at the far right edge →</td></tr></table>`,
+    }),
+    // In French, with an English reply quoted under it (translate bar).
+    msg('work', { name: 'Camille Dubois', address: 'camille@atelier-lumiere.example' }, 'Devis pour le salon de Lyon', 70,
+      'Bonjour Alex, merci pour votre message. Vous trouverez ci-joint le devis pour le stand.', {
+      is_read: false,
+      html: `<div style="font-family: Calibri, sans-serif; font-size: 11pt">
+        <p>Bonjour Alex,</p>
+        <p>Merci pour votre message. Vous trouverez ci-joint le devis pour le stand du salon de Lyon.</p>
+        <p>Nous pouvons livrer les panneaux <b>le 14 mars</b> au plus tard. Pourriez-vous nous confirmer les dimensions avant vendredi ?</p>
+        <p>Bien cordialement,<br>Camille Dubois<br><span style="color:#888">Atelier Lumière</span></p>
+        <div id="appendonsend"></div><hr>
+        <div id="divRplyFwdMsg"><b>From:</b> Alex Rivera<br><b>Sent:</b> Monday<br><b>Subject:</b> Stand for the Lyon fair</div>
+        <p>Hi Camille, could you send us a quote for a 6 × 3 m stand? Thanks, Alex</p>
+      </div>`,
     }),
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
@@ -488,6 +506,68 @@
       return null;
     },
     'plugin:event|listen': ({ event, handler }) => { listeners.push({ event, handler }); return nextId++; },
+
+    // ── Translation (engine faked below) ──
+    detect_language: ({ text }) => {
+      const french = (text.match(/\b(le|la|les|nous|vous|pour|merci|votre|avec|pourriez)\b/gi) ?? []).length;
+      return french >= 3 ? 'fr' : text.length > 40 ? 'en' : null;
+    },
+    prepare_translation: async ({ from, to }) => {
+      const pairs = from === 'en' || to === 'en' ? [[from, to]] : [[from, 'en'], ['en', to]];
+      const missing = pairs.filter(([f, t]) => !downloadedPairs.has(`${f}-${t}`));
+      if (missing.length) {
+        const total = 31_000_000 * missing.length;
+        for (let done = 0; done <= total; done += total / 10) {
+          window.__emit({ type: 'translation_download', done, total });
+          await new Promise(r => setTimeout(r, 100));
+        }
+        missing.forEach(([f, t]) => downloadedPairs.add(`${f}-${t}`));
+      }
+      return {
+        engine: 'engine/bergamot-translator-4.0.wasm',
+        models: pairs.map(([f, t]) => ({ from: f, to: t, model: `models/${f}-${t}/model.bin`, lex: null, vocab: [`models/${f}-${t}/vocab.spm`], precision: 'int8shiftAlphaAll' })),
+      };
+    },
+    list_translation_languages: () => {
+      const langs = new Map();
+      for (const pair of downloadedPairs) {
+        const lang = pair.split('-').find(c => c !== 'en');
+        langs.set(lang, (langs.get(lang) ?? 0) + 27_000_000);
+      }
+      return [...langs].map(([language, bytes]) => ({ language, bytes }));
+    },
+    delete_translation_language: ({ language }) => {
+      for (const pair of [...downloadedPairs]) if (!language || pair.split('-').includes(language)) downloadedPairs.delete(pair);
+      return null;
+    },
+  };
+  const downloadedPairs = new Set();
+
+  // The translation worker, faked: a phrasebook for the French email,
+  // anything else marked as translated.
+  const PHRASES = [
+    ['Bonjour Alex,', 'Hello Alex,'],
+    ['Merci pour votre message. Vous trouverez ci-joint le devis pour le stand du salon de Lyon.', 'Thank you for your message. Please find attached the quote for the stand at the Lyon fair.'],
+    ['Nous pouvons livrer les panneaux <b>le 14 mars</b> au plus tard. Pourriez-vous nous confirmer les dimensions avant vendredi ?', 'We can deliver the panels by <b>March 14</b> at the latest. Could you confirm the dimensions before Friday?'],
+    ['Bien cordialement,', 'Kind regards,'],
+  ];
+  const RealWorker = window.Worker;
+  window.Worker = class extends EventTarget {
+    constructor(url, opts) {
+      if (!String(url).includes('bergamot/worker.js')) return new RealWorker(url, opts);
+      super();
+      this.onmessage = null;
+      this.onerror = null;
+    }
+    postMessage({ id, op, texts }) {
+      const reply = (data) => setTimeout(() => this.onmessage?.({ data }), 50);
+      if (op === 'translate') {
+        texts.forEach((_, i) => setTimeout(() => this.onmessage?.({ data: { id, progress: { done: i + 1, total: texts.length } } }), 150 * (i + 1)));
+        const out = texts.map(t => PHRASES.reduce((acc, [fr, en]) => acc.replace(fr, en), t));
+        setTimeout(() => reply({ id, ok: true, result: out }), 150 * (texts.length + 1));
+      } else reply({ id, ok: true, result: op === 'load' ? ['fr-en'] : true });
+    }
+    terminate() {}
   };
   const listeners = [];
   // Any Tauri event by name, e.g. a file drop from the file manager (Linux):
@@ -510,7 +590,7 @@
     },
     transformCallback: (cb) => { const i = nextId++; callbacks.set(i, cb); return i; },
     unregisterCallback: (i) => callbacks.delete(i),
-    convertFileSrc: (s) => s,
+    convertFileSrc: (s, protocol) => protocol === 'tokushi-translations' ? 'data:application/octet-stream;base64,AA==' : s,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };

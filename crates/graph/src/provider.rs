@@ -793,6 +793,19 @@ impl MailProvider for GraphProvider {
         }
     }
 
+    /// Graph lets a category's colour change (not its name).  One that isn't
+    /// there yet is created.
+    async fn update_tag_definition(&self, tag: &TagDefinition) -> Result<()> {
+        let page: Page<OutlookCategory> = get(&self.client, "/me/outlook/masterCategories", &[]).await?;
+        match page.value.iter().find(|c| c.display_name.eq_ignore_ascii_case(&tag.name) && !c.id.is_empty()) {
+            Some(c) => {
+                let color = tag.color.as_deref().map_or("none", hex_to_preset);
+                self.client.patch(&format!("/me/outlook/masterCategories/{}", segment(&c.id)), &json!({ "color": color })).await
+            }
+            None => self.create_tag_definition(tag).await,
+        }
+    }
+
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()> {
         match self.client.delete(&format!("/me/messages/{}", segment(&msg.remote_id))).await {
             Err(e) if mail_error_kind(&e) == Some(ErrorKind::NotFound) => Ok(()),

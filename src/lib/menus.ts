@@ -6,7 +6,7 @@ import { accountStore } from '$lib/stores/accounts.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 import { folderDialog } from '$lib/stores/folderDialog.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
-import { messageFlagsStore, TAG_COLOR_PRESETS } from '$lib/stores/messageFlags.svelte';
+import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { syncStore } from '$lib/stores/sync.svelte';
 import { tagPopover } from '$lib/stores/tagPopover.svelte';
@@ -16,8 +16,10 @@ import { reportItems, respond } from '$lib/messageActions';
 import { isGmailSystem, isLocked, leafName } from '$lib/folderActions';
 import { SOFT_COLORS } from '$lib/avatars';
 
-/** Folder icon colours: the tag palette plus a couple of brighter ones. */
-export const FOLDER_COLORS = [...TAG_COLOR_PRESETS, '#e0b341', '#5b8def'];
+/** Folder icon colours: muted ones that suit the themes, plus a couple of brighter ones. */
+export const FOLDER_COLORS = [
+  '#c8a882', '#7ba7cc', '#6aa876', '#c99a4b', '#d4614e', '#9b7eb8', '#7ab8b0', '#b87a9a', '#e0b341', '#5b8def',
+];
 
 async function markRead(accountId: string, folderId: string) {
   try {

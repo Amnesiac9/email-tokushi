@@ -392,6 +392,11 @@ pub trait MailProvider: Send + Sync {
         Ok(())
     }
 
+    /// Change a tag's colour in the account's tag list (adding it if it's missing).
+    async fn update_tag_definition(&self, _tag: &TagDefinition) -> Result<()> {
+        Ok(())
+    }
+
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
 
     /// Remove the server copy of a local draft (sent or discarded).

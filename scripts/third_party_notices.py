@@ -8,6 +8,9 @@ Where a package offers a choice ("MIT OR Apache-2.0") one license is
 picked (see PREFERENCE).  Each license text is taken from the package's
 own files; identical texts are listed once with every package using them.
 
+Also code copied into the repo (VENDORED), with the license file kept
+next to it.
+
 Run from the repo root:  python3 scripts/third_party_notices.py
 Exits non-zero if a package's license can't be found or isn't on ALLOWED.
 """
@@ -32,6 +35,12 @@ ALLOWED = {
 # First match wins when a package offers several.
 PREFERENCE = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSD-2-Clause", "ISC", "Zlib", "0BSD",
               "Unlicense", "CC0-1.0", "BSL-1.0", "MPL-2.0"]
+
+# Code copied into the repo: name, version, license, its license file.
+VENDORED = [
+    {"name": "bergamot-translator.js (Firefox's glue for the Bergamot translation engine)",
+     "version": "v0.6.0+eea6e5a8", "license": "MPL-2.0", "file": "public/bergamot/LICENSE"},
+]
 
 # How to recognise a license file's text.
 SIGNATURES = {
@@ -244,10 +253,18 @@ def render(title, groups, texts) -> list[str]:
     return out
 
 
+def vendored_packages():
+    for v in VENDORED:
+        path = ROOT / v["file"]
+        yield {"name": v["name"], "version": v["version"], "license": v["license"], "dir": path.parent,
+               "license_file": str(path), "authors": [], "url": ""}
+
+
 def main() -> int:
     problems: list[str] = []
     rust_groups, rust_texts = collect(rust_packages(), problems)
     npm_groups, npm_texts = collect(npm_packages(), problems)
+    vendored_groups, vendored_texts = collect(vendored_packages(), problems)
     if problems:
         print("License problems:", *problems, sep="\n  ", file=sys.stderr)
         return 1
@@ -265,6 +282,7 @@ def main() -> int:
     ]
     lines += render("Rust crates", rust_groups, rust_texts)
     lines += render("npm packages", npm_groups, npm_texts)
+    lines += render("Other included code", vendored_groups, vendored_texts)
     OUT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"Wrote {OUT.relative_to(ROOT)} ({count(rust_groups)} crates, {count(npm_groups)} npm packages)")
     return 0
