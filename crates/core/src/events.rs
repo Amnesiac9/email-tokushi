@@ -45,6 +45,8 @@ pub enum CoreEvent {
     Reminders { reminders: Vec<ReminderNotice> },
     /// A message in the outbox started sending, was sent, or failed.
     OutboxChanged { item: OutboxItem },
+    /// Translation models are downloading: `done` of `total` bytes.
+    TranslationDownload { done: u64, total: u64 },
 }
 
 /// A message announced by [`CoreEvent::NewMail`].

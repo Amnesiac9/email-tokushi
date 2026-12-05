@@ -48,33 +48,36 @@ pub fn renew_time_patch(value: &str) -> Value {
 
 // ── Categories ───────────────────────────────────────────────────────────────
 
-/// Outlook's category colour presets (approximate on-screen colours).
+/// Outlook's category colours, preset0–preset24, as Outlook 365 and the new
+/// Outlook draw them (names from Outlook's colour picker; Graph's own names
+/// differ for some, e.g. preset2 "Brown").  `src/lib/tagColors.ts` lists the
+/// same colours for the tag picker: keep them in step.
 const CATEGORY_PRESETS: [(&str, &str); 25] = [
-    ("preset0", "#e74c4c"),  // red
-    ("preset1", "#f0923a"),  // orange
-    ("preset2", "#a8714d"),  // brown
-    ("preset3", "#e6c84a"),  // yellow
-    ("preset4", "#5bb05f"),  // green
-    ("preset5", "#3fb3a8"),  // teal
-    ("preset6", "#8f9a45"),  // olive
-    ("preset7", "#4a90d9"),  // blue
-    ("preset8", "#9b6cc7"),  // purple
-    ("preset9", "#c8506e"),  // cranberry
-    ("preset10", "#8ea4b5"), // steel
-    ("preset11", "#52687a"), // dark steel
-    ("preset12", "#a3a3a3"), // gray
-    ("preset13", "#6e6e6e"), // dark gray
-    ("preset14", "#3a3a3a"), // black
-    ("preset15", "#9e2a2a"), // dark red
-    ("preset16", "#b8641c"), // dark orange
-    ("preset17", "#6b4429"), // dark brown
-    ("preset18", "#a8901e"), // dark yellow
-    ("preset19", "#2f7a3f"), // dark green
-    ("preset20", "#1f7a70"), // dark teal
-    ("preset21", "#5e6b2a"), // dark olive
-    ("preset22", "#2b5a99"), // dark blue
-    ("preset23", "#62408a"), // dark purple
-    ("preset24", "#8a2c49"), // dark cranberry
+    ("preset0", "#dc626d"),  // Red
+    ("preset1", "#e8825d"),  // Orange
+    ("preset2", "#ffcd8f"),  // Peach
+    ("preset3", "#fdee65"),  // Yellow
+    ("preset4", "#52ce90"),  // Light green
+    ("preset5", "#57d2da"),  // Light teal
+    ("preset6", "#b6d767"),  // Lime green
+    ("preset7", "#5ca9e5"),  // Blue
+    ("preset8", "#b1aaeb"),  // Lavender
+    ("preset9", "#ee5fb7"),  // Magenta
+    ("preset10", "#c5ced1"), // Light gray
+    ("preset11", "#4497a9"), // Steel
+    ("preset12", "#c3c5bb"), // Warm gray
+    ("preset13", "#9fadb1"), // Gray
+    ("preset14", "#8f8f8f"), // Dark gray
+    ("preset15", "#ac4e5e"), // Dark red
+    ("preset16", "#df8e64"), // Dark orange
+    ("preset17", "#bc8f6f"), // Brown
+    ("preset18", "#dac257"), // Gold
+    ("preset19", "#4ca64c"), // Dark green
+    ("preset20", "#4bb4b7"), // Teal
+    ("preset21", "#85b44c"), // Green
+    ("preset22", "#4179a3"), // Navy blue
+    ("preset23", "#a589cb"), // Dark purple
+    ("preset24", "#c34e98"), // Dark pink
 ];
 
 pub fn preset_to_hex(preset: &str) -> Option<String> {
@@ -105,6 +108,8 @@ pub fn hex_to_preset(hex: &str) -> &'static str {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutlookCategory {
+    #[serde(default)]
+    pub id:           String,
     pub display_name: String,
     pub color:        Option<String>,
 }
@@ -386,11 +391,18 @@ mod tests {
 
     #[test]
     fn category_colours_round_trip() {
-        assert_eq!(preset_to_hex("preset7").as_deref(), Some("#4a90d9"));
+        assert_eq!(preset_to_hex("preset7").as_deref(), Some("#5ca9e5"));
+        assert_eq!(preset_to_hex("Preset24").as_deref(), Some("#c34e98"));
         assert_eq!(preset_to_hex("none"), None);
-        assert_eq!(hex_to_preset("#4a90d9"), "preset7");
+        for i in 0..25 {
+            let preset = format!("preset{i}");
+            assert_eq!(hex_to_preset(&preset_to_hex(&preset).unwrap()), preset);
+        }
+        assert_eq!(hex_to_preset("#5CA9E5"), "preset7");
+        // Colours saved by earlier versions find their category.
+        assert_eq!(hex_to_preset("#e74c4c"), "preset0", "old red");
+        assert_eq!(hex_to_preset("#4a90d9"), "preset7", "old blue");
         assert_eq!(hex_to_preset("#d4614e"), "preset0", "Tokushi coral → red");
-        assert_eq!(hex_to_preset("#6aa876"), "preset4", "Tokushi sage → green");
         assert_eq!(hex_to_preset("bad"), "preset0");
     }
 

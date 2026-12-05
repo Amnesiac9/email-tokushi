@@ -25,8 +25,10 @@ use tokushi_core::store::Store;
 use tokushi_core::{ApiError, MailService};
 
 pub struct AppState {
-    pub service: Arc<MailService>,
-    pub flows:   oauth::PendingFlows,
+    pub service:      Arc<MailService>,
+    pub flows:        oauth::PendingFlows,
+    /// Translation engine and models (`translations/` in the data folder).
+    pub translations: tokushi_translate::Translations,
 }
 
 /// Commands and types exported to TypeScript.
@@ -99,6 +101,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             set_message_tags,
             list_tag_definitions,
             create_tag_definition,
+            update_tag_definition,
             list_calendars,
             list_calendar_events,
             sync_calendars,
@@ -117,6 +120,10 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             create_calendar,
             rename_calendar,
             delete_calendar,
+            detect_language,
+            prepare_translation,
+            list_translation_languages,
+            delete_translation_language,
             set_window_behavior,
             window_support,
             set_window_theme,
@@ -183,6 +190,7 @@ pub fn run() {
             tray::on_window_event(window, event);
         })
         .invoke_handler(specta.invoke_handler())
+        .register_asynchronous_uri_scheme_protocol(TRANSLATIONS_SCHEME, serve_translation_file)
         .setup(move |app| {
             specta.mount_events(app);
             // Only the primary instance gets here (a second process started
@@ -202,7 +210,8 @@ pub fn run() {
             ));
             // Settle what the last run left mid-send before the UI can list it.
             let waiting = tauri::async_runtime::block_on(service.recover_outbox());
-            app.manage(AppState { service: service.clone(), flows: Default::default() });
+            let translations = tokushi_translate::Translations::new(app.path().app_data_dir()?.join("translations"));
+            app.manage(AppState { service: service.clone(), flows: Default::default(), translations });
             tauri::async_runtime::spawn(async move {
                 service.start().await;
                 service.resume_outbox(waiting);
@@ -224,6 +233,61 @@ pub fn run() {
         })
         .run(context())
         .expect("error while running Tokushi");
+}
+
+/// The scheme the translation engine (a worker in the webview) reads its
+/// files through: `src/lib/api` builds the URLs with `convertFileSrc`.
+const TRANSLATIONS_SCHEME: &str = "tokushi-translations";
+
+/// Serve a downloaded translation file (the path `prepare_translation` gave).
+fn serve_translation_file(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let app = ctx.app_handle().clone();
+    let path = percent_decode(request.uri().path().trim_start_matches('/'));
+    tauri::async_runtime::spawn(async move {
+        let read = match app.try_state::<AppState>() {
+            Some(state) => state.translations.read(&path).await,
+            None => Err(ApiError::not_found("starting up")),
+        };
+        let builder = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+        let response = match read {
+            Ok(bytes) => {
+                let kind = if path.ends_with(".wasm") { "application/wasm" } else { "application/octet-stream" };
+                builder.status(200).header("Content-Type", kind).body(bytes)
+            }
+            Err(e) => {
+                tracing::warn!("translation file {path}: {e}");
+                builder.status(404).body(Vec::new())
+            }
+        };
+        match response {
+            Ok(r) => responder.respond(r),
+            Err(e) => tracing::warn!("translation file {path}: {e}"),
+        }
+    });
+}
+
+/// `models%2Ffr-en%2Fvocab.fren.spm` → `models/fr-en/vocab.fren.spm`.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The app's config.  Dev builds (debug: `npm run tauri dev`, `cargo run`)
@@ -318,5 +382,13 @@ mod tests {
     #[test]
     fn export_bindings() {
         super::export_bindings().unwrap();
+    }
+
+    #[test]
+    fn decodes_translation_paths() {
+        assert_eq!(super::percent_decode("models%2Ffr-en%2Fvocab.fren.spm"), "models/fr-en/vocab.fren.spm");
+        assert_eq!(super::percent_decode("engine/x.wasm"), "engine/x.wasm");
+        assert_eq!(super::percent_decode("a%2"), "a%2");
+        assert_eq!(super::percent_decode("a%zz"), "a%zz");
     }
 }

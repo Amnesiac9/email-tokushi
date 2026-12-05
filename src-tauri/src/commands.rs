@@ -14,9 +14,11 @@ use tokushi_core::types::{
     MessageQuery, MessageSummary, MessageTags, NewPasswordAccount, OutboxItem, OutgoingInput, PersonResult, ReportKind, SearchRequest,
     SearchResults, SyncStatus, TagDefinition, TrashedDraft,
 };
+use tokushi_core::events::{CoreEvent, EventSink};
 use tokushi_core::ApiError;
+use tokushi_translate::{DownloadedLanguage, TranslationFiles};
 
-use crate::{dropped, files, oauth, tray, AppState};
+use crate::{dropped, events, files, oauth, tray, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -658,6 +660,13 @@ pub async fn create_tag_definition(state: State<'_, AppState>, account_id: Strin
     state.service.create_tag_definition(&account_id, tag).await
 }
 
+/// Change a tag's colour (Outlook: the category's colour, for every app).
+#[tauri::command]
+#[specta::specta]
+pub async fn update_tag_definition(state: State<'_, AppState>, account_id: String, tag: TagDefinition) -> Res<()> {
+    state.service.update_tag_definition(&account_id, tag).await
+}
+
 /// Open an http(s) link in the default browser (e.g. "create an app password").
 #[tauri::command]
 #[specta::specta]
@@ -669,6 +678,40 @@ pub async fn open_link(app: AppHandle, url: String) -> Res<()> {
     app.opener()
         .open_url(&url, None::<&str>)
         .map_err(|e| ApiError::new(tokushi_core::ErrorKind::Other, format!("Couldn't open the browser: {e}")))
+}
+
+// ── Translation ──────────────────────────────────────────────────────────────
+
+/// The language `text` is written in (`fr`, `zh-Hant`), when it's clear.
+#[tauri::command]
+#[specta::specta]
+pub async fn detect_language(text: String) -> Option<String> {
+    tokushi_translate::detect(&text)
+}
+
+/// The engine and models to translate `from` → `to`, downloaded from
+/// Mozilla the first time (progress: `translation_download` events).  The
+/// webview reads the files through the `tokushi-translations` scheme.
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_translation(app: AppHandle, state: State<'_, AppState>, from: String, to: String) -> Res<TranslationFiles> {
+    let events = events::TauriEvents(app);
+    let progress = move |done, total| events.emit(CoreEvent::TranslationDownload { done, total });
+    state.translations.prepare(&from, &to, &progress).await
+}
+
+/// Languages whose models are downloaded, and their size.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_translation_languages(state: State<'_, AppState>) -> Res<Vec<DownloadedLanguage>> {
+    state.translations.downloaded().await
+}
+
+/// Delete a language's models, or (no language) everything downloaded for translation.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_translation_language(state: State<'_, AppState>, language: Option<String>) -> Res<()> {
+    state.translations.delete(language.as_deref()).await
 }
 
 // ── Window and tray ──────────────────────────────────────────────────────────

@@ -157,6 +157,8 @@ export const commands = {
 	listTagDefinitions: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<TagDefinition[]>("list_tag_definitions", { accountId }, options),
 	/**  Add a tag to the account's server-side tag list (best effort). */
 	createTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("create_tag_definition", { accountId, tag }, options),
+	/**  Change a tag's colour (Outlook: the category's colour, for every app). */
+	updateTagDefinition: (accountId: string, tag: TagDefinition, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_tag_definition", { accountId, tag }, options),
 	/**  Every account's calendars. */
 	listCalendars: (options?: InvokeOptions) => __TAURI_INVOKE<Calendar[]>("list_calendars", undefined, options),
 	/**  Cached events overlapping `[from, to)` (RFC 3339) in every calendar. */
@@ -191,6 +193,18 @@ export const commands = {
 	createCalendar: (accountId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Calendar>("create_calendar", { accountId, name }, options),
 	renameCalendar: (accountId: string, calendarId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_calendar", { accountId, calendarId, name }, options),
 	deleteCalendar: (accountId: string, calendarId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_calendar", { accountId, calendarId }, options),
+	/**  The language `text` is written in (`fr`, `zh-Hant`), when it's clear. */
+	detectLanguage: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("detect_language", { text }, options),
+	/**
+	 *  The engine and models to translate `from` → `to`, downloaded from
+	 *  Mozilla the first time (progress: `translation_download` events).  The
+	 *  webview reads the files through the `tokushi-translations` scheme.
+	 */
+	prepareTranslation: (from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<TranslationFiles>("prepare_translation", { from, to }, options),
+	/**  Languages whose models are downloaded, and their size. */
+	listTranslationLanguages: (options?: InvokeOptions) => __TAURI_INVOKE<DownloadedLanguage[]>("list_translation_languages", undefined, options),
+	/**  Delete a language's models, or (no language) everything downloaded for translation. */
+	deleteTranslationLanguage: (language: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_translation_language", { language }, options),
 	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
@@ -376,7 +390,9 @@ export type CoreEvent =
 /**  Event reminders came due (each once). */
 { type: "reminders"; reminders: ReminderNotice[] } | 
 /**  A message in the outbox started sending, was sent, or failed. */
-{ type: "outbox_changed"; item: OutboxItem };
+{ type: "outbox_changed"; item: OutboxItem } | 
+/**  Translation models are downloading: `done` of `total` bytes. */
+{ type: "translation_download"; done: number; total: number };
 
 export type DayOfWeek = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 
@@ -396,6 +412,12 @@ export type DeletedMessage = {
 	 */
 	message_id: number | null,
 	internet_message_id: string | null,
+};
+
+/**  Models kept for a language (both directions, to and from English). */
+export type DownloadedLanguage = {
+	language: string,
+	bytes: number,
 };
 
 export type Draft = {
@@ -668,6 +690,19 @@ export type MessageTags = {
 	message_id: number,
 	/**  In the order applied; last = most recent. */
 	tags: string[],
+};
+
+/**  One language pair's model. */
+export type ModelFiles = {
+	from: string,
+	to: string,
+	model: string,
+	/**  The shortlist (speeds up translation); some models have none. */
+	lex: string | null,
+	/**  One shared vocabulary, or the source language's then the target's. */
+	vocab: string[],
+	/**  How the model is quantised, for the engine's `gemm-precision`. */
+	precision: string,
 };
 
 /**  A message announced by [`CoreEvent::NewMail`]. */
@@ -973,6 +1008,17 @@ export type TagDefinition = {
 	name: string,
 	/**  `#rrggbb`, or `None` when the server has no colour for it. */
 	color: string | null,
+};
+
+/**
+ *  What the engine loads to translate from one language to another.  Paths
+ *  are relative to the store; the app serves them (`Translations::read`).
+ */
+export type TranslationFiles = {
+	/**  The engine (WebAssembly). */
+	engine: string,
+	/**  One model, or two through English (French → English → German). */
+	models: ModelFiles[],
 };
 
 /**  A draft deleted with `MailService::trash_draft`, for `restore_draft`. */

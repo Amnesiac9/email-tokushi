@@ -8,7 +8,10 @@
 
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { messageFlagsStore, TAG_COLOR_PRESETS, type TagDef } from '$lib/stores/messageFlags.svelte';
+  import { messageFlagsStore, type TagDef } from '$lib/stores/messageFlags.svelte';
+  import { accountStore } from '$lib/stores/accounts.svelte';
+  import { DEFAULT_TAG_COLOR, tagColorName } from '$lib/tagColors';
+  import TagColorGrid from './TagColorGrid.svelte';
 
   let {
     targets,
@@ -26,7 +29,9 @@
   } = $props();
 
   let query         = $state('');
-  let selectedColor = $state(TAG_COLOR_PRESETS[0]);
+  let selectedColor = $state(DEFAULT_TAG_COLOR);
+  /** The tag whose colour is being changed (its palette shows under it). */
+  let editing       = $state<string | null>(null);
   let inputEl       = $state<HTMLInputElement | null>(null);
 
   // Below the anchor button, right edges lined up, or at the point (fixed,
@@ -50,6 +55,18 @@
 
   // svelte-ignore state_referenced_locally (the messages it opened for)
   const accounts = [...new Set(targets.map(t => t.accountId))];
+
+  /** Any colour, not just Outlook's: only when no account's tags are Outlook categories. */
+  const customColors = $derived(accounts.every(a => accountStore.accounts.find(x => x.id === a)?.provider !== 'outlook'));
+
+  /** Change a tag's colour in each of the accounts that has it. */
+  function setColor(name: string, color: string) {
+    for (const a of accounts) messageFlagsStore.setTagColor(a, name, color);
+    editing = null;
+    inputEl?.focus();
+  }
+
+  const colorTitle = (color: string) => `${tagColorName(color) ?? color}: click to change`;
 
   /** The accounts' tags (one entry per name; the first account's colour). */
   const tagDefs = $derived.by(() => {
@@ -101,7 +118,7 @@
       for (const t of targets) messageFlagsStore.removeTag(t.id, name);
       return;
     }
-    const color = tagDefs.find(d => d.name === name)?.color ?? TAG_COLOR_PRESETS[0];
+    const color = tagDefs.find(d => d.name === name)?.color ?? DEFAULT_TAG_COLOR;
     for (const t of targets) {
       // (Adds the tag to an account's list that doesn't have it yet.)
       if (!messageFlagsStore.getFlags(t.id).tags.includes(name)) messageFlagsStore.createAndAddTag(t.accountId, t.id, name, color);
@@ -113,12 +130,16 @@
     if (!name) return;
     for (const t of targets) messageFlagsStore.createAndAddTag(t.accountId, t.id, name, selectedColor);
     query         = '';
-    selectedColor = TAG_COLOR_PRESETS[0];
+    selectedColor = DEFAULT_TAG_COLOR;
     inputEl?.focus();
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') { onclose(); return; }
+    if (e.key === 'Escape') {
+      if (editing) editing = null;
+      else onclose();
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
       // Only for a search: the first row may be a tag it has, to take off.
@@ -137,7 +158,8 @@
     // The button that opened it toggles it (closing it here would let its
     // click open it again).
     if (anchorEl?.contains(target)) return;
-    if (!target.closest('.tag-popover')) {
+    // The custom colour picker opened from here.
+    if (!target.closest('.tag-popover') && !target.closest('.color-picker')) {
       onclose();
     }
   }
@@ -179,27 +201,43 @@
       {#each filteredDefs as def, i (def.name)}
         {@const n = countWith(def.name)}
         {@const applied = n > 0 && n === targets.length}
-        <button
-          class="tag-option"
-          class:applied
-          class:partial={n > 0 && !applied}
-          title={n > 0 && !applied ? `On ${n} of ${targets.length}: click to add it to all` : undefined}
-          class:last-applied={i === appliedCount - 1 && i < filteredDefs.length - 1}
-          onclick={() => toggleTag(def.name)}
-          type="button"
-        >
-          <span class="tag-color-dot" style="background:{def.color}; box-shadow: 0 0 0 1px {def.color}44"></span>
-          <span class="tag-label">{def.name}</span>
-          {#if applied}
-            <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"/>
-            </svg>
-          {:else if n > 0}
-            <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-              <line x1="6" y1="12" x2="18" y2="12"/>
-            </svg>
-          {/if}
-        </button>
+        <div class="tag-row" class:last-applied={i === appliedCount - 1 && i < filteredDefs.length - 1}>
+          <button
+            class="tag-color-btn"
+            class:open={editing === def.name}
+            title={colorTitle(def.color)}
+            aria-label="Change the color of {def.name}"
+            aria-expanded={editing === def.name}
+            type="button"
+            onclick={() => { editing = editing === def.name ? null : def.name; }}
+          >
+            <span class="tag-color-dot" style="background:{def.color}; box-shadow: 0 0 0 1px {def.color}44"></span>
+          </button>
+          <button
+            class="tag-option"
+            class:applied
+            class:partial={n > 0 && !applied}
+            title={n > 0 && !applied ? `On ${n} of ${targets.length}: click to add it to all` : undefined}
+            onclick={() => toggleTag(def.name)}
+            type="button"
+          >
+            <span class="tag-label">{def.name}</span>
+            {#if applied}
+              <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            {:else if n > 0}
+              <svg class="tag-check" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                <line x1="6" y1="12" x2="18" y2="12"/>
+              </svg>
+            {/if}
+          </button>
+        </div>
+        {#if editing === def.name}
+          <div class="tag-edit">
+            <TagColorGrid selected={def.color} custom={customColors} onpick={(color) => setColor(def.name, color)} />
+          </div>
+        {/if}
       {/each}
     </div>
   {:else if !showCreate}
@@ -211,25 +249,8 @@
     <div class="tag-create-section">
       <!-- Color picker row -->
       <div class="color-picker-row">
-        <span class="color-picker-label">Color</span>
-        <div class="color-swatches">
-          {#each TAG_COLOR_PRESETS as color (color)}
-            <button
-              class="color-swatch"
-              class:selected={selectedColor === color}
-              style="background: {color}"
-              onclick={(e) => { e.stopPropagation(); selectedColor = color; }}
-              type="button"
-              title={color}
-            >
-              {#if selectedColor === color}
-                <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="20 6 9 17 4 12"/>
-                </svg>
-              {/if}
-            </button>
-          {/each}
-        </div>
+        <span class="color-picker-label">Color{#if tagColorName(selectedColor)}: {tagColorName(selectedColor)}{/if}</span>
+        <TagColorGrid selected={selectedColor} custom={customColors} onpick={(color) => { selectedColor = color; inputEl?.focus(); }} />
       </div>
 
       <!-- Create button -->
@@ -289,12 +310,50 @@
     padding: 3px 0;
   }
 
+  .tag-row {
+    display: flex;
+    align-items: center;
+  }
+
+  .tag-row:hover { background: var(--bg-surface); }
+
+  /* The message's tags are listed first; a line under them. */
+  .tag-row.last-applied {
+    margin-bottom: 4px;
+    box-shadow: 0 4px 0 -3px var(--border-subtle);
+  }
+
+  .tag-color-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-left: 5px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .tag-color-btn:hover .tag-color-dot,
+  .tag-color-btn.open .tag-color-dot { transform: scale(1.35); }
+
+  .tag-color-btn .tag-color-dot { transition: transform 80ms; }
+
+  .tag-edit {
+    padding: 4px 10px 8px 28px;
+  }
+
   .tag-option {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 100%;
-    padding: 5px 10px;
+    flex: 1;
+    min-width: 0;
+    padding: 5px 10px 5px 3px;
     background: none;
     border: none;
     cursor: pointer;
@@ -306,14 +365,7 @@
   }
 
   .tag-option:hover {
-    background: var(--bg-surface);
     color: var(--text-primary);
-  }
-
-  /* The message's tags are listed first; a line under them. */
-  .tag-option.last-applied {
-    margin-bottom: 4px;
-    box-shadow: 0 4px 0 -3px var(--border-subtle);
   }
 
   .tag-option.applied,
@@ -356,8 +408,8 @@
 
   .color-picker-row {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 5px;
     padding: 2px 10px 6px;
   }
 
@@ -365,35 +417,6 @@
     font-size: var(--text-xs);
     color: var(--text-tertiary);
     flex-shrink: 0;
-  }
-
-  .color-swatches {
-    display: flex;
-    gap: 5px;
-    flex-wrap: wrap;
-  }
-
-  .color-swatch {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: none;
-    cursor: pointer;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 80ms, box-shadow 80ms;
-    flex-shrink: 0;
-  }
-
-  .color-swatch:hover {
-    transform: scale(1.2);
-  }
-
-  .color-swatch.selected {
-    box-shadow: 0 0 0 2px var(--bg-overlay), 0 0 0 3px currentColor;
-    outline: none;
   }
 
   .tag-create-btn {

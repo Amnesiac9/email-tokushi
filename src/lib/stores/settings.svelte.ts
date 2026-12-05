@@ -94,6 +94,16 @@ export interface GeneralSettings {
   autoUpdate:            boolean;
   /** Typing an emoticon such as :) in the editor puts in its emoji (🙂). */
   autoEmoji:             boolean;
+  /**
+   * A message in another language: offer to translate it (a bar above it),
+   * translate it as it opens, or do nothing.  Translation runs on this
+   * computer (src/lib/translate).
+   */
+  translateMode:         'ask' | 'always' | 'off';
+  /** The language messages are translated into ('' = the system's). */
+  translateTo:           string;
+  /** Languages never offered for translation (model codes: 'fr', 'zh-Hant'). */
+  neverTranslate:        string[];
 }
 
 export interface AccountSettings {
@@ -157,6 +167,9 @@ const DEFAULTS: StorageShape = {
     minimizeToTray:       false,
     autoUpdate:           true,
     autoEmoji:            true,
+    translateMode:        'ask',
+    translateTo:          '',
+    neverTranslate:       [],
   },
   accounts: {},
 };
