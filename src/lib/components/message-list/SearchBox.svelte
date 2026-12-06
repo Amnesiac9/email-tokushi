@@ -279,7 +279,8 @@
     padding: 0 8px 0 9px;
     border: 1px solid var(--border-muted);
     border-radius: 6px;
-    background: var(--bg-inset);
+    /* A shade under the list's header (as the calendar's field is under its own). */
+    background: var(--bg-elevated);
   }
   .search-box.in-header .search-row:focus-within {
     border-color: var(--accent-border);
