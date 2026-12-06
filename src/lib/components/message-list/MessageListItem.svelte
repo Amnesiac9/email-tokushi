@@ -146,6 +146,7 @@
   class:avatars={settingsStore.general.senderAvatars}
   class:wide
   style:--preview-lines={settingsStore.general.previewLines}
+  style:--time-w={settingsStore.general.dateFormat === 'absolute' ? '17ch' : '12.5ch'}
   role="button"
   tabindex="0"
   {onclick}
@@ -255,7 +256,12 @@
       {/if}
     </button>
 
-    {#if hasDraft}
+    {#if wide}
+      <!-- One line per message: every mark has its own slot, shown or not, so they line up row to row. -->
+      <span class="msg-slot msg-draft-mark" title={hasDraft ? 'Draft reply in progress' : undefined}>
+        {#if hasDraft}<Icon name="draft" size={11} />{/if}
+      </span>
+    {:else if hasDraft}
       <span class="msg-draft-badge" title="Draft reply in progress">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -264,13 +270,15 @@
         Draft
       </span>
     {/if}
-    {#if message.response}
-      <span class="msg-response" title={responseLabel(message.response)}>
-        <Icon name={message.response.kind === 'forwarded' ? 'forward' : 'reply'} size={11} />
+    {#if message.response || wide}
+      <span class="msg-slot msg-response" title={message.response ? responseLabel(message.response) : undefined}>
+        {#if message.response}<Icon name={message.response.kind === 'forwarded' ? 'forward' : 'reply'} size={11} />{/if}
       </span>
     {/if}
-    {#if message.has_attachments}
-      <span class="msg-attachment" title="Has attachments"><Icon name="paperclip" size={11} /></span>
+    {#if message.has_attachments || wide}
+      <span class="msg-slot msg-attachment" title={message.has_attachments ? 'Has attachments' : undefined}>
+        {#if message.has_attachments}<Icon name="paperclip" size={11} />{/if}
+      </span>
     {/if}
     <span class="msg-time" title={new Date(message.date).toLocaleString()}>{dateLabel}</span>
   </div>
@@ -444,6 +452,19 @@
   }
   .msg-item.wide .msg-time-group,
   .msg-item.wide.avatars .msg-time-group { grid-column: 5; grid-row: 1; }
+  .msg-item.wide .msg-slot {
+    width: 16px;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .msg-item.wide .msg-draft-mark { display: inline-flex; color: var(--accent); }
+  /* Wide enough for the longest usual label ("Wed 12:59 PM"), right-aligned. */
+  .msg-item.wide .msg-time {
+    min-width: var(--time-w);
+    margin-left: 4px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
   .msg-item.wide .msg-files,
   .msg-item.wide.avatars .msg-files { grid-column: 3 / 6; grid-row: 2; }
 
