@@ -163,14 +163,14 @@
     <AccountSidebar />
   </aside>
 
-  <PaneResizer onDrag={(d) => uiStore.resizeSidebar(d)} />
+  <PaneResizer onDrag={(d) => uiStore.resizeSidebar(d)} onReset={() => uiStore.resetSidebar()} />
 
   <section class="pane pane-list" class:collapsed={uiStore.listCollapsed && !uiStore.listOnly} inert={uiStore.mode !== 'mail' || overList}>
     <MessageList />
   </section>
 
   {#if !uiStore.listOnly}
-    <PaneResizer onDrag={(d) => uiStore.resizeList(d)} />
+    <PaneResizer onDrag={(d) => uiStore.resizeList(d)} onReset={() => uiStore.resetList()} />
   {/if}
 
   <main class="pane pane-viewer" inert={uiStore.mode !== 'mail' || (uiStore.listOnly && !overList)}>

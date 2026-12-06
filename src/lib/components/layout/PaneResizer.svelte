@@ -1,9 +1,12 @@
 <script lang="ts">
   let {
     onDrag,
+    onReset,
     direction = 'horizontal',
   }: {
     onDrag: (delta: number) => void;
+    /** Double-click: back to the default size. */
+    onReset?: () => void;
     direction?: 'horizontal' | 'vertical';
   } = $props();
 
@@ -36,6 +39,8 @@
   class:dragging
   role="separator"
   aria-orientation={direction === 'vertical' ? 'horizontal' : 'vertical'}
+  title={onReset ? 'Drag to resize, double-click to reset' : undefined}
+  ondblclick={onReset}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}

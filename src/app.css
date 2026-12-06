@@ -511,8 +511,9 @@ html, body {
 
 .message-list-header {
   padding: 8px 8px 8px 14px;
-  /* Same height as the sidebar and calendar headers. */
+  /* Same height and tone as the sidebar and calendar headers. */
   min-height: 48px;
+  background: var(--bg-base);
   gap: 8px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-sm);

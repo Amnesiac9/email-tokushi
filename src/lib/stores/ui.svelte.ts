@@ -9,6 +9,10 @@ interface ListPrefs {
   collapsedGroups: string[];
 }
 
+/** Default widths of the mail sidebar and message list (double-clicking their edge goes back to them). */
+const SIDEBAR_WIDTH = 240;
+const LIST_WIDTH = 320;
+
 /** Mail or Calendar (the switcher in the sidebar header, Ctrl+1 / Ctrl+2). */
 export type AppMode = 'mail' | 'calendar';
 
@@ -41,8 +45,8 @@ class UIStore {
   }
 
   /** The mail sidebar starts as wide as the calendar's (CalendarPage, 240px). */
-  sidebarWidth = $state(240);
-  listWidth = $state(320);
+  sidebarWidth = $state(SIDEBAR_WIDTH);
+  listWidth = $state(LIST_WIDTH);
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);
 
@@ -80,6 +84,15 @@ class UIStore {
 
   resizeList(delta: number) {
     this.listWidth = Math.max(260, Math.min(480, this.listWidth + delta));
+  }
+
+  /** Double-clicking a pane's edge: its default width. */
+  resetSidebar() {
+    this.sidebarWidth = SIDEBAR_WIDTH;
+  }
+
+  resetList() {
+    this.listWidth = LIST_WIDTH;
   }
 
   toggleSidebar() {
