@@ -5,6 +5,7 @@ import { SvelteSet } from 'svelte/reactivity';
 import { api, type Calendar, type CalendarEvent, type CalendarStatus } from '$lib/api';
 import { addDays, startOfDay, stepAnchor, viewDays, type CalendarView } from '$lib/calendar/dates';
 import { readPref, writePref } from '$lib/stores/persist';
+import { NO_FILTER, filterActive as filtering, matchesFilter, type EventFilter } from '$lib/calendar/filter';
 
 export const PREF_CALENDAR = 'calendar_prefs';
 
@@ -70,7 +71,27 @@ class CalendarStore {
   /** The days on screen. */
   days = $derived(viewDays(this.view, this.anchor));
 
-  visibleEvents = $derived(this.events.filter(e => !this.hidden.has(eventCalendarKey(e))));
+  /** What the header's filter lets through (for this session). */
+  filter = $state<EventFilter>(NO_FILTER);
+  filterActive = $derived(filtering(this.filter));
+
+  visibleEvents = $derived(this.events.filter(e => !this.hidden.has(eventCalendarKey(e)) && matchesFilter(e, this.filter)));
+
+  /** Categories to filter by: those of the shown calendars' loaded events, and any already checked. */
+  categoriesInView = $derived(
+    [...new Set([
+      ...this.events.filter(e => !this.hidden.has(eventCalendarKey(e))).flatMap(e => e.categories),
+      ...this.filter.categories,
+    ])].sort((a, b) => a.localeCompare(b)),
+  );
+
+  // ── Search (the header's search box; results take the grid's place) ──────
+  searchText    = $state('');
+  /** The results show (closed when one is opened; the words stay in the box). */
+  searchShown   = $state(false);
+  searchResults = $state<CalendarEvent[]>([]);
+  searchLoading = $state(false);
+  private searchToken = 0;
 
   private hydrated = false;
   private initialized = false;
@@ -257,6 +278,49 @@ class CalendarStore {
   /** Change a loaded event in place (a drag shows at once; the server catches up). */
   patchEvent(id: number, change: Partial<CalendarEvent>) {
     this.events = this.events.map(e => (e.id === id ? { ...e, ...change } : e));
+  }
+
+  // ── Filter ────────────────────────────────────────────────────────────────
+
+  /** Check or uncheck one choice of a filter section. */
+  toggleFilter<K extends keyof EventFilter>(section: K, value: EventFilter[K][number]) {
+    const list = this.filter[section] as string[];
+    const next = list.includes(value) ? list.filter(v => v !== value) : [...list, value];
+    this.filter = { ...this.filter, [section]: next };
+    if (this.peek && !matchesFilter(this.peek.event, this.filter)) this.peek = null;
+  }
+
+  clearFilter() {
+    this.filter = NO_FILTER;
+  }
+
+  // ── Search ────────────────────────────────────────────────────────────────
+
+  /** Events with these words in any calendar, nearest to now first. */
+  async search(text: string) {
+    this.searchText = text;
+    const token = ++this.searchToken;
+    const words = text.trim();
+    if (!words) {
+      this.searchShown = false;
+      this.searchResults = [];
+      this.searchLoading = false;
+      return;
+    }
+    this.searchShown = true;
+    this.searchLoading = true;
+    try {
+      const results = await api.searchEvents([], words, 100);
+      if (token === this.searchToken) this.searchResults = results;
+    } catch (e) {
+      console.error('Event search failed:', e);
+    } finally {
+      if (token === this.searchToken) this.searchLoading = false;
+    }
+  }
+
+  clearSearch() {
+    this.search('');
   }
 
   // ── Peek ──────────────────────────────────────────────────────────────────

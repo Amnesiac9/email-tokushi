@@ -9,8 +9,9 @@
   import InviteBar from './InviteBar.svelte';
   import TranslateBar from './TranslateBar.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { reportItems } from '$lib/messageActions';
-  import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import SelectionActions from './SelectionActions.svelte';
+  import { uiStore } from '$lib/stores/ui.svelte';
+  import { adjacentRow, backToList, openAdjacent } from '$lib/readingView';
   import DraftTabs from '$lib/components/compose/DraftTabs.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
@@ -22,15 +23,6 @@
   import { openDraft } from '$lib/draftActions';
   import type { Draft } from '$lib/stores/draft.svelte';
   import type { MessageSummary } from '$lib/api';
-
-  /** Report junk / phishing (or Not junk) for the selected rows. */
-  function openReportMenu(e: MouseEvent) {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    contextMenu.open(
-      new MouseEvent('contextmenu', { clientX: rect.left, clientY: rect.bottom + 4 }),
-      reportItems(messageStore.selectedIds()),
-    );
-  }
 
   // ── Full-pane new-email compose ───────────────────────────────────────────────
   /** True when the active draft is a brand-new email (not a reply). */
@@ -151,6 +143,34 @@
 </script>
 
 <div style="display:flex;flex-direction:column;height:100%;overflow:hidden">
+  <!-- Reading pane set to Fill: the message is open over the list. -->
+  {#if uiStore.listOnly && !isNewEmailCompose && !messageStore.multiSelected && messageStore.selectedMessage}
+    {@const previous = adjacentRow(-1)}
+    {@const next = adjacentRow(1)}
+    <div class="reading-bar">
+      <button
+        type="button"
+        class="reading-btn"
+        title={uiStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+        aria-label={uiStore.sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+        onclick={() => uiStore.toggleSidebar()}
+      >
+        <Icon name="panelLeft" size={15} />
+      </button>
+      <button type="button" class="reading-back" title="Back to the list (Esc)" onclick={backToList}>
+        <Icon name="chevronLeft" size={14} />
+        <span>{messageStore.searching ? 'Search results' : folderStore.activeFolderName}</span>
+      </button>
+      <div class="reading-nav">
+        <button type="button" class="reading-btn" title="Previous message (Ctrl+,)" aria-label="Previous message" disabled={previous === null} onclick={() => openAdjacent(-1)}>
+          <Icon name="arrowUp" size={14} />
+        </button>
+        <button type="button" class="reading-btn" title="Next message (Ctrl+.)" aria-label="Next message" disabled={next === null} onclick={() => openAdjacent(1)}>
+          <Icon name="arrowDown" size={14} />
+        </button>
+      </div>
+    </div>
+  {/if}
   {#if isNewEmailCompose}
     <!-- Full-pane new email compose — message viewer is hidden entirely -->
     <div style="flex:1;overflow:hidden;display:flex;flex-direction:column;min-height:0">
@@ -166,26 +186,7 @@
         <path d="M7 4h12a2 2 0 0 1 2 2v10"/>
       </svg>
       <div class="multi-count">{messageStore.selection.size} messages selected</div>
-      <div class="multi-actions">
-        <button class="toolbar-btn" onclick={() => messageStore.setReadMany(messageStore.selectedIds(), true)}>
-          Mark as read
-        </button>
-        <button class="toolbar-btn" onclick={() => messageStore.setReadMany(messageStore.selectedIds(), false)}>
-          Mark as unread
-        </button>
-        <button class="toolbar-btn" onclick={openReportMenu}>
-          <Icon name="shield" size={13} />
-          <span>Report</span>
-        </button>
-        <button class="toolbar-btn toolbar-btn-delete" onclick={() => messageStore.removeSelected()} title="Delete (Del)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6h18"/>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
-            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-          </svg>
-          <span>Delete</span>
-        </button>
-      </div>
+      <SelectionActions />
       <button class="multi-clear" onclick={() => messageStore.collapseSelection()}>Clear selection (Esc)</button>
     </div>
   {:else if replyFullPane && draftStore.activeDraft}
@@ -385,6 +386,71 @@
 </div>
 
 <style>
+  .reading-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 48px;
+    padding: 8px 10px 8px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+  }
+
+  .reading-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 4px 8px 4px 4px;
+    border: none;
+    border-radius: 5px;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+  }
+
+  .reading-back span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .reading-back:hover { background: var(--bg-overlay); }
+
+  .reading-nav {
+    display: flex;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .reading-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .reading-btn:hover:not(:disabled) {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
+  }
+
+  .reading-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
   .images-bar {
     display: flex;
     align-items: center;
@@ -461,26 +527,6 @@
     flex-shrink: 0;
   }
 
-  .toolbar-btn {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border: 1px solid var(--border-subtle);
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: var(--text-xs);
-    cursor: pointer;
-    line-height: 1;
-    transition: background 0.1s, color 0.1s;
-  }
-
-  .toolbar-btn:hover {
-    background: var(--bg-hover, var(--bg-overlay));
-    color: var(--text-primary);
-  }
-
   .email-view-area {
     flex: 1 1 auto;
     min-height: 0;
@@ -512,11 +558,6 @@
     font-size: var(--text-md);
     font-weight: var(--weight-semibold);
     color: var(--text-primary);
-  }
-
-  .multi-actions {
-    display: flex;
-    gap: 6px;
   }
 
   .multi-clear {
@@ -564,10 +605,6 @@
   .theme-opt.active {
     background: var(--accent-dim);
     color: var(--accent);
-  }
-
-  .toolbar-btn-delete:hover {
-    color: var(--color-error, #d4614e);
   }
 
 

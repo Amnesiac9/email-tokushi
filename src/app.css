@@ -392,6 +392,10 @@ html, body {
   flex-direction: column;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .app-shell { transition: none; }
+}
+
 /* ─── Scrollbars ─────────────────────────────────────────────────────── */
 ::-webkit-scrollbar        { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track  { background: transparent; }
@@ -407,13 +411,34 @@ html, body {
   overflow: hidden;
   background: var(--bg-base);
   position: relative;
+  /* The sidebar (and list) slide open and shut; not while a pane is dragged wider. */
+  transition: grid-template-columns 200ms ease;
 }
+.app-shell:has(> .pane-resizer.dragging) { transition: none; }
 
 /* Mail / Calendar icons down the left edge (Settings → Appearance → Layout). */
 .app-shell.with-rail {
   --rail-w: 48px;
   grid-template-columns: var(--rail-w) var(--sidebar-w, 220px) 4px var(--list-w, 320px) 4px 1fr;
 }
+
+/* Reading pane set to Fill (Settings → Appearance): the list fills the window, and
+   the reading pane takes its place while a message is open.  The list stays
+   laid out underneath, so it keeps its scroll position. */
+.app-shell.list-only {
+  grid-template-columns: var(--sidebar-w, 220px) 4px 1fr;
+}
+.app-shell.list-only.with-rail {
+  grid-template-columns: var(--rail-w) var(--sidebar-w, 220px) 4px 1fr;
+}
+.app-shell.list-only .pane-list,
+.app-shell.list-only .pane-viewer {
+  grid-row: 1;
+  grid-column: -2 / -1;
+  border-right: none;
+}
+.app-shell.list-only:not(.over-list) .pane-viewer { display: none; }
+.app-shell.list-only.over-list .pane-list { visibility: hidden; }
 
 .pane {
   overflow: hidden;
@@ -425,6 +450,13 @@ html, body {
 .pane-sidebar {
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
+}
+/* Its content keeps its width while the column slides, so it's cut off, not squeezed. */
+.pane-sidebar > * { min-width: var(--sidebar-open-w, 240px); }
+/* Shut: hidden once the slide is over (it shows at once when opening). */
+.pane-sidebar.closed {
+  visibility: hidden;
+  transition: visibility 0s 200ms;
 }
 
 .pane-list {

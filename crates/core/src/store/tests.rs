@@ -5,7 +5,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{DraftInput, Flags, Folder, FolderIdChange, FolderRef, MessageBody, MessageQuery, MessageSort};
+use crate::types::{
+    DraftInput, Flags, Folder, FolderIdChange, FolderRef, MessageBody, MessageQuery, MessageSort, ResponseKind,
+};
 
 fn remote(id: &str, date: &str) -> RemoteMessage {
     RemoteMessage {
@@ -644,6 +646,51 @@ async fn conversations_span_folders_but_not_trash() {
     // A later sync without a conversation id keeps the cached one.
     store.upsert_remote("a", "INBOX", &[remote("1", "2026-01-01T00:00:00+00:00")]).await.unwrap();
     assert_eq!(store.conversation("a", "<root@x>").await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn rows_know_your_reply_or_forward() {
+    let store = store_with_account().await;
+    let special = |id: &str, use_: &str| Folder { special_use: Some(use_.into()), ..folder(id) };
+    store.replace_folders("a", &[special("INBOX", "Inbox"), special("Sent", "Sent")]).await.unwrap();
+    let msg = |id: &str, date: &str, thread: &str, from: &str, subject: &str| RemoteMessage {
+        internet_message_id: Some(format!("<{id}@x>")),
+        conversation_id: Some(thread.into()),
+        from_address: from.into(),
+        subject: subject.into(),
+        ..remote(id, date)
+    };
+    store
+        .upsert_remote("a", "INBOX", &[
+            // Replied to, then answered again: only the first has your reply after it.
+            msg("q1", "2026-01-01T00:00:00+00:00", "t1", "b@example.com", "Question"),
+            msg("q2", "2026-01-03T00:00:00+00:00", "t1", "b@example.com", "Re: Question"),
+            // Forwarded.
+            msg("f1", "2026-01-01T00:00:00+00:00", "t2", "c@example.com", "Report"),
+            // Your own message in the Inbox (sent to yourself) isn't answered by you.
+            msg("me", "2026-01-01T00:00:00+00:00", "t3", "A@Example.com", "Note"),
+            msg("me2", "2026-01-02T00:00:00+00:00", "t3", "a@example.com", "Re: Note"),
+        ])
+        .await
+        .unwrap();
+    store
+        .upsert_remote("a", "Sent", &[
+            msg("r1", "2026-01-02T00:00:00+00:00", "t1", "a@example.com", "Re: Question"),
+            msg("fw", "2026-01-02T00:00:00+00:00", "t2", "a@example.com", "  FW: Report"),
+        ])
+        .await
+        .unwrap();
+
+    let list = store.list_messages("a", "INBOX", MessageQuery::default(), 0, 50).await.unwrap();
+    let responses: HashMap<String, Option<ResponseKind>> =
+        list.iter().map(|m| (m.subject.clone(), m.response.as_ref().map(|r| r.kind))).collect();
+    assert_eq!(responses["Question"], Some(ResponseKind::Replied));
+    assert_eq!(responses["Re: Question"], None);
+    assert_eq!(responses["Report"], Some(ResponseKind::Forwarded));
+    assert_eq!(responses["Note"], None);
+    let q1 = list.iter().find(|m| m.subject == "Question").unwrap();
+    assert_eq!(q1.response.as_ref().unwrap().date, "2026-01-02T00:00:00+00:00");
+    assert_eq!(q1.thread_count, 3);
 }
 
 #[tokio::test]

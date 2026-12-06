@@ -7,12 +7,14 @@ import { messageStore } from '$lib/stores/messages.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { draftStore } from '$lib/stores/draft.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
+import { uiStore } from '$lib/stores/ui.svelte';
 import type { MenuItem } from '$lib/stores/contextMenu.svelte';
 
 export type RespondMode = 'reply' | 'replyAll' | 'forward';
 
 /** Reply, reply all or forward (opening the message first, so the compose pane is its). */
 export async function respond(m: MessageSummary, mode: RespondMode) {
+  uiStore.openReading();
   if (messageStore.selectedId !== m.id) await messageStore.select(m.id);
   const html = messageStore.selectedBody?.html != null;
   if (mode === 'forward') draftStore.openForward(m.account_id, m, html);

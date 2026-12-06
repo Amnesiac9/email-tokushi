@@ -12,8 +12,12 @@ export type AppTheme = 'system' | 'light' | 'dark';
 /** How email bodies are rendered: match the app theme, or force light / dark. */
 export type EmailTheme = 'app' | 'light' | 'dark';
 
-/** Interface sizes (Appearance → UI size): the whole window scales, text and all. */
+/**
+ * Interface sizes (Appearance → UI size): the whole window scales, text and all.
+ * On top of the system's display scale (and on Linux Large Text, which WebKitGTK applies itself).
+ */
 export const UI_SCALES: { value: number; label: string }[] = [
+  { value: 0.9,  label: '90%' },
   { value: 1,    label: '100%' },
   { value: 1.15, label: '115%' },
   { value: 1.3,  label: '130%' },
@@ -85,6 +89,11 @@ export interface GeneralSettings {
   accountIcons:          'logos' | 'letters' | 'none';
   /** A round icon with the sender's initials, in a soft colour of their own, by each message. */
   senderAvatars:         boolean;
+  /**
+   * An open message shows beside the list ('right'), or in its place
+   * ('fill'): the list then fills the window, one line per message.
+   */
+  readingPane:           'right' | 'fill';
   listSort:              MessageSort;
   /** Closing the window hides it in the tray; Tokushi keeps running and syncing. */
   closeToTray:           boolean;
@@ -146,7 +155,7 @@ const DEFAULTS: StorageShape = {
     trayUnread:           true,
     trayDot:              'new',
     compactList:         false,
-    tagStyle:             'icon',
+    tagStyle:             'chips',
     conversationView:     true,
     unifiedExcluded:      [],
     replyFullPane:        true,
@@ -159,9 +168,10 @@ const DEFAULTS: StorageShape = {
     colorTheme:           DEFAULT_THEME,
     emailTheme:           'app',
     uiScale:              1,
-    modeSwitcher:         'title',
+    modeSwitcher:         'icons',
     accountIcons:         'letters',
-    senderAvatars:        false,
+    senderAvatars:        true,
+    readingPane:          'right',
     listSort:             'newest',
     closeToTray:          true,
     minimizeToTray:       false,

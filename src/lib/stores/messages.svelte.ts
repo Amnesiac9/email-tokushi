@@ -7,6 +7,7 @@ import {
 } from '$lib/api';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
+import { uiStore } from '$lib/stores/ui.svelte';
 import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
 import { folderStore, UNIFIED_FOLDER } from '$lib/stores/folders.svelte';
 import { accountStore } from '$lib/stores/accounts.svelte';
@@ -481,12 +482,13 @@ class MessageStore {
 
   /**
    * Whether a change to this folder affects the visible list.  New mail in
-   * Sent changes the list's conversations (a reply joins its thread).
+   * Sent changes the list's conversations (a reply joins its thread) and
+   * the reply / forward arrows on its rows.
    */
   shows(accountId: string, folderId: string): boolean {
     if (!this.covers(accountId)) return false;
     if (this.searching || this.inView(accountId, folderId)) return true;
-    return settingsStore.general.conversationView && folderStore.findSpecial(accountId, 'Sent')?.id === folderId;
+    return folderStore.findSpecial(accountId, 'Sent')?.id === folderId;
   }
 
   /** Accounts the list draws from. */
@@ -777,14 +779,16 @@ class MessageStore {
     this.bodyError      = null;
     this.bodyLoading    = true;
 
-    // Mark as read per settings (0 = instantly, >0 = delay in seconds, -1 = never)
+    // Mark as read per settings (0 = instantly, >0 = delay in seconds, -1 =
+    // never), once it shows: with the reading pane set to Fill a row can be selected
+    // without being opened.
     const delay = settingsStore.general.markReadAfter;
     if (delay === 0) {
-      this.markRead(id);
+      if (uiStore.messageShown) this.markRead(id);
     } else if (delay > 0) {
       this.markReadTimer = setTimeout(() => {
         this.markReadTimer = null;
-        if (this.selectedId === id) this.markRead(id);
+        if (this.selectedId === id && uiStore.messageShown) this.markRead(id);
       }, delay * 1000);
     }
 
