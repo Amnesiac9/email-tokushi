@@ -106,7 +106,10 @@
 </div>
 
 <style>
-  .filter { position: relative; }
+  .filter {
+    position: relative;
+    flex-shrink: 0;
+  }
 
   .filter-btn {
     position: relative;

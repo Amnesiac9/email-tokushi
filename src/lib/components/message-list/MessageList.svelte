@@ -164,6 +164,9 @@
 
   // ── Search ───────────────────────────────────────────────────────────────
   let searchOpen  = $state(false);
+  /** The header is wide enough (reading pane Fill, or a wide list) for the search field itself. */
+  let headerWidth = $state(0);
+  const inlineSearch = $derived(headerWidth >= 640);
   let searchInput = $state<HTMLInputElement | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   const showSearch = $derived(searchOpen || messageStore.searchText !== '');
@@ -320,7 +323,7 @@
 
 <svelte:window onkeydown={onKeydown} onpointerdown={onWindowPointerDown} />
 
-<div class="message-list-header">
+<div class="message-list-header" bind:clientWidth={headerWidth}>
   <!-- As in the calendar's header: hide / show the sidebar. -->
   <button
     type="button"
@@ -361,19 +364,34 @@
     </span>
   {/if}
 
-  <div class="list-tools">
-    <button
-      type="button"
-      class="tool-btn"
-      class:active={messageStore.searching}
-      aria-expanded={showSearch}
-      title="Search (Ctrl+F)"
-      onclick={() => (showSearch ? closeSearch() : openSearch())}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
-      </svg>
-    </button>
+  {#if inlineSearch}
+    <SearchBox
+      inline
+      bind:inputEl={searchInput}
+      value={messageStore.searchText}
+      placeholder="Search mail, people, events (Ctrl+F)"
+      busy={messageStore.serverSearching}
+      oninput={onSearchInput}
+      onsearch={runSearch}
+      onclose={closeSearch}
+    />
+  {/if}
+
+  <div class="list-tools" class:after-search={inlineSearch}>
+    {#if !inlineSearch}
+      <button
+        type="button"
+        class="tool-btn"
+        class:active={messageStore.searching}
+        aria-expanded={showSearch}
+        title="Search (Ctrl+F)"
+        onclick={() => (showSearch ? closeSearch() : openSearch())}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+        </svg>
+      </button>
+    {/if}
     <div class="list-tool">
       <button
         type="button"
@@ -455,7 +473,7 @@
   </div>
 </div>
 
-{#if showSearch}
+{#if showSearch && !inlineSearch}
   <SearchBox
     bind:inputEl={searchInput}
     value={messageStore.searchText}
@@ -862,6 +880,8 @@
     gap: 2px;
     margin-left: auto;
   }
+  /* The search field before them takes the free space. */
+  .list-tools.after-search { margin-left: 0; }
 
   .list-tool {
     position: relative;

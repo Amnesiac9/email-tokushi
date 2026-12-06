@@ -14,6 +14,7 @@
     value,
     placeholder,
     busy = false,
+    inline = false,
     inputEl = $bindable(null),
     oninput,
     onsearch,
@@ -23,6 +24,8 @@
     placeholder: string;
     /** The server is being searched too. */
     busy?:       boolean;
+    /** A field in the list's header (when it's wide), always there; else a row under it. */
+    inline?:     boolean;
     inputEl?:    HTMLInputElement | null;
     /** Typing (the list searches after a pause). */
     oninput:     (text: string) => void;
@@ -174,7 +177,7 @@
   }
 </script>
 
-<div class="search-box">
+<div class="search-box" class:in-header={inline}>
   <div class="search-row">
     <Icon name="search" size={13} />
     <input
@@ -201,7 +204,9 @@
         <path d="M21 12a9 9 0 1 1-9-9"/>
       </svg>
     {/if}
-    <button type="button" class="search-clear" aria-label="Close search" title="Close search (Esc)" onclick={onclose}>×</button>
+    {#if !inline || value}
+      <button type="button" class="search-clear" aria-label={inline ? 'Clear search' : 'Close search'} title="{inline ? 'Clear' : 'Close'} search (Esc)" onclick={onclose}>×</button>
+    {/if}
   </div>
 
   {#if open && suggestions.length}
@@ -260,6 +265,32 @@
     padding: 6px 8px 6px 12px;
     border-bottom: 1px solid var(--border-subtle);
     color: var(--text-tertiary);
+  }
+
+  /* In the header: a field of its own. */
+  .search-box.in-header {
+    flex: 0 1 340px;
+    min-width: 180px;
+    margin-left: auto;
+    font-weight: var(--weight-normal);
+  }
+  .search-box.in-header .search-row {
+    height: 28px;
+    padding: 0 8px 0 9px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-inset);
+  }
+  .search-box.in-header .search-row:focus-within {
+    border-color: var(--accent-border);
+    color: var(--text-secondary);
+  }
+  .search-box.in-header .suggestions {
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    min-width: 300px;
+    border-radius: 8px;
   }
 
   .search-input {
