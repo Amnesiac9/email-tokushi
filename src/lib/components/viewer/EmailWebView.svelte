@@ -61,7 +61,7 @@
   }
 
   // Messages from the email's bridge script (see MessageViewer).
-  const APP_KEYS = new Set(['Delete', 'Escape', 'z', 'Z', 'f', 'F']);
+  const APP_KEYS = new Set(['Delete', 'Escape', 'z', 'Z', 'f', 'F', ',', '.']);
   $effect(() => {
     const onMessage = (e: MessageEvent) => {
       if (!frame || e.source !== frame.contentWindow) return;

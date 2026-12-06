@@ -24,6 +24,10 @@
   import SearchPeople from '../search/SearchPeople.svelte';
   import SearchEvents from '../search/SearchEvents.svelte';
   import { searchStore } from '$lib/stores/search.svelte';
+  import { outboxStore } from '$lib/stores/outbox.svelte';
+  import { backToList, openAdjacent } from '$lib/readingView';
+  import DraftTabs from '../compose/DraftTabs.svelte';
+  import SelectionActions from '../viewer/SelectionActions.svelte';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -67,6 +71,7 @@
 
     // A result was useful: keep the search among the recent ones.
     if (messageStore.searching) searchStore.remember(messageStore.searchText);
+    uiStore.openReading();
     messageStore.select(id);
   }
 
@@ -101,6 +106,11 @@
   const displayOrder = $derived(
     groups.filter(g => !uiStore.collapsedGroups.has(g.key)).flatMap(g => g.messages.map(m => m.id))
   );
+
+  // For previous / next over the list (reading pane: Fill).
+  $effect(() => {
+    uiStore.listOrder = displayOrder;
+  });
 
   /** Download progress while this folder's mail is still arriving. */
   const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
@@ -195,6 +205,7 @@
     if (!request) return;
     untrack(() => {
       searchStore.request = null;
+      backToList();
       runSearch(request);
     });
   });
@@ -262,7 +273,8 @@
   // List shortcuts (not while typing, where Ctrl+Z belongs to the editor):
   // Delete removes the selection, Ctrl+A selects every loaded row, Ctrl+Z
   // undoes the last delete / read change, Escape drops back to the open
-  // message.
+  // message.  With a message open over the list (reading pane: Fill), Escape
+  // goes back to the list and Ctrl+, / Ctrl+. open the previous / next one.
   function onKeydown(e: KeyboardEvent) {
     if (uiStore.mode !== 'mail') return;
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
@@ -275,13 +287,27 @@
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (uiStore.settingsOpen) return;
 
+    const reading = uiStore.listOnly && uiStore.readingOpen;
+    const plainCtrl = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+    if (reading && plainCtrl && (e.key === ',' || e.key === '.')) {
+      e.preventDefault();
+      openAdjacent(e.key === ',' ? -1 : 1);
+      return;
+    }
+    // (Not while a dialog or popover is open: Escape closes that.)
+    if (reading && e.key === 'Escape' && !e.defaultPrevented && !messageStore.multiSelected
+        && !document.querySelector('[role="dialog"], [role="menu"]')) {
+      backToList();
+      return;
+    }
+
     if (e.key === 'Delete' && (messageStore.selection.size > 0 || messageStore.selectedId !== null)) {
       e.preventDefault();
       messageStore.removeSelected();
     } else if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       undoStore.undo();
-    } else if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    } else if (e.key.toLowerCase() === 'a' && plainCtrl && !reading) {
       e.preventDefault();
       messageStore.selectAll(displayOrder);
     } else if (e.key === 'Escape' && messageStore.multiSelected) {
@@ -442,6 +468,15 @@
 {/if}
 {#if messageStore.searching}
   <SearchResultsBar />
+{/if}
+
+<!-- Reading pane set to Fill: the selected rows' actions (else they're in the reading pane). -->
+{#if uiStore.listOnly && messageStore.multiSelected}
+  <div class="bulk-bar">
+    <span class="bulk-count">{messageStore.selection.size} selected</span>
+    <SelectionActions />
+    <button type="button" class="bulk-clear" onclick={() => messageStore.collapseSelection()}>Clear selection (Esc)</button>
+  </div>
 {/if}
 
 {#if messageStore.actionError}
@@ -633,6 +668,10 @@
   {/if}
 </div>
 
+{#if uiStore.listOnly && (draftStore.drafts.length > 0 || outboxStore.scheduled.length > 0)}
+  <DraftTabs />
+{/if}
+
 {#if undoStore.toast}
   <div class="undo-toast" role="status">
     <span>{undoStore.toast.label}</span>
@@ -644,6 +683,38 @@
 {/if}
 
 <style>
+  .bulk-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--accent-dim);
+    flex-shrink: 0;
+  }
+
+  .bulk-count {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .bulk-clear {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .bulk-clear:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
+
   .undo-toast {
     display: flex;
     align-items: center;

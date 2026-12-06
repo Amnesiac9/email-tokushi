@@ -94,8 +94,25 @@
     uiStore.setMode('mail');
     if (messageStore.shows(account_id, folder_id)) await messageStore.refresh(account_id, folder_id);
     else await openFolder(account_id, folder_id);
-    if (message_id !== null) await messageStore.select(message_id);
+    if (message_id !== null) {
+      uiStore.openReading();
+      await messageStore.select(message_id);
+    }
   }
+
+  // ── Reading pane set to Fill: the list fills the window, a message opens over it ──
+  /** What the reading pane would show is on screen, over the list. */
+  const overList = $derived(
+    uiStore.listOnly && (
+      (draftStore.composeOpen && draftStore.activeDraft?.replyToId === null)
+      || (!messageStore.multiSelected && (uiStore.readingOpen || draftStore.composeOpen))
+    ),
+  );
+
+  // Nothing left to show (the folder changed, the last message went): back to the list.
+  $effect(() => {
+    if (uiStore.readingOpen && (!uiStore.listOnly || messageStore.selectedId === null)) uiStore.readingOpen = false;
+  });
 
   onMount(() => {
     const off = api.onOpen(request => {
@@ -132,26 +149,31 @@
 <div
   class="app-shell"
   class:with-rail={settingsStore.general.modeSwitcher === 'rail'}
+  class:list-only={uiStore.listOnly}
+  class:over-list={overList}
   style:--sidebar-w="{uiStore.sidebarCollapsed ? 0 : uiStore.sidebarWidth}px"
+  style:--sidebar-open-w="{uiStore.sidebarWidth}px"
   style:--list-w="{uiStore.listCollapsed ? 0 : uiStore.listWidth}px"
 >
   {#if settingsStore.general.modeSwitcher === 'rail'}
     <AppRail />
   {/if}
 
-  <aside class="pane pane-sidebar" class:collapsed={uiStore.sidebarCollapsed} inert={uiStore.mode !== 'mail'}>
+  <aside class="pane pane-sidebar" class:closed={uiStore.sidebarCollapsed} inert={uiStore.mode !== 'mail' || uiStore.sidebarCollapsed}>
     <AccountSidebar />
   </aside>
 
   <PaneResizer onDrag={(d) => uiStore.resizeSidebar(d)} />
 
-  <section class="pane pane-list" class:collapsed={uiStore.listCollapsed} inert={uiStore.mode !== 'mail'}>
+  <section class="pane pane-list" class:collapsed={uiStore.listCollapsed && !uiStore.listOnly} inert={uiStore.mode !== 'mail' || overList}>
     <MessageList />
   </section>
 
-  <PaneResizer onDrag={(d) => uiStore.resizeList(d)} />
+  {#if !uiStore.listOnly}
+    <PaneResizer onDrag={(d) => uiStore.resizeList(d)} />
+  {/if}
 
-  <main class="pane pane-viewer" inert={uiStore.mode !== 'mail'}>
+  <main class="pane pane-viewer" inert={uiStore.mode !== 'mail' || (uiStore.listOnly && !overList)}>
     <MessageViewer />
   </main>
 

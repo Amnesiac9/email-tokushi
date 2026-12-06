@@ -33,10 +33,8 @@
   /** Step through the interface sizes (Ctrl+= / Ctrl+-); Ctrl+0 resets. */
   function stepScale(step: -1 | 0 | 1) {
     const i = UI_SCALES.findIndex(s => s.value === settingsStore.general.uiScale);
-    const next = step === 0 ? 0 : Math.min(UI_SCALES.length - 1, Math.max(0, i + step));
-    if (UI_SCALES[next].value !== settingsStore.general.uiScale) {
-      settingsStore.setGeneral({ uiScale: UI_SCALES[next].value });
-    }
+    const next = step === 0 ? 1 : UI_SCALES[Math.min(UI_SCALES.length - 1, Math.max(0, i + step))].value;
+    if (next !== settingsStore.general.uiScale) settingsStore.setGeneral({ uiScale: next });
   }
 
   /**

@@ -1,5 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { PREF_LIST_PREFS, readPref, writePref } from '$lib/stores/persist';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 /** Group keys whose collapsed state is remembered (per account Pinned sections). */
 const REMEMBERED_GROUP = 'pinned:';
@@ -46,6 +47,27 @@ class UIStore {
   listCollapsed = $state(false);
 
   mode = $state<AppMode>('mail');
+
+  /** Reading pane set to Fill (Settings → Appearance): the list fills the window. */
+  get listOnly(): boolean {
+    return settingsStore.general.readingPane === 'fill';
+  }
+
+  /** With the reading pane set to Fill: a message is open over the list. */
+  readingOpen = $state(false);
+
+  /** The list's rows in display order (message ids), for previous / next. */
+  listOrder = $state.raw<number[]>([]);
+
+  /** The selected message is on screen (its row alone isn't: it isn't read yet). */
+  get messageShown(): boolean {
+    return !this.listOnly || this.readingOpen;
+  }
+
+  /** Open the message being selected over the list (reading pane: Fill). */
+  openReading() {
+    if (this.listOnly) this.readingOpen = true;
+  }
 
   settingsOpen = $state(false);
   /** The Add account dialog is open. */

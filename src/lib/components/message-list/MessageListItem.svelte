@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { MessageSummary, SearchHit } from '$lib/api';
+  import type { MessageSummary, Response, SearchHit } from '$lib/api';
   import Marked from '$lib/components/ui/Marked.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -97,6 +97,15 @@
     tooltipPos     = null;
   }
 
+  /** Reading pane set to Fill: one line per message across the full width. */
+  const wide = $derived(settingsStore.general.readingPane === 'fill');
+
+  /** "You replied on Mon 12/1, 3:04 PM." */
+  function responseLabel(r: Response): string {
+    const when = new Date(r.date).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return `You ${r.kind === 'forwarded' ? 'forwarded' : 'replied to'} this message on ${when}.`;
+  }
+
   const dateLabel = $derived(formatListDate(message.date, settingsStore.general.dateFormat, clock.today));
 
   function onPin(e: MouseEvent) {
@@ -135,6 +144,7 @@
   class:flagged={flagState === 'flagged'}
   class:compact={settingsStore.general.compactList}
   class:avatars={settingsStore.general.senderAvatars}
+  class:wide
   style:--preview-lines={settingsStore.general.previewLines}
   role="button"
   tabindex="0"
@@ -142,14 +152,8 @@
   {oncontextmenu}
   onkeydown={(e) => e.key === 'Enter' && onclick?.(e)}
 >
-  <!-- Unread dot / pin icon -->
-  <span class="msg-unread-dot" class:pin-indicator={isPinned}>
-    {#if isPinned}
-      <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-        <path d="M16 2a1 1 0 0 1 .707.293l5 5A1 1 0 0 1 21 9h-1v5l2 3H2l2-3V9H3a1 1 0 0 1-.707-1.707l5-5A1 1 0 0 1 8 2h8zm-1 1H9L4.414 7.586 5 8h1v6.5L4.5 17h15L18 14.5V8h1l.586-.414L16 3z"/>
-      </svg>
-    {/if}
-  </span>
+  <!-- Unread dot (a pinned row's pin shows lit on the right) -->
+  <span class="msg-unread-dot"></span>
 
   {#if expandable ?? threadCount > 1}
     <!-- Full-height strip on the left: show / hide the conversation's messages -->
@@ -173,7 +177,7 @@
       <Avatar
         text={initials(message.from_name, message.from_address)}
         color={softColor(message.from_address || message.from_name)}
-        size={settingsStore.general.compactList ? 26 : 32}
+        size={wide ? (settingsStore.general.compactList ? 20 : 24) : settingsStore.general.compactList ? 26 : 32}
       />
     </span>
   {/if}
@@ -258,6 +262,11 @@
           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
         </svg>
         Draft
+      </span>
+    {/if}
+    {#if message.response}
+      <span class="msg-response" title={responseLabel(message.response)}>
+        <Icon name={message.response.kind === 'forwarded' ? 'forward' : 'reply'} size={11} />
       </span>
     {/if}
     {#if message.has_attachments}
@@ -401,6 +410,43 @@
     margin-top: 1px;
   }
 
+  /* ── Reading pane set to Fill: one line per message (Settings → Appearance) ──
+     Sender, subject, preview and time side by side; the subject takes what
+     it needs up to 40%, the preview the rest. */
+  .msg-item.wide {
+    grid-template-columns: 10px minmax(120px, 220px) fit-content(40%) minmax(0, 1fr) auto;
+    grid-template-rows: auto;
+    align-items: center;
+    column-gap: 14px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .msg-item.wide.compact { padding-top: 4px; padding-bottom: 4px; }
+  .msg-item.wide.avatars {
+    grid-template-columns: auto minmax(120px, 220px) fit-content(40%) minmax(0, 1fr) auto;
+  }
+  .msg-item.wide .msg-unread-dot { grid-row: 1; align-self: center; margin-top: 0; }
+  .msg-item.wide.avatars .msg-unread-dot { top: 50%; transform: translate(-50%, -50%); }
+  /* Above a conversation's chevron, which is centred in the strip. */
+  .msg-item.wide.avatars:has(> .msg-thread-toggle) .msg-unread-dot { top: 6px; transform: translateX(-50%); }
+  .msg-item.wide .msg-avatar { grid-row: 1; align-self: center; margin-top: 0; }
+  .msg-item.wide .msg-sender,
+  .msg-item.wide.avatars .msg-sender { grid-column: 2; grid-row: 1; }
+  .msg-item.wide .msg-subject,
+  .msg-item.wide.avatars .msg-subject { grid-column: 3; grid-row: 1; }
+  .msg-item.wide .msg-preview,
+  .msg-item.wide.avatars .msg-preview {
+    grid-column: 4;
+    grid-row: 1;
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .msg-item.wide .msg-time-group,
+  .msg-item.wide.avatars .msg-time-group { grid-column: 5; grid-row: 1; }
+  .msg-item.wide .msg-files,
+  .msg-item.wide.avatars .msg-files { grid-column: 3 / 6; grid-row: 2; }
+
   /* ── Conversations ── */
   .msg-item.gutter {
     padding-left: 26px;
@@ -466,19 +512,6 @@
   }
   .msg-item.flagged.selected {
     background: var(--accent-dim);
-  }
-
-  /* Pin icon in unread-dot slot */
-  .msg-unread-dot.pin-indicator {
-    opacity: 1 !important;
-    background: none;
-    color: var(--accent);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    width: 10px;
-    height: 10px;
-    margin-top: 4px;
   }
 
   /* ── Action buttons ── */
@@ -635,7 +668,8 @@
   }
 
   /* ── Draft badge ── */
-  .msg-attachment {
+  .msg-attachment,
+  .msg-response {
     display: inline-flex;
     color: var(--text-tertiary);
   }

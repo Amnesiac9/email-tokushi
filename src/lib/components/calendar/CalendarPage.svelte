@@ -56,11 +56,9 @@
 <svelte:window onkeydown={onKeydown} />
 
 <div class="calendar-page" class:no-sidebar={calendarStore.sidebarCollapsed}>
-  {#if !calendarStore.sidebarCollapsed}
-    <aside class="cal-sidebar">
-      <CalendarSidebar />
-    </aside>
-  {/if}
+  <aside class="cal-sidebar" inert={calendarStore.sidebarCollapsed}>
+    <CalendarSidebar />
+  </aside>
   <section class="cal-main">
     <CalendarHeader />
     {#if calendarStore.view === 'month'}
@@ -117,10 +115,16 @@
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
     background: var(--bg-base);
+    /* The sidebar slides open and shut. */
+    transition: grid-template-columns 200ms ease;
   }
 
   .calendar-page.no-sidebar {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 0px minmax(0, 1fr);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .calendar-page { transition: none; }
   }
 
   .cal-sidebar {
@@ -130,6 +134,13 @@
     flex-direction: column;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border-subtle);
+  }
+  /* Its content keeps its width while the column slides (cut off, not squeezed), */
+  .cal-sidebar > :global(*) { min-width: 240px; }
+  /* and it's hidden once shut (it shows at once when opening). */
+  .no-sidebar .cal-sidebar {
+    visibility: hidden;
+    transition: visibility 0s 200ms;
   }
 
   .cal-main {

@@ -59,14 +59,20 @@ class UpdateStore {
     }
   }
 
-  /** Downloads and installs the available update, then restarts Tokushi. */
+  /**
+   * Downloads and installs the latest release, then restarts Tokushi.  Looks
+   * again first: a newer release may have come out since the notice appeared.
+   */
   async install() {
-    const update = this.available;
-    if (!update || this.installing) return;
+    if (!this.available || this.installing || this.checking) return;
     this.installing = true;
     this.installError = null;
     this.progress = null;
     try {
+      const update = await updater.check();
+      this.available = update;
+      this.lastChecked = new Date();
+      if (!update) return; // Withdrawn since: nothing newer to install.
       await update.install(p => (this.progress = p));
       await updater.restartApp();
     } catch (e) {

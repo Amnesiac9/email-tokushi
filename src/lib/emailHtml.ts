@@ -162,7 +162,7 @@ const FRAME_BRIDGE = `(function () {
     if (!e.isTrusted) return;
     var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
     var app = e.key === 'Delete' || e.key === 'Escape'
-      || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f'));
+      || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f' || k === ',' || k === '.'));
     if (!app) return;
     e.preventDefault();
     post({ tokushiKey: { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey } });
