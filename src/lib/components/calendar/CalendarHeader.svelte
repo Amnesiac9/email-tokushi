@@ -1,5 +1,7 @@
 <script lang="ts">
   import Icon from '../ui/Icon.svelte';
+  import CalendarFilter from './CalendarFilter.svelte';
+  import CalendarSearchBox from './CalendarSearchBox.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { viewTitle, type CalendarView } from '$lib/calendar/dates';
 
@@ -40,6 +42,9 @@
   <h1 class="range-title">{title}</h1>
 
   <div class="spacer"></div>
+
+  <CalendarSearchBox />
+  <CalendarFilter />
 
   <div class="views" role="radiogroup" aria-label="View">
     {#each VIEWS as v (v.view)}
