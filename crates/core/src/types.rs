@@ -101,9 +101,28 @@ pub struct MessageSummary {
     /// Messages in the conversation across the account's folders (Sent
     /// included; Trash, Junk and Drafts not), counting this one.
     pub thread_count:        u32,
+    /// Your reply or forward to this message: the next message in its
+    /// conversation, when you sent it.
+    pub response:            Option<Response>,
     /// Recipients, `Name <addr>, ...` (empty until synced with them).
     pub to_addresses:        String,
     pub cc_addresses:        String,
+}
+
+/// A message you sent in answer to another (`MessageSummary::response`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Response {
+    pub kind: ResponseKind,
+    /// When you sent it (RFC 3339, UTC).
+    pub date: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseKind {
+    Replied,
+    /// Its subject starts with "Fw:" or "Fwd:".
+    Forwarded,
 }
 
 /// A search of cached mail (the search box; see `crate::search` for what it

@@ -33,3 +33,7 @@ next phase's task list. Update its status table when a phase lands.
   PRs with passing checks (CI runs only on PRs into `main`).
 - No Claude attribution in commits or PRs: no `Co-Authored-By: Claude`
   trailer, no "Generated with Claude Code" line.
+- Never write what was tested, checked or tried (or not), headless, in the
+  app or against a live server, in PR descriptions, commit messages,
+  `docs/PLAN.md` or summaries: no "Checked" / "Testing" sections, no
+  "(UI headless)" status notes. Describe what changed and why.

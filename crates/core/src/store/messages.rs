@@ -5,7 +5,10 @@ use chrono::NaiveDate;
 
 use super::{now_rfc3339, Store};
 use crate::provider::{FlagChange, RemoteMessage};
-use crate::types::{FolderRef, Flags, MessageAttachment, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags};
+use crate::types::{
+    FolderRef, Flags, MessageAttachment, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags, Response,
+    ResponseKind,
+};
 
 const SUMMARY_COLUMNS: &str = "id, account_id, folder_id, subject, from_name, from_address, date_received,
      is_read, is_flagged, is_pinned, is_completed, has_attachments, preview, internet_message_id, conversation_id,
@@ -39,6 +42,39 @@ struct CachedRow {
     remote_id: String,
 }
 
+/// A message of a conversation, for `thread_count` and `response`.
+struct ThreadEntry {
+    /// Message-ID (else the row id): copies in several folders share it.
+    key:     String,
+    date:    String,
+    subject: String,
+    /// In Sent, or from the account's address.
+    mine:    bool,
+}
+
+/// Your reply or forward to `m`: the next message in its conversation, when
+/// you sent it (the reading pane's "You replied on ..." reads it the same way).
+fn response_to(m: &MessageSummary, thread: &[ThreadEntry]) -> Option<Response> {
+    let key = m.internet_message_id.clone().unwrap_or_else(|| m.id.to_string());
+    if thread.iter().any(|e| e.key == key && e.mine) {
+        return None;
+    }
+    let next = thread
+        .iter()
+        .filter(|e| e.key != key && e.date.as_str() > m.date.as_str())
+        .min_by(|a, b| a.date.cmp(&b.date))?;
+    if !next.mine {
+        return None;
+    }
+    let subject = next.subject.trim_start().to_ascii_lowercase();
+    let kind = if subject.starts_with("fw:") || subject.starts_with("fwd:") {
+        ResponseKind::Forwarded
+    } else {
+        ResponseKind::Replied
+    };
+    Some(Response { kind, date: next.date.clone() })
+}
+
 /// Folders whose messages aren't part of a conversation's history.
 const NOT_IN_CONVERSATIONS: &str =
     "SELECT id FROM folders WHERE account_id = ? AND special_use IN ('Trash', 'Junk', 'Drafts')";
@@ -62,6 +98,7 @@ fn summary_from_row(r: SummaryRow) -> MessageSummary {
         tags:                Vec::new(),
         conversation_id:     r.conversation_id,
         thread_count:        1,
+        response:            None,
         to_addresses:        r.to_addresses.unwrap_or_default(),
         cc_addresses:        r.cc_addresses.unwrap_or_default(),
     }
@@ -282,7 +319,7 @@ impl Store {
     }
 
     /// Fill in `thread_count` (copies of one message in several folders,
-    /// e.g. Gmail labels, count once).
+    /// e.g. Gmail labels, count once) and `response`.
     async fn attach_thread_counts(&self, list: &mut [MessageSummary]) -> Result<()> {
         let mut accounts: Vec<String> = list.iter().map(|m| m.account_id.clone()).collect();
         accounts.sort_unstable();
@@ -305,21 +342,39 @@ impl Store {
             return Ok(());
         }
         let placeholders = vec!["?"; ids.len()].join(",");
+        // Each message of those conversations, and whether you sent it (in
+        // Sent, or from the account's address).
         let sql = format!(
-            "SELECT conversation_id, COUNT(DISTINCT COALESCE(internet_message_id, CAST(id AS TEXT))) FROM messages
+            "SELECT conversation_id, COALESCE(internet_message_id, CAST(id AS TEXT)), date_received, subject,
+                    COALESCE(folder_id IN (SELECT id FROM folders WHERE account_id = ? AND special_use = 'Sent')
+                             OR LOWER(from_address) = (SELECT LOWER(email) FROM accounts WHERE id = ?), 0)
+             FROM messages
              WHERE account_id = ? AND conversation_id IN ({placeholders})
-               AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})
-             GROUP BY conversation_id"
+               AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})"
         );
-        let mut query = sqlx::query_as::<_, (String, i64)>(&sql).bind(account_id);
+        let mut query = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(&sql)
+            .bind(account_id)
+            .bind(account_id)
+            .bind(account_id);
         for id in &ids {
             query = query.bind(*id);
         }
-        let counts: HashMap<String, i64> = query.bind(account_id).fetch_all(&self.pool).await?.into_iter().collect();
+        let mut threads: HashMap<String, Vec<ThreadEntry>> = HashMap::new();
+        for (conversation, key, date, subject, mine) in query.bind(account_id).fetch_all(&self.pool).await? {
+            threads.entry(conversation).or_default().push(ThreadEntry {
+                key,
+                date: date.unwrap_or_default(),
+                subject: subject.unwrap_or_default(),
+                mine,
+            });
+        }
         for m in list.iter_mut().filter(|m| m.account_id == account_id) {
-            if let Some(n) = m.conversation_id.as_ref().and_then(|c| counts.get(c)) {
-                m.thread_count = (*n).clamp(1, u32::MAX as i64) as u32;
-            }
+            let Some(thread) = m.conversation_id.as_ref().and_then(|c| threads.get(c)) else { continue };
+            let mut keys: Vec<&str> = thread.iter().map(|e| e.key.as_str()).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            m.thread_count = keys.len().clamp(1, u32::MAX as usize) as u32;
+            m.response = response_to(m, thread);
         }
         Ok(())
     }

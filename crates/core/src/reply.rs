@@ -302,6 +302,7 @@ mod tests {
             tags: vec![],
             conversation_id: Some("<a@x>".into()),
             thread_count: 2,
+            response: None,
             to_addresses: "Me <me@example.com>".into(),
             cc_addresses: String::new(),
         }

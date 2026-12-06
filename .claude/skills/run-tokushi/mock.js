@@ -71,7 +71,7 @@
     id: msgId++, account_id, folder_id: 'inbox', subject, from_name: from.name, from_address: from.address,
     date: ago(minutesAgo), is_read: true, is_flagged: false, is_pinned: false, is_completed: false,
     has_attachments: false, preview, internet_message_id: null, tags: [], conversation_id: null,
-    thread_count: 1, to_addresses: `${ME.name} <${ME.address}>`, cc_addresses: '', ...extra,
+    thread_count: 1, response: null, to_addresses: `${ME.name} <${ME.address}>`, cc_addresses: '', ...extra,
   });
   const messages = [
     msg('work', DANA, 'Logo shortlist for Wednesday', 25, 'Hi Alex, attached are the three directions we liked most. Could you bring printed proofs?', { is_read: false, has_attachments: true, tags: ['Client'] }),
@@ -84,8 +84,9 @@
     // A reply drafted on another device (in Drafts; the retro conversation shows it).
     msg('work', ME, 'Re: Sprint retro agenda', 60 * 2, 'Thanks Jun, both make sense. I would also add',
       { folder_id: 'drafts', conversation_id: 'retro', thread_count: 2, internet_message_id: '<retro-draft@kumo.example>', to_addresses: `${JUN.name} <${JUN.address}>` }),
-    msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true }),
-    msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'] }),
+    // Answered (the list shows a reply / forward arrow).
+    msg('work', PRIYA, 'Lunch Wednesday?', 60 * 26, 'Bento & Co. at 12:30? I can book a table.', { is_flagged: true, response: { kind: 'replied', date: ago(60 * 25) } }),
+    msg('work', MINA, 'Q1 budget draft', 60 * 50, 'First pass at the numbers, with the new tooling line.', { tags: ['Finance'], response: { kind: 'forwarded', date: ago(60 * 48) } }),
     msg('home', { name: 'Hoshi Books', address: 'orders@hoshibooks.example' }, 'Your order has shipped', 40, 'Your copy of "The Calendar Year" is on its way.', { is_read: false }),
     msg('home', { name: 'Kai Rivera', address: 'kai@family.example' }, 'Dinner on Sunday', 60 * 30, 'Mum says 6 pm. Bring dessert?'),
     // A fixed-width newsletter, wider than the reading pane (shrinks to fit).

@@ -221,7 +221,8 @@ export const commands = {
 	setWindowTheme: (dark: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_window_theme", { dark }, options),
 	/**
 	 *  Scale the whole interface (Settings → Appearance → UI size), text,
-	 *  icons and spacing alike: `1.0` is normal size.
+	 *  icons and spacing alike: `1.0` is normal size.  WebKitGTK multiplies it
+	 *  with the system's display scale and Large Text (font DPI) on its own.
 	 */
 	setUiScale: (scale: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_ui_scale", { scale }, options),
 	/**
@@ -681,6 +682,11 @@ export type MessageSummary = {
 	 *  included; Trash, Junk and Drafts not), counting this one.
 	 */
 	thread_count: number,
+	/**
+	 *  Your reply or forward to this message: the next message in its
+	 *  conversation, when you sent it.
+	 */
+	response: Response | null,
 	/**  Recipients, `Name <addr>, ...` (empty until synced with them). */
 	to_addresses: string,
 	cc_addresses: string,
@@ -876,6 +882,17 @@ export type ReportKind =
 "phishing" | 
 /**  A good message the filter caught: moved to the Inbox. */
 "not_junk";
+
+/**  A message you sent in answer to another (`MessageSummary::response`). */
+export type Response = {
+	kind: ResponseKind,
+	/**  When you sent it (RFC 3339, UTC). */
+	date: string,
+};
+
+export type ResponseKind = "replied" | 
+/**  Its subject starts with "Fw:" or "Fwd:". */
+"forwarded";
 
 /**  An attendee's (or your own) answer to an invitation. */
 export type ResponseStatus = 

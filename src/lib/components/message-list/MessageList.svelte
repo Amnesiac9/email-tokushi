@@ -24,6 +24,10 @@
   import SearchPeople from '../search/SearchPeople.svelte';
   import SearchEvents from '../search/SearchEvents.svelte';
   import { searchStore } from '$lib/stores/search.svelte';
+  import { outboxStore } from '$lib/stores/outbox.svelte';
+  import { backToList, openAdjacent } from '$lib/readingView';
+  import DraftTabs from '../compose/DraftTabs.svelte';
+  import SelectionActions from '../viewer/SelectionActions.svelte';
 
   function onRowClick(id: number, e: MouseEvent | KeyboardEvent) {
     if (e.shiftKey) {
@@ -67,6 +71,7 @@
 
     // A result was useful: keep the search among the recent ones.
     if (messageStore.searching) searchStore.remember(messageStore.searchText);
+    uiStore.openReading();
     messageStore.select(id);
   }
 
@@ -101,6 +106,11 @@
   const displayOrder = $derived(
     groups.filter(g => !uiStore.collapsedGroups.has(g.key)).flatMap(g => g.messages.map(m => m.id))
   );
+
+  // For previous / next over the list (reading pane: Fill).
+  $effect(() => {
+    uiStore.listOrder = displayOrder;
+  });
 
   /** Download progress while this folder's mail is still arriving. */
   const progress = $derived(aid ? syncStore.progressFor(aid, folder) : null);
@@ -154,6 +164,9 @@
 
   // ── Search ───────────────────────────────────────────────────────────────
   let searchOpen  = $state(false);
+  /** The header is wide enough (reading pane Fill, or a wide list) for the search field itself. */
+  let headerWidth = $state(0);
+  const inlineSearch = $derived(headerWidth >= 640);
   let searchInput = $state<HTMLInputElement | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   const showSearch = $derived(searchOpen || messageStore.searchText !== '');
@@ -195,6 +208,7 @@
     if (!request) return;
     untrack(() => {
       searchStore.request = null;
+      backToList();
       runSearch(request);
     });
   });
@@ -262,7 +276,8 @@
   // List shortcuts (not while typing, where Ctrl+Z belongs to the editor):
   // Delete removes the selection, Ctrl+A selects every loaded row, Ctrl+Z
   // undoes the last delete / read change, Escape drops back to the open
-  // message.
+  // message.  With a message open over the list (reading pane: Fill), Escape
+  // goes back to the list and Ctrl+, / Ctrl+. open the previous / next one.
   function onKeydown(e: KeyboardEvent) {
     if (uiStore.mode !== 'mail') return;
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
@@ -275,13 +290,27 @@
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (uiStore.settingsOpen) return;
 
+    const reading = uiStore.listOnly && uiStore.readingOpen;
+    const plainCtrl = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+    if (reading && plainCtrl && (e.key === ',' || e.key === '.')) {
+      e.preventDefault();
+      openAdjacent(e.key === ',' ? -1 : 1);
+      return;
+    }
+    // (Not while a dialog or popover is open: Escape closes that.)
+    if (reading && e.key === 'Escape' && !e.defaultPrevented && !messageStore.multiSelected
+        && !document.querySelector('[role="dialog"], [role="menu"]')) {
+      backToList();
+      return;
+    }
+
     if (e.key === 'Delete' && (messageStore.selection.size > 0 || messageStore.selectedId !== null)) {
       e.preventDefault();
       messageStore.removeSelected();
     } else if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       undoStore.undo();
-    } else if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    } else if (e.key.toLowerCase() === 'a' && plainCtrl && !reading) {
       e.preventDefault();
       messageStore.selectAll(displayOrder);
     } else if (e.key === 'Escape' && messageStore.multiSelected) {
@@ -294,7 +323,7 @@
 
 <svelte:window onkeydown={onKeydown} onpointerdown={onWindowPointerDown} />
 
-<div class="message-list-header">
+<div class="message-list-header" bind:clientWidth={headerWidth}>
   <!-- As in the calendar's header: hide / show the sidebar. -->
   <button
     type="button"
@@ -335,19 +364,34 @@
     </span>
   {/if}
 
-  <div class="list-tools">
-    <button
-      type="button"
-      class="tool-btn"
-      class:active={messageStore.searching}
-      aria-expanded={showSearch}
-      title="Search (Ctrl+F)"
-      onclick={() => (showSearch ? closeSearch() : openSearch())}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
-      </svg>
-    </button>
+  {#if inlineSearch}
+    <SearchBox
+      inline
+      bind:inputEl={searchInput}
+      value={messageStore.searchText}
+      placeholder="Search mail, people, events (Ctrl+F)"
+      busy={messageStore.serverSearching}
+      oninput={onSearchInput}
+      onsearch={runSearch}
+      onclose={closeSearch}
+    />
+  {/if}
+
+  <div class="list-tools" class:after-search={inlineSearch}>
+    {#if !inlineSearch}
+      <button
+        type="button"
+        class="tool-btn"
+        class:active={messageStore.searching}
+        aria-expanded={showSearch}
+        title="Search (Ctrl+F)"
+        onclick={() => (showSearch ? closeSearch() : openSearch())}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+        </svg>
+      </button>
+    {/if}
     <div class="list-tool">
       <button
         type="button"
@@ -429,7 +473,7 @@
   </div>
 </div>
 
-{#if showSearch}
+{#if showSearch && !inlineSearch}
   <SearchBox
     bind:inputEl={searchInput}
     value={messageStore.searchText}
@@ -442,6 +486,15 @@
 {/if}
 {#if messageStore.searching}
   <SearchResultsBar />
+{/if}
+
+<!-- Reading pane set to Fill: the selected rows' actions (else they're in the reading pane). -->
+{#if uiStore.listOnly && messageStore.multiSelected}
+  <div class="bulk-bar">
+    <span class="bulk-count">{messageStore.selection.size} selected</span>
+    <SelectionActions />
+    <button type="button" class="bulk-clear" onclick={() => messageStore.collapseSelection()}>Clear selection (Esc)</button>
+  </div>
 {/if}
 
 {#if messageStore.actionError}
@@ -633,6 +686,10 @@
   {/if}
 </div>
 
+{#if uiStore.listOnly && (draftStore.drafts.length > 0 || outboxStore.scheduled.length > 0)}
+  <DraftTabs />
+{/if}
+
 {#if undoStore.toast}
   <div class="undo-toast" role="status">
     <span>{undoStore.toast.label}</span>
@@ -644,6 +701,38 @@
 {/if}
 
 <style>
+  .bulk-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--accent-dim);
+    flex-shrink: 0;
+  }
+
+  .bulk-count {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
+  }
+
+  .bulk-clear {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+
+  .bulk-clear:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+  }
+
   .undo-toast {
     display: flex;
     align-items: center;
@@ -791,6 +880,8 @@
     gap: 2px;
     margin-left: auto;
   }
+  /* The search field before them takes the free space. */
+  .list-tools.after-search { margin-left: 0; }
 
   .list-tool {
     position: relative;

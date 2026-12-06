@@ -7,6 +7,10 @@
     { value: 'icons', label: 'Title icons' },
     { value: 'rail',  label: 'Icon bar' },
   ];
+  const readingPanes: { value: 'right' | 'fill'; label: string }[] = [
+    { value: 'right', label: 'Right' },
+    { value: 'fill',  label: 'Fill' },
+  ];
   const accountIcons: { value: 'logos' | 'letters' | 'none'; label: string }[] = [
     { value: 'logos',   label: 'Logos' },
     { value: 'letters', label: 'Letters' },
@@ -92,18 +96,45 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">UI size</span>
-        <span class="setting-desc">Makes text, icons and spacing larger across the app, emails included. Ctrl+= and Ctrl+- change it, Ctrl+0 resets it.</span>
+        <span class="setting-desc">Makes text, icons and spacing larger or smaller across the app, emails included. Sizes are relative to your system's display scale (and on Linux, its Large Text setting). Ctrl+= and Ctrl+- change it, Ctrl+0 resets it to 100%.</span>
       </div>
       <div class="setting-control">
-        <div class="segmented" role="radiogroup" aria-label="UI size">
+        <select
+          class="select-input"
+          aria-label="UI size"
+          value={settingsStore.general.uiScale}
+          onchange={(e) => settingsStore.setGeneral({ uiScale: Number((e.target as HTMLSelectElement).value) })}
+        >
           {#each UI_SCALES as s (s.value)}
+            <option value={s.value}>{s.label}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Reading pane</span>
+        <span class="setting-desc">Show an open message beside the list, or in its place.</span>
+      </div>
+      <div class="setting-control">
+        <div class="pane-choices" role="radiogroup" aria-label="Reading pane">
+          {#each readingPanes as p (p.value)}
             <button
               type="button"
               role="radio"
-              aria-checked={settingsStore.general.uiScale === s.value}
-              class:active={settingsStore.general.uiScale === s.value}
-              onclick={() => settingsStore.setGeneral({ uiScale: s.value })}
-            >{s.label}</button>
+              class="pane-choice"
+              aria-checked={settingsStore.general.readingPane === p.value}
+              class:active={settingsStore.general.readingPane === p.value}
+              onclick={() => settingsStore.setGeneral({ readingPane: p.value })}
+            >
+              <!-- A small picture of the window: folders, list, message. -->
+              <span class="pane-thumb {p.value}" aria-hidden="true">
+                <span class="thumb-side"></span>
+                {#if p.value === 'right'}<span class="thumb-list"></span>{/if}
+                <span class="thumb-message"></span>
+              </span>
+              <span class="pane-label">{p.label}</span>
+            </button>
           {/each}
         </div>
       </div>
@@ -169,7 +200,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Sender icons</span>
-        <span class="setting-desc">A round icon with the sender's initials beside each message, in a soft color of their own, as Outlook shows.</span>
+        <span class="setting-desc">A round icon with the sender's initials beside each message, in a soft color of their own.</span>
       </div>
       <div class="setting-control">
         <label class="settings-toggle">
@@ -185,7 +216,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Tags in the list</span>
-        <span class="setting-desc">A tag icon in the row's corner, or each tag's name as a coloured chip before the preview, as Outlook shows categories.</span>
+        <span class="setting-desc">A tag icon in the row's corner, or each tag's name as a coloured chip before the preview.</span>
       </div>
       <div class="setting-control">
         <select
@@ -267,7 +298,55 @@
     border-color: var(--text-primary);
     box-shadow: 0 0 0 2px var(--accent-dim);
   }
+  .pane-choices {
+    display: flex;
+    gap: 10px;
+  }
+  .pane-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+  .pane-choice:hover,
+  .pane-choice.active { color: var(--text-primary); }
+  .pane-choice:focus-visible { outline: none; }
+  .pane-thumb {
+    display: grid;
+    grid-template-columns: 9px 1fr 1.4fr;
+    gap: 3px;
+    width: 72px;
+    height: 46px;
+    padding: 5px;
+    border: 2px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-inset);
+  }
+  .pane-thumb.fill { grid-template-columns: 9px 1fr; }
+  .pane-choice:hover .pane-thumb { border-color: var(--border-strong); }
+  .pane-choice.active .pane-thumb {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-dim);
+  }
+  .thumb-side,
+  .thumb-list {
+    border-radius: 2px;
+    background: var(--bg-overlay);
+  }
+  .thumb-message {
+    border-radius: 2px;
+    background: var(--accent);
+    opacity: 0.85;
+  }
   .segmented button:focus-visible,
+  .pane-choice:focus-visible .pane-thumb,
   .swatch:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;

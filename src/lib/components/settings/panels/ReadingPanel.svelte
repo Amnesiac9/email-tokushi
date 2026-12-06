@@ -418,7 +418,7 @@
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-label">Tags in the list</span>
-        <span class="setting-desc">A tag icon in the row's corner, or each tag's name as a coloured chip before the preview, as Outlook shows categories.</span>
+        <span class="setting-desc">A tag icon in the row's corner, or each tag's name as a coloured chip before the preview.</span>
       </div>
       <div class="setting-control">
         <select

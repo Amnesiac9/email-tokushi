@@ -1,5 +1,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import { PREF_LIST_PREFS, readPref, writePref } from '$lib/stores/persist';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 /** Group keys whose collapsed state is remembered (per account Pinned sections). */
 const REMEMBERED_GROUP = 'pinned:';
@@ -7,6 +8,10 @@ const REMEMBERED_GROUP = 'pinned:';
 interface ListPrefs {
   collapsedGroups: string[];
 }
+
+/** Default widths of the mail sidebar and message list (double-clicking their edge goes back to them). */
+const SIDEBAR_WIDTH = 240;
+const LIST_WIDTH = 320;
 
 /** Mail or Calendar (the switcher in the sidebar header, Ctrl+1 / Ctrl+2). */
 export type AppMode = 'mail' | 'calendar';
@@ -40,12 +45,33 @@ class UIStore {
   }
 
   /** The mail sidebar starts as wide as the calendar's (CalendarPage, 240px). */
-  sidebarWidth = $state(240);
-  listWidth = $state(320);
+  sidebarWidth = $state(SIDEBAR_WIDTH);
+  listWidth = $state(LIST_WIDTH);
   sidebarCollapsed = $state(false);
   listCollapsed = $state(false);
 
   mode = $state<AppMode>('mail');
+
+  /** Reading pane set to Fill (Settings → Appearance): the list fills the window. */
+  get listOnly(): boolean {
+    return settingsStore.general.readingPane === 'fill';
+  }
+
+  /** With the reading pane set to Fill: a message is open over the list. */
+  readingOpen = $state(false);
+
+  /** The list's rows in display order (message ids), for previous / next. */
+  listOrder = $state.raw<number[]>([]);
+
+  /** The selected message is on screen (its row alone isn't: it isn't read yet). */
+  get messageShown(): boolean {
+    return !this.listOnly || this.readingOpen;
+  }
+
+  /** Open the message being selected over the list (reading pane: Fill). */
+  openReading() {
+    if (this.listOnly) this.readingOpen = true;
+  }
 
   settingsOpen = $state(false);
   /** The Add account dialog is open. */
@@ -58,6 +84,15 @@ class UIStore {
 
   resizeList(delta: number) {
     this.listWidth = Math.max(260, Math.min(480, this.listWidth + delta));
+  }
+
+  /** Double-clicking a pane's edge: its default width. */
+  resetSidebar() {
+    this.sidebarWidth = SIDEBAR_WIDTH;
+  }
+
+  resetList() {
+    this.listWidth = LIST_WIDTH;
   }
 
   toggleSidebar() {
