@@ -111,7 +111,7 @@
         </span>
         {#if invite.kind === 'request' && !invite.in_calendar}
           <span class="inv-sub">
-            {#if invite.source === 'text'}Meeting details found in this email · not in your calendar yet
+            {#if invite.source === 'text'}Meeting details automatically detected in this email.
             {:else if toAdd || canAnswer}Not in your calendar yet
             {:else}{whyNot}
             {/if}
