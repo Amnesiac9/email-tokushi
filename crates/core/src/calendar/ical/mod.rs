@@ -4,6 +4,7 @@
 //! attachments, ...) survives an edit unchanged.
 
 mod event;
+mod file;
 mod itip;
 mod recur;
 #[cfg(test)]
@@ -11,6 +12,7 @@ mod tests;
 mod time;
 
 pub use event::*;
+pub use file::*;
 pub use itip::*;
 pub use recur::*;
 pub use time::*;

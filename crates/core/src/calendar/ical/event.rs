@@ -222,6 +222,7 @@ const MEETING_LINKS: &[(&str, &str)] = &[
     ("whereby.com", "/"),
     ("meet.jit.si", "/"),
     ("gotomeet.me", "/"),
+    ("meet.goto.com", "/"),
     ("global.gotomeeting.com", "/join/"),
 ];
 

@@ -1,6 +1,7 @@
 //! Calendars: types, the provider contract, time zones and background sync.
 
 pub mod ical;
+pub mod meeting_text;
 mod provider;
 pub mod reminders;
 #[cfg(test)]

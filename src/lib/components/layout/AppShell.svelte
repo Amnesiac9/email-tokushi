@@ -16,6 +16,8 @@
   import FolderDialog from '../sidebar/FolderDialog.svelte';
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import AnswerDialog from '../calendar/AnswerDialog.svelte';
+  import ImportDialog from '../calendar/ImportDialog.svelte';
+  import { importStore } from '$lib/stores/importEvents.svelte';
   import ReminderStack from '../calendar/ReminderStack.svelte';
   import OutboxToasts from '../compose/OutboxToasts.svelte';
   import AddAccountModal from '../accounts/AddAccountModal.svelte';
@@ -200,6 +202,9 @@
 <ColorPickerHost />
 {#if eventEditor.answer}
   <AnswerDialog />
+{/if}
+{#if importStore.state}
+  <ImportDialog />
 {/if}
 <ReminderStack />
 <OutboxToasts />
