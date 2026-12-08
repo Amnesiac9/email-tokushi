@@ -362,6 +362,20 @@ pub enum InviteKind {
     Response,
 }
 
+/// Where a meeting email's meeting comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum InviteSource {
+    /// The mail server says it's a meeting email (Outlook).
+    Server,
+    /// An invitation in the email (iCalendar) that's answered by email.
+    Email,
+    /// A calendar file (`.ics`) to add to your calendar; nobody is told.
+    File,
+    /// Meeting details in the email's text (a pasted Zoom invitation).
+    Text,
+}
+
 /// What a meeting email (an invitation, a cancellation) is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MeetingInvite {
@@ -372,6 +386,19 @@ pub struct MeetingInvite {
     pub series: bool,
     /// `event` is the one in your calendar (else it's what the email says).
     pub in_calendar: bool,
+    pub source: InviteSource,
+    /// The online meeting service its join link is for ("Zoom", ...).
+    pub service: Option<String>,
+}
+
+/// Events added from a calendar file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ImportResult {
+    pub added:   u32,
+    /// Already in the calendar (the same title at the same time).
+    pub skipped: u32,
+    /// The events that couldn't be added, with why.
+    pub failed:  Vec<String>,
 }
 
 /// What a meeting email points at, as the mail server says.

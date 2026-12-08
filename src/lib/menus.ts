@@ -11,6 +11,7 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { syncStore } from '$lib/stores/sync.svelte';
 import { tagPopover } from '$lib/stores/tagPopover.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
+import { eventEditor } from '$lib/stores/eventEditor.svelte';
 import { openFolder, openUnified } from '$lib/components/sidebar/openFolder';
 import { reportItems, respond } from '$lib/messageActions';
 import { isGmailSystem, isLocked, leafName } from '$lib/folderActions';
@@ -254,6 +255,7 @@ export function messageMenu(m: MessageSummary, open: (id: number) => void, singl
       icon: 'tag',
       action: () => tagPopover.open([{ id: m.id, accountId: m.account_id }], contextMenu.point),
     },
+    { label: 'Add to calendar', icon: 'calendar', action: () => eventEditor.addFromMessage(m) },
     { kind: 'separator' },
     ...reportItems(row ? messageStore.withConversations([m.id]) : [m.id]),
     {

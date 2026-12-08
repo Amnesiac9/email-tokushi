@@ -38,6 +38,8 @@ struct FakeCalendars {
     body_reads:  Mutex<u32>,
     /// Meeting calls: "respond <id> <response>", "cancel <id> <comment>", "personal <id>".
     calls:       Mutex<Vec<String>>,
+    /// Like Graph: emailed invitations can't be answered here.
+    no_email_answers: std::sync::atomic::AtomicBool,
 }
 
 impl FakeCalendars {
@@ -48,6 +50,10 @@ impl FakeCalendars {
     }
 
     fn to_event(id: &str, input: &EventInput) -> RemoteEvent {
+        let at = |s: &str| match chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+            Ok(day) => day.and_time(chrono::NaiveTime::MIN).and_utc(),
+            Err(_) => at(s),
+        };
         RemoteEvent {
             remote_id:        id.into(),
             change_key:       Some(format!("{}{}", input.title, input.start)),
@@ -57,7 +63,7 @@ impl FakeCalendars {
             location:         input.location.clone(),
             start:            at(&input.start),
             end:              at(&input.end),
-            all_day:          false,
+            all_day:          input.all_day,
             time_zone:        input.time_zone.clone(),
             show_as:          input.show_as,
             sensitivity:      input.sensitivity,
@@ -194,6 +200,10 @@ impl CalendarProvider for FakeCalendars {
     async fn respond(&self, _calendar_id: &str, remote_id: &str, rsvp: &RsvpInput) -> Result<()> {
         self.calls.lock().unwrap().push(format!("respond {remote_id} {:?} {}", rsvp.response, rsvp.send));
         Ok(())
+    }
+
+    fn answers_by_email(&self) -> bool {
+        !self.no_email_answers.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     async fn add_invitation(&self, calendar_id: &str, ics: &str, rsvp: &RsvpInput) -> Result<()> {
@@ -606,4 +616,102 @@ async fn turning_an_accounts_calendar_off_and_on() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("the calendars didn't come back");
+}
+
+const PUBLISHED: &str = "BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:zoom-1\r\nDTSTART:20261210T170000Z\r\n\
+                         DTEND:20261210T180000Z\r\nSUMMARY:Design review\r\nLOCATION:https://zoom.us/j/123\r\n\
+                         DESCRIPTION:Join: https://zoom.us/j/123\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[tokio::test]
+async fn calendar_files_in_email_are_offered_to_add() {
+    let (service, _fake, store) = setup_with_store().await;
+    let id = meeting_email(&store, "1", PUBLISHED).await;
+    let invite = service.meeting_invite(id).await.unwrap().expect("a calendar file");
+    assert_eq!((invite.kind, invite.source, invite.in_calendar), (InviteKind::Request, InviteSource::File, false));
+    assert_eq!(invite.service.as_deref(), Some("Zoom"));
+    assert_eq!(invite.event.as_ref().unwrap().title, "Design review");
+
+    let input = service.event_from_message(id).await.unwrap();
+    assert_eq!((input.title.as_str(), input.start.as_str()), ("Design review", "2026-12-10T17:00:00Z"));
+    assert_eq!((input.location.as_str(), input.attendees.is_none()), ("https://zoom.us/j/123", true));
+    let added = service.create_event("a", EventInput { calendar_id: "main".into(), ..input }).await.unwrap().unwrap();
+
+    // Added: the email now points at it.
+    let invite = service.meeting_invite(id).await.unwrap().unwrap();
+    assert!(invite.in_calendar);
+    assert_eq!(invite.event.unwrap().id, added.id);
+}
+
+#[tokio::test]
+async fn invitations_an_account_cant_answer_are_events_to_add() {
+    let (service, fake, store) = setup_with_store().await;
+    fake.no_email_answers.store(true, std::sync::atomic::Ordering::Relaxed);
+    let request = PUBLISHED.replace("METHOD:PUBLISH", "METHOD:REQUEST");
+    let id = meeting_email(&store, "1", &request).await;
+    assert_eq!(service.meeting_invite(id).await.unwrap().unwrap().source, InviteSource::File);
+    let cancel = PUBLISHED.replace("METHOD:PUBLISH", "METHOD:CANCEL");
+    let id = meeting_email(&store, "2", &cancel).await;
+    assert!(service.meeting_invite(id).await.unwrap().is_none(), "nothing to add");
+}
+
+const ZOOM_TEXT: &str = "<p>John is inviting you to a scheduled Zoom meeting.</p><p>Topic: Planning</p>\
+                         <p>Time: Dec 10, 2026 09:30 AM Pacific Time (US and Canada)</p>\
+                         <p>Join Zoom Meeting<br>https://us05web.zoom.us/j/81009647265?pwd=x</p>";
+
+#[tokio::test]
+async fn meetings_in_an_emails_text() {
+    let (service, _fake, store) = setup_with_store().await;
+    let id = meeting_email(&store, "1", "").await;
+    // Read from the cached body only.
+    assert!(service.meeting_invite(id).await.unwrap().is_none());
+    let body = crate::types::MessageBody { html: Some(ZOOM_TEXT.into()), text: None };
+    store.cache_body(id, &body, &Default::default()).await.unwrap();
+
+    let invite = service.meeting_invite(id).await.unwrap().expect("a Zoom meeting");
+    assert_eq!((invite.source, invite.service.as_deref(), invite.in_calendar), (InviteSource::Text, Some("Zoom"), false));
+    let event = invite.event.unwrap();
+    assert_eq!((event.title.as_str(), event.start.as_str(), event.end.as_str()), ("Planning", "2026-12-10T17:30:00Z", "2026-12-10T18:30:00Z"));
+
+    let input = service.event_from_message(id).await.unwrap();
+    assert_eq!((input.title.as_str(), input.start.as_str()), ("Planning", "2026-12-10T17:30:00Z"));
+    assert_eq!(input.location, "https://us05web.zoom.us/j/81009647265?pwd=x");
+    assert_eq!(input.time_zone.as_deref(), Some("America/Los_Angeles"));
+    assert!(input.body_html.as_deref().unwrap_or_default().contains("Topic: Planning"));
+    service.create_event("a", EventInput { calendar_id: "main".into(), ..input }).await.unwrap();
+    assert!(service.meeting_invite(id).await.unwrap().unwrap().in_calendar);
+
+    // Any other email: its subject and text, no time.
+    let plain = meeting_email(&store, "2", "").await;
+    let body = crate::types::MessageBody { html: None, text: Some("See you there".into()) };
+    store.cache_body(plain, &body, &Default::default()).await.unwrap();
+    assert!(service.meeting_invite(plain).await.unwrap().is_none());
+    let input = service.event_from_message(plain).await.unwrap();
+    assert_eq!((input.title.as_str(), input.start.as_str(), input.location.as_str()), ("Invitation", "", ""));
+    assert_eq!(input.body_html.as_deref(), Some("<div>See you there</div>"));
+}
+
+#[tokio::test]
+async fn calendar_files_are_imported_once() {
+    let (service, fake) = setup().await;
+    let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s1\r\nDTSTART:20261208T150000Z\r\nDTEND:20261208T160000Z\r\n\
+               SUMMARY:Standup\r\nRRULE:FREQ=WEEKLY;BYDAY=TU\r\nORGANIZER:mailto:kim@other.example\r\n\
+               ATTENDEE:mailto:sam@other.example\r\nEND:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:s1\r\nRECURRENCE-ID:20261215T150000Z\r\nDTSTART:20261215T160000Z\r\nSUMMARY:Standup (moved)\r\nEND:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:h1\r\nDTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226\r\nSUMMARY:Holiday\r\nEND:VEVENT\r\n\
+               BEGIN:VEVENT\r\nUID:c1\r\nDTSTART:20261209T150000Z\r\nSUMMARY:Gone\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+               END:VCALENDAR\r\n";
+    let events = service.read_calendar_file(ics).unwrap();
+    let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Standup", "Holiday"], "one per series, not cancelled ones");
+    assert_eq!(events[0].recurrence.as_ref().map(|r| r.frequency), Some(Frequency::Weekly));
+    assert_eq!((events[1].all_day, events[1].start.as_str(), events[1].end.as_str()), (true, "2026-12-25", "2026-12-26"));
+    assert!(service.read_calendar_file("not a calendar").is_err());
+
+    let result = service.import_events("a", "main", events.clone()).await.unwrap();
+    assert_eq!((result.added, result.skipped, result.failed.len()), (2, 0, 0));
+    assert!(fake.titles("main").contains(&"Holiday".to_string()));
+    assert!(fake.calls.lock().unwrap().is_empty(), "nobody invited");
+    let again = service.import_events("a", "main", events).await.unwrap();
+    assert_eq!((again.added, again.skipped), (0, 2));
+    assert_eq!(service.import_events("a", "team", vec![]).await.unwrap_err().kind, ErrorKind::Invalid, "read-only");
 }

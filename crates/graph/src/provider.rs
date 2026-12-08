@@ -8,6 +8,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::Mutex;
+use tokushi_core::calendar::ical;
 use tokushi_core::error::mail_error_kind;
 use tokushi_core::provider::{
     CredentialSource, FetchedBody, FileAttachment, FlagChange, InlineImage, JobProgress, MailProvider, MessageRef,
@@ -315,6 +316,22 @@ struct BatchOutcome {
 }
 
 impl GraphProvider {
+    /// The first calendar file (`.ics`) among a message's files, as text.
+    async fn attached_calendar(&self, msg: &MessageRef, files: &[MessageAttachment]) -> Option<String> {
+        /// Larger ones aren't read (an event or a few fit in far less).
+        const MAX_SIZE: u32 = 2 * 1024 * 1024;
+        let file = files
+            .iter()
+            .find(|f| ical::is_calendar_file(&f.name, &f.content_type) && f.size <= MAX_SIZE)?;
+        match self.fetch_attachment(msg, &file.id).await {
+            Ok(data) => ical::calendar_text(&data),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't read the attached calendar file");
+                None
+            }
+        }
+    }
+
     async fn batch_mark_read(&self, ids: &[String]) -> Result<BatchOutcome> {
         let requests: Vec<serde_json::Value> = ids
             .iter()
@@ -536,6 +553,11 @@ impl MailProvider for GraphProvider {
             Some(false) => Some(Vec::new()),
             None => None,
         };
+        // A calendar file among them (an `.ics` to add to the calendar).
+        let calendar = match &attachments {
+            Some(files) => self.attached_calendar(msg, files).await,
+            None => None,
+        };
         let content = body.content.unwrap_or_default();
         let is_html = body.content_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("html"));
         if !is_html {
@@ -543,11 +565,16 @@ impl MailProvider for GraphProvider {
                 body: MessageBody { html: None, text: Some(content) },
                 inline_images: HashMap::new(),
                 attachments,
-                calendar: None,
+                calendar,
             });
         }
         let inline_images = self.inline_images(&msg.remote_id, &content).await;
-        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments, calendar: None })
+        Ok(FetchedBody { body: MessageBody { html: Some(content), text: None }, inline_images, attachments, calendar })
+    }
+
+    async fn calendar_part(&self, msg: &MessageRef) -> Result<Option<String>> {
+        let files = self.list_attachments(msg).await?;
+        Ok(self.attached_calendar(msg, &files).await)
     }
 
     /// Files and attached items (mail, events: downloaded as MIME), not

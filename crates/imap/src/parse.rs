@@ -4,6 +4,7 @@
 use anyhow::Result;
 use async_imap::types::Fetch;
 use mailparse::MailHeaderMap;
+use tokushi_core::calendar::ical;
 use tokushi_core::provider::{format_addresses, FileAttachment, RemoteMessage};
 use tokushi_core::types::{Flags, MessageAttachment, MessageBody};
 
@@ -219,12 +220,12 @@ pub struct ParsedMessage {
     pub inline_images: std::collections::HashMap<String, String>,
     /// Attached files, in [`parse_attachments`] order.
     pub files:         Vec<FileAttachment>,
-    /// A meeting message (iCalendar with a `METHOD`).
+    /// A meeting message (iCalendar with a `METHOD`) or calendar file.
     pub calendar:      Option<String>,
 }
 
-/// The meeting message in a message: a `text/calendar` part, else an
-/// attached `.ics`, when it's an iTIP message (has a `METHOD`).
+/// The meeting message in a message: a `text/calendar` part when it's an
+/// iTIP message (has a `METHOD`), else an attached calendar file (`.ics`).
 fn calendar_part(mail: &mailparse::ParsedMail) -> Option<String> {
     fn find(part: &mailparse::ParsedMail, attached: bool) -> Option<String> {
         let ct = part.ctype.mimetype.to_ascii_lowercase();
@@ -238,12 +239,13 @@ fn calendar_part(mail: &mailparse::ParsedMail) -> Option<String> {
             .or_else(|| part.ctype.params.get("name"))
             .map(|n| n.to_ascii_lowercase())
             .unwrap_or_default();
-        let matches = if attached {
-            ct == "application/ics" || name.ends_with(".ics")
-        } else {
-            ct == "text/calendar"
-        };
-        if !matches {
+        if attached {
+            if !ical::is_calendar_file(&name, &ct) {
+                return None;
+            }
+            return ical::calendar_text(&part.get_body_raw().ok()?);
+        }
+        if ct != "text/calendar" {
             return None;
         }
         let text = String::from_utf8_lossy(&part.get_body_raw().ok()?).into_owned();
@@ -722,9 +724,11 @@ mod tests {
         let parsed = parse_message(invite).unwrap();
         assert_eq!(parsed.calendar.as_deref(), Some("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n"));
         assert_eq!(parsed.body.text.as_deref().map(str::trim), Some("Hi"));
-        // An attached calendar file without a METHOD isn't a meeting message.
-        let file = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nSee attached\r\n--m\r\nContent-Type: text/calendar; name=\"holidays.ics\"\r\nContent-Disposition: attachment; filename=\"holidays.ics\"\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n--m--\r\n";
-        assert!(parse_message(file).unwrap().calendar.is_none());
+        // An attached calendar file without a METHOD counts when it has events.
+        let file = |ics: &str| format!("Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nSee attached\r\n--m\r\nContent-Type: text/calendar; name=\"holidays.ics\"\r\nContent-Disposition: attachment; filename=\"holidays.ics\"\r\n\r\n{ics}\r\n--m--\r\n");
+        assert!(parse_message(file("BEGIN:VCALENDAR\r\nEND:VCALENDAR").as_bytes()).unwrap().calendar.is_none());
+        let holiday = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:h1\r\nDTSTART;VALUE=DATE:20261225\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        assert!(parse_message(file(holiday).as_bytes()).unwrap().calendar.is_some_and(|c| c.contains("UID:h1")));
     }
 
     #[test]

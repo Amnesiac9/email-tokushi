@@ -16,6 +16,7 @@ use tokushi_core::calendar::{
     EventKind, EventPerson, FreeBusy, Frequency, Recurrence, RemoteCalendar, RemoteEvent, RemoteSeries, ResponseStatus,
     Rsvp, RsvpInput, Sensitivity, ShowAs, SyncWindow, WeekOfMonth,
 };
+use tokushi_core::calendar::ical::meeting_link;
 use tokushi_core::store::utc_text;
 use tokushi_core::MailError;
 
@@ -352,6 +353,14 @@ fn midnight(date: chrono::NaiveDate) -> DateTime<Utc> {
 }
 
 /// The cached form of a Graph event; `None` without a start.
+/// A join link in an event's preview, unless it runs to the end of a full
+/// preview (Graph cuts it at 255 characters, maybe mid-link).
+fn preview_link(preview: &str) -> Option<String> {
+    let url = meeting_link(preview)?;
+    let cut = preview.chars().count() >= 250 && preview.trim_end().ends_with(url.as_str());
+    (!cut).then_some(url)
+}
+
 fn remote_event(e: GraphEvent) -> Option<RemoteEvent> {
     let zone = e.original_start_time_zone.as_deref();
     let start = e.start.as_ref()?.to_utc()?;
@@ -364,7 +373,13 @@ fn remote_event(e: GraphEvent) -> Option<RemoteEvent> {
         (start, end.max(start))
     };
     let non_empty = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let online_url = non_empty(e.online_meeting.and_then(|m| m.join_url)).or_else(|| non_empty(e.online_meeting_url));
+    let location = e.location.and_then(|l| l.display_name).unwrap_or_default().trim().to_string();
+    let preview = e.body_preview.unwrap_or_default().trim().to_string();
+    // Teams, else a join link in the place or the description (a Zoom meeting added by hand).
+    let online_url = non_empty(e.online_meeting.and_then(|m| m.join_url))
+        .or_else(|| non_empty(e.online_meeting_url))
+        .or_else(|| meeting_link(&location))
+        .or_else(|| preview_link(&preview));
     Some(RemoteEvent {
         remote_id: e.id,
         change_key: e.change_key,
@@ -376,7 +391,7 @@ fn remote_event(e: GraphEvent) -> Option<RemoteEvent> {
             _ => EventKind::Single,
         },
         title: e.subject.unwrap_or_default().trim().to_string(),
-        location: e.location.and_then(|l| l.display_name).unwrap_or_default().trim().to_string(),
+        location,
         start,
         end,
         all_day: e.is_all_day,
@@ -425,7 +440,7 @@ fn remote_event(e: GraphEvent) -> Option<RemoteEvent> {
             .then(|| e.reminder_minutes_before_start.unwrap_or(0).clamp(0, u32::MAX as i64) as u32),
         online_url,
         is_cancelled: e.is_cancelled,
-        preview: e.body_preview.unwrap_or_default().trim().to_string(),
+        preview,
         has_attachments: e.has_attachments,
     })
 }
@@ -838,7 +853,8 @@ mod tests {
         });
         let second = json!({ "value": [
             { "id": "e3", "start": { "dateTime": "2026-12-02T09:00:00", "timeZone": "UTC" },
-              "end": { "dateTime": "2026-12-02T08:00:00", "timeZone": "UTC" } },
+              "end": { "dateTime": "2026-12-02T08:00:00", "timeZone": "UTC" },
+              "location": { "displayName": "https://us02web.zoom.us/j/123?pwd=x" } },
             { "id": "no-start" },
         ]});
         let api = Canned { pages: vec![("skiptoken=2", second), ("calendarView", first)], requests: Mutex::default() };
@@ -876,6 +892,14 @@ mod tests {
         // An end before the start is clamped.
         assert_eq!(untitled.title, "");
         assert_eq!(untitled.end, untitled.start);
+        assert_eq!(untitled.online_url.as_deref(), Some("https://us02web.zoom.us/j/123?pwd=x"), "a join link in the place");
+    }
+
+    #[test]
+    fn join_links_cut_off_in_a_preview_are_left_out() {
+        assert_eq!(preview_link("Join: https://zoom.us/j/123?pwd=x").as_deref(), Some("https://zoom.us/j/123?pwd=x"));
+        let full = format!("{} https://zoom.us/j/123?pw", "x".repeat(230));
+        assert_eq!(preview_link(&full), None);
     }
 
     fn input() -> EventInput {

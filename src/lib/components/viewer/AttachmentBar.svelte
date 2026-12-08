@@ -2,9 +2,12 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import type { IconName } from '$lib/components/ui/icons';
   import { api, errorMessage, type MessageAttachment } from '$lib/api';
+  import { importStore, isCalendarFile } from '$lib/stores/importEvents.svelte';
 
-  let { messageId, files, blocked = false }: {
+  let { messageId, accountId, files, blocked = false }: {
     messageId: number;
+    /** The account the email came to (calendar files go into its calendar first). */
+    accountId: string;
     files:     MessageAttachment[];
     /** Settings → Reading → Block attachments: names only, nothing opens. */
     blocked?:  boolean;
@@ -25,6 +28,7 @@
 
   function iconFor(f: MessageAttachment): IconName {
     if (f.content_type.startsWith('image/')) return 'image';
+    if (isCalendarFile(f)) return 'calendar';
     if (f.content_type === 'message/rfc822') return 'mail';
     return 'file';
   }
@@ -105,6 +109,16 @@
           <span class="att-name">{f.name}</span>
           {#if formatSize(f.size)}<span class="att-size">{formatSize(f.size)}</span>{/if}
         </button>
+        {#if isCalendarFile(f)}
+          <button
+            class="att-save"
+            onclick={() => importStore.fromAttachment(messageId, f, accountId)}
+            title="Add its events to a calendar"
+            aria-label="Add the events in {f.name} to a calendar"
+          >
+            <Icon name="calendar" size={13} />
+          </button>
+        {/if}
         <button class="att-save" onclick={() => save(f)} title="Save to Downloads" aria-label="Save {f.name}" disabled={busy[f.id]}>
           <Icon name="download" size={13} />
         </button>

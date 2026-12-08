@@ -782,6 +782,10 @@ impl CalendarProvider for CalDavCalendar {
         Ok(())
     }
 
+    fn answers_by_email(&self) -> bool {
+        true
+    }
+
     async fn add_invitation(&self, calendar_id: &str, ics: &str, rsvp: &RsvpInput) -> Result<()> {
         let info = self.calendar(calendar_id).await?;
         let found = self.discovery(false).await?;

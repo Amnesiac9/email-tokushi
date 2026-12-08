@@ -10,8 +10,9 @@ use tokio::sync::RwLock;
 use crate::account::{Account, AccountOptions, AuthKind, ProviderKind, SyncLookback, SyncMode, SyncSettings};
 use crate::calendar::sync::{sync_calendar_into_store, CalendarManager};
 use crate::calendar::{
-    BusySlot, Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails, EventInput, EventKind,
-    EventPerson, FreeBusy, InviteKind, Invitee, MeetingInvite, ResponseStatus, RsvpInput, ShowAs, SyncWindow,
+    ical, meeting_text, BusySlot, Calendar, CalendarEvent, CalendarProvider, CalendarStatus, EditScope, EventDetails,
+    EventInput, EventKind, EventPerson, FreeBusy, ImportResult, InviteKind, InviteSource, Invitee, MeetingInvite,
+    ResponseStatus, RsvpInput, ShowAs, SyncWindow,
 };
 use crate::error::{mail_error_kind, ApiError, ApiResult, ErrorKind};
 use crate::events::{CoreEvent, EventSink};
@@ -29,6 +30,10 @@ use crate::types::{
 
 /// How long mail loaded from beyond the sync window stays cached.
 const KEEP_OLDER: chrono::Duration = chrono::Duration::days(1);
+/// At most this much of an email goes into an event made from it.
+const MAX_EVENT_TEXT: usize = 20_000;
+/// Calendar files larger than this aren't imported.
+const MAX_CALENDAR_FILE: usize = 10 * 1024 * 1024;
 
 /// Builds the provider for an account (lives in the shell, which knows the
 /// concrete provider crates and credential sources).
@@ -808,14 +813,20 @@ impl MailService {
         Ok(people)
     }
 
-    /// What a meeting email is about, with the meeting in your calendar.
+    /// What a meeting email is about, with the meeting in your calendar:
+    /// Outlook's meeting emails, invitations and calendar files in an email,
+    /// else meeting details in its text (a pasted Zoom invitation).  Text is
+    /// read from the cached body, so ask once the body has loaded.
     pub async fn meeting_invite(&self, message_id: i64) -> ApiResult<Option<MeetingInvite>> {
         let msg = self.cached(message_id).await?;
         let account_id = msg.summary.account_id.clone();
         let provider = self.provider(&account_id).await?;
         let mref = MessageRef { folder_id: msg.summary.folder_id.clone(), remote_id: msg.remote_id.clone() };
         let Some(invite) = provider.meeting_invite(&mref).await? else {
-            return self.email_invite(&msg).await;
+            if let Some(invite) = self.email_invite(&msg).await? {
+                return Ok(Some(invite));
+            }
+            return self.text_invite(&msg).await;
         };
         let mut series = false;
         let mut event = None;
@@ -830,7 +841,7 @@ impl MailService {
             }
         }
         let in_calendar = event.is_some();
-        Ok(Some(MeetingInvite { kind: invite.kind, event, series, in_calendar }))
+        Ok(Some(MeetingInvite { kind: invite.kind, event, series, in_calendar, source: InviteSource::Server, service: None }))
     }
 
     /// The meeting message an email carries (iCalendar), when it has one.
@@ -839,10 +850,15 @@ impl MailService {
         if let Some(data) = self.store.calendar_data(id).await? {
             return Ok(Some(data).filter(|d| !d.trim().is_empty()));
         }
-        // Cached before these were recorded: look again, but only at likely ones.
+        // Cached before these were recorded: look again, but only at likely
+        // ones (with a calendar file, as far as is known, or a subject).
         let subject = msg.summary.subject.to_ascii_lowercase();
         const WORDS: &[&str] = &["invitation", "accepted", "declined", "tentative", "canceled", "cancelled", "updated", "new time proposed"];
-        if !msg.summary.has_attachments && !WORDS.iter().any(|w| subject.contains(w)) {
+        let has_file = match self.store.cached_attachments(id).await? {
+            Some(files) => files.iter().any(|f| ical::is_calendar_file(&f.name, &f.content_type)),
+            None => msg.summary.has_attachments,
+        };
+        if !has_file && !WORDS.iter().any(|w| subject.contains(w)) {
             return Ok(None);
         }
         let provider = self.provider(&msg.summary.account_id).await?;
@@ -852,13 +868,23 @@ impl MailService {
         Ok(Some(data).filter(|d| !d.trim().is_empty()))
     }
 
-    /// A meeting email with an iCalendar part (IMAP accounts).
+    /// A meeting email with an iCalendar part or a calendar file.
     async fn email_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
-        use crate::calendar::ical;
         let Some(data) = self.invite_data(msg).await? else { return Ok(None) };
         let account = self.account(&msg.summary.account_id).await?;
         let me = ical::Identity::new(&account.display_name, &account.email);
-        let Some(parsed) = ical::parse_invite(&data, &me) else { return Ok(None) };
+        // Answered by email unless the account's calendar can't (Outlook: its
+        // server turns invitations into meeting emails itself).  A published
+        // event, or a file without a `METHOD`: an event to add.
+        let file_only = match self.calendar_provider(&account.id).await {
+            Ok(calendar) => !calendar.answers_by_email(),
+            Err(_) => account.provider == ProviderKind::Outlook,
+        };
+        let parsed = match ical::parse_invite(&data, &me) {
+            Some(p) if p.method != "PUBLISH" && !file_only => p,
+            Some(p) if p.kind != InviteKind::Request => return Ok(None),
+            _ => return self.file_invite(&account, &data, &me).await,
+        };
         let key = if parsed.occurrence.is_some() { parsed.event.remote_id.as_str() } else { parsed.uid.as_str() };
         // In this account's calendar, or another account's with the same
         // address (a Microsoft calendar next to a Zoho mailbox).
@@ -891,7 +917,229 @@ impl MailService {
             // It may already be on the server, not yet synced.
             self.calendar_sync.trigger(&account.id).await;
         }
-        Ok(Some(MeetingInvite { kind: parsed.kind, event: Some(event), series, in_calendar }))
+        Ok(Some(MeetingInvite {
+            kind: parsed.kind,
+            event: Some(event),
+            series,
+            in_calendar,
+            source: InviteSource::Email,
+            service: None,
+        }))
+    }
+
+    /// A calendar file in an email: its first event, and that event in your
+    /// calendars once it's been added.
+    async fn file_invite(&self, account: &Account, data: &str, me: &ical::Identity) -> ApiResult<Option<MeetingInvite>> {
+        let Some(file) = ical::file_events(data, me).into_iter().next() else { return Ok(None) };
+        let series = file.input.recurrence.is_some();
+        // By its uid (a CalDAV calendar may keep it), else by its title and time.
+        let mut events = Vec::new();
+        if !file.uid.is_empty() {
+            for a in self.store.accounts_with_email(&account.email).await? {
+                if a.id == account.id || a.use_calendar {
+                    events.extend(self.store.events_by_remote(&a.id, &file.uid).await?);
+                }
+            }
+        }
+        let now = crate::store::utc_text(chrono::Utc::now());
+        let found = match events.iter().find(|e| e.end > now).or(events.last()).cloned() {
+            Some(e) => Some(e),
+            None => self.added_event(&file.event).await?,
+        };
+        let service = file.event.online_url.as_deref().map(|url| meeting_text::service(url).to_string());
+        let in_calendar = found.is_some();
+        let event = found.unwrap_or_else(|| transient_event(&account.id, file.event));
+        Ok(Some(MeetingInvite {
+            kind: InviteKind::Request,
+            event: Some(event),
+            series,
+            in_calendar,
+            source: InviteSource::File,
+            service,
+        }))
+    }
+
+    /// The meeting an email's text describes (a pasted Zoom invitation), when
+    /// it gives a time.  Read from the cached body.
+    async fn text_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
+        let Some(body) = self.store.cached_body(msg.summary.id).await? else { return Ok(None) };
+        let Some(found) = meeting_text::find(&meeting_text::body_text(&body), sent_at(msg)) else { return Ok(None) };
+        let (Some(start), Some(end)) = (found.start, found.end) else { return Ok(None) };
+        let title = found.title.clone().unwrap_or_else(|| meeting_title(&msg.summary.subject, found.service));
+        let event = crate::calendar::RemoteEvent {
+            remote_id: String::new(),
+            change_key: None,
+            series_id: None,
+            kind: EventKind::Single,
+            title,
+            location: String::new(),
+            start,
+            end,
+            all_day: false,
+            time_zone: found.time_zone.clone(),
+            show_as: ShowAs::Busy,
+            sensitivity: crate::calendar::Sensitivity::Normal,
+            categories: Vec::new(),
+            organizer: None,
+            is_organizer: true,
+            attendees: Vec::new(),
+            my_response: ResponseStatus::None,
+            reminder_minutes: None,
+            online_url: Some(found.join_url.clone()),
+            is_cancelled: false,
+            preview: String::new(),
+            has_attachments: false,
+        };
+        let added = self.added_event(&event).await?;
+        let in_calendar = added.is_some();
+        let event = added.unwrap_or_else(|| transient_event(&msg.summary.account_id, event));
+        Ok(Some(MeetingInvite {
+            kind: InviteKind::Request,
+            event: Some(event),
+            series: false,
+            in_calendar,
+            source: InviteSource::Text,
+            service: Some(found.service.to_string()),
+        }))
+    }
+
+    /// An event in your calendars like `e`: the same start, and its title or
+    /// join link (one added from an email before).
+    async fn added_event(&self, e: &crate::calendar::RemoteEvent) -> ApiResult<Option<CalendarEvent>> {
+        let start = crate::store::utc_text(e.start);
+        let title = e.title.trim().to_lowercase();
+        let around = self.store.events_between(e.start, e.start + chrono::Duration::seconds(1)).await?;
+        Ok(around.into_iter().find(|c| {
+            let same_title = !title.is_empty() && c.title.trim().to_lowercase() == title;
+            let same_link = e.online_url.as_deref().is_some_and(|url| {
+                c.online_url.as_deref() == Some(url) || c.location.contains(url) || c.preview.contains(url)
+            });
+            c.start == start && !c.is_cancelled && (same_title || same_link)
+        }))
+    }
+
+    /// A new event made from an email (Add to calendar): the event in its
+    /// calendar file, else the meeting its text describes, else its subject
+    /// and text.  `calendar_id` is empty, and `start` / `end` too when the
+    /// email gives no time.  Nobody is invited.
+    pub async fn event_from_message(&self, message_id: i64) -> ApiResult<EventInput> {
+        let msg = self.cached(message_id).await?;
+        let account = self.account(&msg.summary.account_id).await?;
+        let me = ical::Identity::new(&account.display_name, &account.email);
+        if let Some(data) = self.invite_data(&msg).await? {
+            if let Some(file) = ical::file_events(&data, &me).into_iter().next() {
+                return Ok(file.input);
+            }
+        }
+        let text = meeting_text::body_text(&self.message_body(message_id).await?);
+        let found = meeting_text::find(&text, sent_at(&msg));
+        let mut input = EventInput {
+            calendar_id:      String::new(),
+            title:            meeting_title(&msg.summary.subject, found.as_ref().map_or("", |m| m.service)),
+            location:         String::new(),
+            start:            String::new(),
+            end:              String::new(),
+            all_day:          false,
+            time_zone:        None,
+            show_as:          ShowAs::Busy,
+            sensitivity:      crate::calendar::Sensitivity::Normal,
+            categories:       Vec::new(),
+            reminder_minutes: None,
+            body_html:        Some(ical::text_to_html(&text[..floor_char(&text, MAX_EVENT_TEXT)])),
+            recurrence:       None,
+            attendees:        None,
+            online_meeting:   None,
+        };
+        if let Some(m) = found {
+            if let Some(title) = m.title {
+                input.title = title;
+            }
+            input.location = m.join_url;
+            if let (Some(start), Some(end)) = (m.start, m.end) {
+                input.start = crate::store::utc_text(start);
+                input.end = crate::store::utc_text(end);
+                input.time_zone = m.time_zone;
+            }
+        }
+        Ok(input)
+    }
+
+    /// The events in a calendar file (`.ics`), to import.
+    pub fn read_calendar_file(&self, ics: &str) -> ApiResult<Vec<EventInput>> {
+        if ics.len() > MAX_CALENDAR_FILE {
+            return Err(ApiError::invalid("This calendar file is too large to import"));
+        }
+        let events = ical::file_events(ics, &ical::Identity::default());
+        if events.is_empty() {
+            return Err(ApiError::invalid("No events were found in this file"));
+        }
+        Ok(events.into_iter().map(|f| f.input).collect())
+    }
+
+    /// The events in a calendar file attached to an email, to import.
+    pub async fn attachment_calendar(&self, message_id: i64, attachment_id: &str) -> ApiResult<Vec<EventInput>> {
+        let file = self.attachment_file(message_id, attachment_id).await?;
+        let ics = ical::calendar_text(&file.data).ok_or_else(|| ApiError::invalid("No events were found in this file"))?;
+        self.read_calendar_file(&ics)
+    }
+
+    /// Add events from a calendar file to a calendar.  Ones already there
+    /// (the same title at the same time) are skipped, and nobody is invited.
+    pub async fn import_events(&self, account_id: &str, calendar_id: &str, events: Vec<EventInput>) -> ApiResult<ImportResult> {
+        self.writable_calendar(account_id, calendar_id).await?;
+        let provider = self.calendar_provider(account_id).await?;
+        let mut result = ImportResult { added: 0, skipped: 0, failed: Vec::new() };
+        let mut series = false;
+        for mut input in events {
+            input.calendar_id = calendar_id.to_string();
+            input.attendees = None;
+            input.online_meeting = None;
+            if self.already_in(account_id, calendar_id, &input).await? {
+                result.skipped += 1;
+                continue;
+            }
+            let _lock = self.store.lock_calendars(account_id).await;
+            match provider.create_event(calendar_id, &input).await {
+                Ok(created) => {
+                    if input.recurrence.is_some() {
+                        series = true;
+                    } else {
+                        self.store.upsert_events(account_id, calendar_id, std::slice::from_ref(&created)).await?;
+                    }
+                    result.added += 1;
+                }
+                Err(e) => {
+                    let title = if input.title.trim().is_empty() { "(No title)" } else { input.title.trim() };
+                    result.failed.push(format!("{title}: {}", ApiError::from(e).message));
+                }
+            }
+        }
+        if series {
+            self.resync_calendar(account_id, calendar_id).await?;
+        } else if result.added > 0 {
+            self.calendar_changed(account_id);
+        }
+        Ok(result)
+    }
+
+    /// Whether a calendar has an event with this title at this time.
+    async fn already_in(&self, account_id: &str, calendar_id: &str, input: &EventInput) -> ApiResult<bool> {
+        let start = if input.all_day {
+            chrono::NaiveDate::parse_from_str(&input.start, "%Y-%m-%d").ok().map(ical::date_instant)
+        } else {
+            chrono::DateTime::parse_from_rfc3339(&input.start).ok().map(|t| t.to_utc())
+        };
+        let Some(start) = start else { return Ok(false) };
+        let text = crate::store::utc_text(start);
+        let title = input.title.trim().to_lowercase();
+        Ok(self
+            .store
+            .events_between(start, start + chrono::Duration::seconds(1))
+            .await?
+            .iter()
+            .any(|e| {
+                e.account_id == account_id && e.calendar_id == calendar_id && e.start == text && e.title.trim().to_lowercase() == title
+            }))
     }
 
     /// Answer an invitation that isn't in your calendar yet: it goes into
@@ -2228,6 +2476,34 @@ fn already_added(email: &str, provider: crate::account::ProviderKind) -> ApiErro
 }
 
 /// An event from an email (not in a calendar) shown like a cached one.
+/// When an email was sent (now when its date can't be read).
+fn sent_at(msg: &CachedMessage) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(&msg.summary.date).map_or_else(|_| chrono::Utc::now(), |t| t.to_utc())
+}
+
+/// An event's title from an email's subject, without its reply and forward
+/// prefixes ("RE: FW: Plans" → "Plans"); "Zoom meeting" when it has none.
+fn meeting_title(subject: &str, service: &str) -> String {
+    const PREFIXES: &[&str] = &["re:", "fw:", "fwd:", "aw:", "wg:", "tr:", "sv:", "vs:", "antw:", "rif:", "r:", "i:"];
+    let mut s = subject.trim();
+    while let Some(p) = PREFIXES.iter().find(|p| s.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p))) {
+        s = s[p.len()..].trim_start();
+    }
+    match (s.is_empty(), service.is_empty()) {
+        (false, _) => s.to_string(),
+        (true, false) => format!("{service} meeting"),
+        (true, true) => String::new(),
+    }
+}
+
+/// The largest char boundary at or below `max`.
+fn floor_char(text: &str, max: usize) -> usize {
+    if text.len() <= max {
+        return text.len();
+    }
+    (0..=max).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0)
+}
+
 fn transient_event(account_id: &str, e: crate::calendar::RemoteEvent) -> CalendarEvent {
     CalendarEvent {
         id: 0,

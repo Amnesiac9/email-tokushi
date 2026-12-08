@@ -11,6 +11,7 @@
   import { sameDay } from '$lib/calendar/dates';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { importStore } from '$lib/stores/importEvents.svelte';
   import SidebarFooter from '../layout/SidebarFooter.svelte';
 
   const byAccount = $derived(
@@ -63,6 +64,23 @@
     uiStore.openSettings({ type: 'account', accountId: account.id });
   }
 
+  // Import events: a calendar file (.ics) from this computer.
+  let fileInput = $state<HTMLInputElement | null>(null);
+  /** The calendar it was asked for from (its menu), else chosen in the dialog. */
+  let importInto: Calendar | undefined;
+
+  function pickFile(into?: Calendar) {
+    importInto = into;
+    fileInput?.click();
+  }
+
+  function onFilePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) importStore.fromFile(file, importInto);
+  }
+
   function calendarMenu(e: MouseEvent, c: Calendar, account: Account) {
     const items: MenuItem[] = [
       { label: calendarStore.isShown(c) ? 'Hide' : 'Show', action: () => calendarStore.toggle(c) },
@@ -77,6 +95,9 @@
         pick: color => calendarStore.setColor(c, color),
       },
     ];
+    if (c.can_edit) {
+      items.push({ kind: 'separator' }, { label: 'Import events…', icon: 'calendar', action: () => pickFile(c) });
+    }
     if (owned(c, account) && managesCalendars(account)) {
       items.push(
         { kind: 'separator' },
@@ -221,7 +242,12 @@
 
   {#if accountStore.calendarAccounts.length === 0}
     <p class="muted">{accountStore.accounts.length === 0 ? 'Add an account to see its calendars.' : 'No accounts are used for calendars.'}</p>
+  {:else if eventEditor.writable().length > 0}
+    <button class="import-btn" title="Add the events in a calendar file (.ics)" onclick={() => pickFile()}>
+      <Icon name="calendar" size={13} /> Import events…
+    </button>
   {/if}
+  <input bind:this={fileInput} type="file" accept=".ics,.ical,text/calendar" hidden onchange={onFilePicked} />
 </div>
 
 <SidebarFooter />
@@ -480,6 +506,27 @@
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
+  }
+
+  .import-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: calc(100% - 16px);
+    margin: 10px 8px 0;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .import-btn:hover {
+    background: var(--bg-overlay);
+    color: var(--text-primary);
   }
 
   .link-btn {

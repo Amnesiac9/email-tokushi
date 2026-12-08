@@ -16,6 +16,8 @@
   import FolderDialog from '../sidebar/FolderDialog.svelte';
   import ColorPickerHost from '../ui/ColorPickerHost.svelte';
   import AnswerDialog from '../calendar/AnswerDialog.svelte';
+  import ImportDialog from '../calendar/ImportDialog.svelte';
+  import { importStore } from '$lib/stores/importEvents.svelte';
   import ReminderStack from '../calendar/ReminderStack.svelte';
   import OutboxToasts from '../compose/OutboxToasts.svelte';
   import AddAccountModal from '../accounts/AddAccountModal.svelte';
@@ -45,6 +47,12 @@
     }
     if (account.use_calendar) calendarStore.reload().catch(e => console.error('Calendars failed to load:', e));
   }
+
+  // An event form opened from mail (Add to calendar) goes back there when it
+  // closes, unless you've since left the calendar yourself.
+  $effect(() => {
+    if (uiStore.mode !== 'calendar' && eventEditor.form?.returnTo) eventEditor.form.returnTo = undefined;
+  });
 
   onMount(async () => {
     fileDropStore.start();
@@ -200,6 +208,9 @@
 <ColorPickerHost />
 {#if eventEditor.answer}
   <AnswerDialog />
+{/if}
+{#if importStore.state}
+  <ImportDialog />
 {/if}
 <ReminderStack />
 <OutboxToasts />
