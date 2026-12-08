@@ -48,6 +48,12 @@
     if (account.use_calendar) calendarStore.reload().catch(e => console.error('Calendars failed to load:', e));
   }
 
+  // An event form opened from mail (Add to calendar) goes back there when it
+  // closes, unless you've since left the calendar yourself.
+  $effect(() => {
+    if (uiStore.mode !== 'calendar' && eventEditor.form?.returnTo) eventEditor.form.returnTo = undefined;
+  });
+
   onMount(async () => {
     fileDropStore.start();
     await accountStore.load();

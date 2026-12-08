@@ -2,6 +2,7 @@
 // email, into a calendar chosen in the dialog.  Nobody is invited.
 
 import { api, errorMessage, type Calendar, type EventInput, type ImportResult, type MessageAttachment } from '$lib/api';
+import { localZone } from '$lib/calendar/zones';
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
 import { eventEditor } from '$lib/stores/eventEditor.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
@@ -66,7 +67,9 @@ class ImportStore {
     s.busy = true;
     s.error = null;
     try {
-      const result = await api.importEvents(accountId, rest.join('/'), s.events);
+      // Times without a zone (floating) are this computer's, also for a series after a clock change.
+      const events = s.events.map(e => (e.all_day || e.time_zone ? e : { ...e, time_zone: localZone() }));
+      const result = await api.importEvents(accountId, rest.join('/'), events);
       if (this.state !== s) return;
       s.result = result;
       calendarStore.setLastCalendar(s.calendar);

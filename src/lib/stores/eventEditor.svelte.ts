@@ -101,6 +101,17 @@ function knownZone(zone: string | null | undefined): string {
   return zone && zoneList().includes(zone) ? zone : localZone();
 }
 
+/** A Teams meeting's join link (others, such as Zoom's, don't tick "Teams meeting"). */
+function isTeamsLink(url: string | null): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return ['teams.microsoft.com', 'teams.live.com'].some(h => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
 /** Start and end as instants (all-day: local midnights), for checks and the card. */
 export function draftRange(d: EventDraft): { start: Date; end: Date } {
   if (d.allDay) return { start: parseDay(d.startDate), end: addDays(parseDay(d.endDate), 1) };
@@ -429,7 +440,7 @@ class EventEditorStore {
       recurrenceChanged: false,
       attendees:   e.attendees.map(a => ({ name: a.name, address: a.address, kind: a.kind })),
       attendeesChanged: false,
-      online:      !!e.online_url,
+      online:      isTeamsLink(e.online_url),
       onlineChanged: false,
     };
     const form: EditorForm = { draft, event: e, scope, loading: true, invited: this.isInvite(e), saving: false, error: null };

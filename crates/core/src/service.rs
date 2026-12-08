@@ -876,7 +876,10 @@ impl MailService {
         // Answered by email unless the account's calendar can't (Outlook: its
         // server turns invitations into meeting emails itself).  A published
         // event, or a file without a `METHOD`: an event to add.
-        let file_only = self.calendar_provider(&account.id).await.is_ok_and(|c| !c.answers_by_email());
+        let file_only = match self.calendar_provider(&account.id).await {
+            Ok(calendar) => !calendar.answers_by_email(),
+            Err(_) => account.provider == ProviderKind::Outlook,
+        };
         let parsed = match ical::parse_invite(&data, &me) {
             Some(p) if p.method != "PUBLISH" && !file_only => p,
             Some(p) if p.kind != InviteKind::Request => return Ok(None),

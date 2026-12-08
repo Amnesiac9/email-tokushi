@@ -48,24 +48,28 @@ pub fn find(text: &str, sent: DateTime<Utc>) -> Option<TextMeeting> {
     let link_at = text.find(&join_url).unwrap_or(0);
     let lower = text.to_ascii_lowercase();
     let toks = tokens(text);
+    // The email's own text first, then what it quotes or forwards.
+    let quoted = quote_start(&lower);
+    let own = 0..quoted;
     let mut meeting = TextMeeting {
         service: service(&join_url),
         join_url,
-        title: topic(text, &lower),
+        title: topic(text, &lower, own.clone()),
         start: None,
         end: None,
         time_zone: None,
     };
-    let Some(found) = labelled(&toks, sent).or_else(|| unlabelled(&toks, sent, link_at)) else {
-        return Some(meeting);
+    let found = match labelled(&toks, sent, own.clone()).or_else(|| unlabelled(&toks, sent, link_at, own)) {
+        Some(found) => found,
+        None => {
+            let rest = quoted..text.len();
+            meeting.title = meeting.title.or_else(|| topic(text, &lower, rest.clone()));
+            let Some(found) = labelled(&toks, sent, rest.clone()).or_else(|| unlabelled(&toks, sent, link_at, rest)) else {
+                return Some(meeting);
+            };
+            found
+        }
     };
-    // The zone after the time, else a "Time zone:" line (Google's).
-    let zone = found.zone_at.and_then(|at| zone_at(&text[at..])).or_else(|| {
-        ["time zone:", "timezone:"]
-            .iter()
-            .find_map(|label| lower.find(label).map(|i| i + label.len()))
-            .and_then(|at| zone_at(&text[at..]))
-    });
     let start = found.date.and_time(found.start);
     let end = match found.end {
         Some(t) => {
@@ -74,6 +78,16 @@ pub fn find(text: &str, sent: DateTime<Utc>) -> Option<TextMeeting> {
         }
         None => start + found.length.unwrap_or(Duration::minutes(DEFAULT_LENGTH_MINUTES)),
     };
+    // The zone after the time, else a "Time zone:" line (Google's).
+    let written = found.zone_at.map(|at| zone_at(&text[at..])).filter(|z| *z != WrittenZone::default());
+    let zone = written
+        .or_else(|| {
+            ["time zone:", "timezone:"]
+                .iter()
+                .find_map(|label| lower.find(label).map(|i| i + label.len()))
+                .map(|at| zone_at(&text[at..]))
+        })
+        .and_then(|z| z.resolve(start));
     meeting.time_zone = match &zone {
         Some(ZoneHit::Named(tz)) => Some(tz.name().to_string()),
         _ => None,
@@ -82,6 +96,47 @@ pub fn find(text: &str, sent: DateTime<Utc>) -> Option<TextMeeting> {
     meeting.start = Some(zone.to_utc(start));
     meeting.end = Some(zone.to_utc(end));
     Some(meeting)
+}
+
+/// Where quoted or forwarded mail starts in the (lower-case) text: "On …
+/// wrote:", "-----Original Message-----", a "From: … Sent:" header, a line
+/// starting with ">".  The text's length when there's none.
+fn quote_start(lower: &str) -> usize {
+    let mut at = lower.len();
+    for marker in ["-----original message-----", "---------- forwarded message", "begin forwarded message"] {
+        if let Some(i) = lower.find(marker) {
+            at = at.min(i);
+        }
+    }
+    if let Some(i) = lower.find("wrote:") {
+        // From its "On" (Gmail, Apple Mail), else the start of its line.
+        let from = floor_char(lower, i.saturating_sub(300));
+        let window = &lower[from..i];
+        let on = window
+            .match_indices("on ")
+            .filter(|(j, _)| *j == 0 || window[..*j].ends_with([' ', '\n']))
+            .map(|(j, _)| from + j)
+            .last();
+        at = at.min(on.unwrap_or_else(|| lower[..i].rfind('\n').map_or(0, |n| n + 1)));
+    }
+    if lower.starts_with('>') {
+        return 0;
+    }
+    if let Some(i) = lower.find("\n>") {
+        at = at.min(i + 1);
+    }
+    // Outlook's header over a reply: "From: … Sent: …" (or "Date:").
+    for (i, _) in lower.match_indices("from:") {
+        if i >= at {
+            break;
+        }
+        let near = &lower[i..i + floor_char(&lower[i..], 400)];
+        if near.contains("sent:") || near.contains("date:") {
+            at = i;
+            break;
+        }
+    }
+    at
 }
 
 /// An email's text, as meetings are looked for in it: the HTML as text,
@@ -160,9 +215,10 @@ fn floor_char(text: &str, max: usize) -> usize {
 
 // ── Topic ────────────────────────────────────────────────────────────────────
 
-/// Zoom's "Topic: …", up to the next label or the end of the line.
-fn topic(text: &str, lower: &str) -> Option<String> {
-    let start = lower.find("topic:")? + "topic:".len();
+/// Zoom's "Topic: …" in `within` (byte offsets), up to the next label or
+/// the end of the line.
+fn topic(text: &str, lower: &str, within: std::ops::Range<usize>) -> Option<String> {
+    let start = within.start + lower[within.clone()].find("topic:")? + "topic:".len();
     let rest = &lower[start..];
     const ENDS: &[&str] = &["time:", "when:", "join ", "join\n", "meeting id", "https://", "\n"];
     let len = ENDS.iter().filter_map(|e| rest.find(e)).min().unwrap_or(rest.len());
@@ -500,32 +556,38 @@ fn when_at(toks: &[Token], i: usize, sent: DateTime<Utc>) -> Option<(Found, usiz
     let (start, end) = clock(start, end)?;
     let length = length(&mut p);
     while p.eat_sym(&['|', ',']) {}
-    let year = d.year.unwrap_or_else(|| {
-        // Without a year: the next such date from when the email was sent.
-        let sent_day = sent.date_naive();
-        match NaiveDate::from_ymd_opt(sent_day.year(), d.month, d.day) {
-            Some(date) if date < sent_day - Duration::days(30) => sent_day.year() + 1,
-            _ => sent_day.year(),
+    let date = match d.year {
+        Some(year) => NaiveDate::from_ymd_opt(year, d.month, d.day)?,
+        // Without a year: the first such date from a month before the email was sent.
+        None => {
+            let sent_day = sent.date_naive();
+            let year = sent_day.year();
+            [year - 1, year, year + 1]
+                .into_iter()
+                .filter_map(|y| NaiveDate::from_ymd_opt(y, d.month, d.day))
+                .find(|date| *date >= sent_day - Duration::days(30))?
         }
-    });
-    let date = NaiveDate::from_ymd_opt(year, d.month, d.day)?;
+    };
     let zone_at = toks.get(p.i).filter(|t| t.tok != Tok::Break).map(|t| t.start);
     Some((Found { date, start, end, length, zone_at }, p.i))
 }
 
-/// A time after a label: `Time:`, `When:`, `Date and time:`, `Start time:`.
-fn labelled(toks: &[Token], sent: DateTime<Utc>) -> Option<Found> {
+/// A time after a label in `within` (byte offsets): `Time:`, `When:`,
+/// `Date and time:`, `Start time:`.
+fn labelled(toks: &[Token], sent: DateTime<Utc>, within: std::ops::Range<usize>) -> Option<Found> {
     const LABELS: &[&str] = &["time", "when", "starts", "start", "begins"];
     toks.windows(2).enumerate().find_map(|(k, pair)| {
-        let label = matches!(&pair[0].tok, Tok::Word(w) if LABELS.contains(&w.as_str()));
+        let label = within.contains(&pair[0].start)
+            && matches!(&pair[0].tok, Tok::Word(w) if LABELS.contains(&w.as_str()));
         (label && pair[1].tok == Tok::Sym(':')).then_some(())?;
         when_at(toks, k + 2, sent).map(|(found, _)| found)
     })
 }
 
-/// The first date with a time near the join link, not in a quoted email's
-/// header ("Sent:", "On … wrote:") and not long before the email was sent.
-fn unlabelled(toks: &[Token], sent: DateTime<Utc>, link_at: usize) -> Option<Found> {
+/// The first date with a time in `within` near the join link, not in a
+/// quoted email's header ("Sent:", "On … wrote:") and not long before the
+/// email was sent.
+fn unlabelled(toks: &[Token], sent: DateTime<Utc>, link_at: usize, within: std::ops::Range<usize>) -> Option<Found> {
     let earliest = sent.date_naive() - Duration::days(1);
     (0..toks.len()).find_map(|k| {
         let starts = match &toks[k].tok {
@@ -533,7 +595,7 @@ fn unlabelled(toks: &[Token], sent: DateTime<Utc>, link_at: usize) -> Option<Fou
             Tok::Num(..) => true,
             _ => false,
         };
-        if !starts || toks[k].start.abs_diff(link_at) > NEAR_LINK {
+        if !starts || !within.contains(&toks[k].start) || toks[k].start.abs_diff(link_at) > NEAR_LINK {
             return None;
         }
         // In a quoted email's header: "Sent: Monday, December 7, …".
@@ -545,7 +607,11 @@ fn unlabelled(toks: &[Token], sent: DateTime<Utc>, link_at: usize) -> Option<Fou
             return None;
         }
         let (found, next) = when_at(toks, k, sent)?;
-        let quoted = toks[next..].iter().take(40).any(|t| t.tok == Tok::Word("wrote".into()));
+        let quoted = toks[next..]
+            .iter()
+            .take(40)
+            .take_while(|t| t.start < within.end)
+            .any(|t| t.tok == Tok::Word("wrote".into()));
         (!quoted && found.date >= earliest).then_some(found)
     })
 }
@@ -558,6 +624,40 @@ enum ZoneHit {
     /// Seconds east of UTC.
     Offset(i32),
     Local,
+}
+
+/// A zone as written after a time: a name, an offset, or both.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct WrittenZone {
+    name:   Option<Tz>,
+    /// Seconds east of UTC.
+    offset: Option<i32>,
+}
+
+impl WrittenZone {
+    /// The zone for a time at `local`: the name, unless an offset written
+    /// with it disagrees ("(UTC+12:00) Coordinated Universal Time+12").
+    fn resolve(self, local: NaiveDateTime) -> Option<ZoneHit> {
+        match (self.name, self.offset) {
+            (Some(tz), Some(secs)) if !offset_fits(tz, local, secs) => Some(ZoneHit::Offset(secs)),
+            (Some(tz), _) => Some(ZoneHit::Named(tz)),
+            (None, Some(secs)) => Some(ZoneHit::Offset(secs)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Whether a zone is `secs` east of UTC at `local`, or in its standard time
+/// that year (Windows writes "(UTC-08:00) Pacific Time" all year).
+fn offset_fits(tz: Tz, local: NaiveDateTime, secs: i32) -> bool {
+    use chrono::{Offset, TimeZone};
+    let year = local.year();
+    let winter = NaiveDate::from_ymd_opt(year, 1, 15).map(|d| d.and_time(NaiveTime::MIN));
+    let summer = NaiveDate::from_ymd_opt(year, 7, 15).map(|d| d.and_time(NaiveTime::MIN));
+    [Some(local), winter, summer]
+        .into_iter()
+        .flatten()
+        .any(|t| tz.offset_from_utc_datetime(&t).fix().local_minus_utc() == secs)
 }
 
 impl ZoneHit {
@@ -686,6 +786,8 @@ const ZONE_NAMES: &[(&str, &str)] = &[
     ("new zealand time", "Pacific/Auckland"),
     ("nzst", "Pacific/Auckland"),
     ("nzdt", "Pacific/Auckland"),
+    ("west coast time", "America/Los_Angeles"),
+    ("east coast time", "America/New_York"),
     ("brasilia time", "America/Sao_Paulo"),
     ("brt", "America/Sao_Paulo"),
     ("south africa standard time", "Africa/Johannesburg"),
@@ -729,26 +831,29 @@ const MORE_CITIES: &[(&str, &str)] = &[
     ("cape_town", "Africa/Johannesburg"),
     ("rio_de_janeiro", "America/Sao_Paulo"),
     ("wellington", "Pacific/Auckland"),
+    // The country (Pacific/Samoa is American Samoa, a day behind).
+    ("samoa", "Pacific/Apia"),
 ];
 
 /// City → zone, from the zone database's names (`Europe/London` → `london`).
 fn cities() -> &'static HashMap<String, Tz> {
     static CITIES: OnceLock<HashMap<String, Tz>> = OnceLock::new();
     CITIES.get_or_init(|| {
-        const AREAS: &[&str] =
-            &["Africa", "America", "Antarctica", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"];
+        const AREAS: &[&str] = &["Africa", "America", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"];
+        // Old names that are ordinary words ("Australia/West", "Indian/Christmas").
+        const WORDS: &[&str] = &["west", "east", "north", "south", "easter", "wake", "midway", "jersey", "christmas", "virgin"];
         let mut map = HashMap::new();
         for tz in chrono_tz::TZ_VARIANTS {
             let name = tz.name();
             let Some((area, _)) = name.split_once('/') else { continue };
             let city = name.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
-            if AREAS.contains(&area) && city.len() >= 4 {
+            if AREAS.contains(&area) && city.len() >= 4 && !WORDS.contains(&city.as_str()) {
                 map.entry(city).or_insert(tz);
             }
         }
         for (city, zone) in MORE_CITIES {
             if let Ok(tz) = zone.parse() {
-                map.entry(city.to_string()).or_insert(tz);
+                map.insert(city.to_string(), tz);
             }
         }
         map
@@ -797,27 +902,55 @@ fn offset(s: &str) -> Option<(i32, usize)> {
     Some((sign * (hours * 3600 + minutes * 60), 3 + (rest.len() - trimmed.len()) + sign_char.len_utf8() + used))
 }
 
-/// The zone named at the start of `s`, as meeting services and people
+/// The zone written at the start of `s`, as meeting services and people
 /// write it: `Pacific Time (US and Canada)`, `(UTC-08:00) Pacific Time (US
 /// & Canada)`, `(PST)`, `America/Los_Angeles`, `W. Europe Standard Time`,
-/// `London`, `Mumbai, Kolkata, New Delhi`, or just an offset.
-fn zone_at(s: &str) -> Option<ZoneHit> {
+/// `London`, `Mumbai, Kolkata, New Delhi`, an offset, or ISO's `Z` / `+01:00`.
+fn zone_at(s: &str) -> WrittenZone {
+    let t = s.trim_start();
+    // Straight after an ISO time: `Z`, `+01:00`.
+    if let Some(rest) = t.strip_prefix(['Z', 'z']) {
+        if !rest.starts_with(|c: char| c.is_alphanumeric()) {
+            return WrittenZone { name: Some(Tz::UTC), offset: None };
+        }
+    }
+    if t.starts_with(['+', '-', '−']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        if let Some((secs, _)) = offset(&format!("UTC{t}")) {
+            return WrittenZone { name: None, offset: Some(secs) };
+        }
+    }
     let s = s.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '|' | ',' | '-' | '–'));
     let s = &s[..floor_char(s, 120)];
     let s = &s[..s.find('\n').unwrap_or(s.len())];
-    let (fixed, s) = match offset(s) {
+    let (offset, s) = match offset(s) {
         Some((secs, used)) => (Some(secs), s[used..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']'))),
         None => (None, s),
     };
-    named(s).map(ZoneHit::Named).or(fixed.map(ZoneHit::Offset))
+    WrittenZone { name: named(s), offset }
 }
+
+/// Region words that name a zone alone ("9 AM Pacific") but start other
+/// zones' names too ("Central Europe Standard Time", "Pacific SA").
+const REGIONS: &[&str] = &["pacific", "mountain", "central", "eastern"];
+/// Words after a region word that make it another zone's name.
+const NOT_AFTER_REGION: &[&str] = &[
+    "america", "europe", "european", "africa", "african", "asia", "asian", "australia", "australian", "brazil",
+    "brazilian", "indonesia", "pacific", "sa", "mexico",
+];
 
 fn named(s: &str) -> Option<Tz> {
     let lower = s.to_ascii_lowercase();
     // Longest names first ("pacific standard time" before "pacific").
     let mut names: Vec<&(&str, &str)> = ZONE_NAMES.iter().collect();
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-    if let Some((_, zone)) = names.iter().find(|(name, _)| starts_with_word(&lower, name)) {
+    let fits = |name: &str| {
+        if !starts_with_word(&lower, name) {
+            return false;
+        }
+        let next = lower[name.len()..].split_whitespace().next().unwrap_or_default();
+        !(REGIONS.contains(&name) && NOT_AFTER_REGION.contains(&next.trim_matches(|c: char| !c.is_alphanumeric())))
+    };
+    if let Some((_, zone)) = names.iter().find(|(name, _)| fits(name)) {
         return zone.parse().ok();
     }
     // Windows names and IANA names: the longest run of words that is one.
@@ -954,7 +1087,48 @@ mod tests {
         assert_eq!(offset("GMT+1 "), Some((3600, 5)));
         assert_eq!(offset("UTC +0530"), Some((5 * 3600 + 1800, 9)));
         assert_eq!(offset("UTC"), None);
-        assert_eq!(zone_at(" (PST) Join"), Some(ZoneHit::Named(chrono_tz::America::Los_Angeles)));
-        assert_eq!(zone_at("Join Zoom Meeting https://zoom.us/j/1"), None);
+        assert_eq!(zone_at(" (PST) Join").name, Some(chrono_tz::America::Los_Angeles));
+        assert_eq!(zone_at("Join Zoom Meeting https://zoom.us/j/1"), WrittenZone::default());
+    }
+
+    #[test]
+    fn offsets_win_over_names_that_disagree() {
+        let zone = |text: &str| {
+            let m = found(&format!("Time: Jun 10, 2027 10:00 AM {text}\nhttps://zoom.us/j/1"));
+            (m.start.unwrap(), m.time_zone)
+        };
+        assert_eq!(zone("(UTC+01:00) West Central Africa"), (at("2027-06-10T09:00:00Z"), None));
+        assert_eq!(zone("(UTC+13:00) Samoa"), (at("2027-06-09T21:00:00Z"), Some("Pacific/Apia".into())));
+        assert_eq!(zone("(UTC+12:00) Coordinated Universal Time+12"), (at("2027-06-09T22:00:00Z"), None));
+        assert_eq!(zone("(UTC-06:00) Central America"), (at("2027-06-10T16:00:00Z"), None));
+        assert_eq!(zone("Central Europe Standard Time"), (at("2027-06-10T08:00:00Z"), Some("Europe/Budapest".into())));
+        // Windows writes the standard offset all year.
+        assert_eq!(zone("(UTC-08:00) Pacific Time (US & Canada)"), (at("2027-06-10T17:00:00Z"), Some("America/Los_Angeles".into())));
+        assert_eq!(zone("West Coast time"), (at("2027-06-10T17:00:00Z"), Some("America/Los_Angeles".into())));
+        // ISO's own zone.
+        let m = found("Starts: 2026-12-08T14:00:00Z https://zoom.us/j/1");
+        assert_eq!(m.start, Some(at("2026-12-08T14:00:00Z")));
+        let m = found("Starts: 2026-12-08T14:00:00+01:00 https://zoom.us/j/1");
+        assert_eq!(m.start, Some(at("2026-12-08T13:00:00Z")));
+    }
+
+    #[test]
+    fn the_emails_own_text_before_what_it_quotes() {
+        let reply = "How about Thursday, December 10, 2026 at 3:00 PM PST? https://zoom.us/j/1\n\n\
+                     On Mon, Dec 7, 2026 at 9:22 PM Kim <kim@x.example> wrote:\n> Topic: Sync\n\
+                     > Time: Dec 8, 2026 09:30 AM Pacific Time https://zoom.us/j/1";
+        let m = found(reply);
+        assert_eq!((m.start, m.title), (Some(at("2026-12-10T23:00:00Z")), None));
+        // Forwarded: found in what it forwards.
+        let fwd = "FYI\n---------- Forwarded message ---------\nFrom: Kim\nDate: Mon, Dec 7, 2026 at 9:22 PM\n\
+                   Topic: Sync\nTime: Dec 8, 2026 09:30 AM Pacific Time\nhttps://zoom.us/j/1";
+        let m = found(fwd);
+        assert_eq!((m.start, m.title.as_deref()), (Some(at("2026-12-08T17:30:00Z")), Some("Sync")));
+    }
+
+    #[test]
+    fn dates_without_a_year_around_new_year() {
+        let m = find("When: Wednesday, December 30 · 10:00am UTC https://zoom.us/j/1", at("2027-01-03T12:00:00Z")).unwrap();
+        assert_eq!(m.start, Some(at("2026-12-30T10:00:00Z")));
     }
 }
