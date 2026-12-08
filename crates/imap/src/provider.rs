@@ -469,11 +469,26 @@ impl ImapProvider {
     /// The whole raw message.
     async fn download(&self, msg: &MessageRef) -> Result<Vec<u8>> {
         let (folder, uid) = (msg.folder_id.clone(), parse_uid(msg)?);
-        self.run(FETCH_TIMEOUT, |s| {
-            let folder = folder.clone();
-            Box::pin(async move { download_raw(s, &folder, uid).await })
-        })
-        .await
+        for attempt in 0..2 {
+            if attempt > 0 {
+                // A long-lived session can keep an old view of a folder and
+                // miss mail that arrived since, however often it's selected
+                // again (seen with Zoho; a new connection sees it).  Replace
+                // the connection before calling the message gone.
+                tracing::debug!(folder, uid, "message not returned; asking on a new connection");
+                self.ui.close().await;
+            }
+            let raw = self
+                .run(FETCH_TIMEOUT, |s| {
+                    let folder = folder.clone();
+                    Box::pin(async move { download_raw(s, &folder, uid).await })
+                })
+                .await?;
+            if let Some(raw) = raw {
+                return Ok(raw);
+            }
+        }
+        Err(anyhow!(MailError::NotFound("Message not found. It may have been moved or deleted.".into())))
     }
 }
 
@@ -485,35 +500,20 @@ fn parse_uid(msg: &MessageRef) -> Result<u32> {
 
 // ── IMAP operations ──────────────────────────────────────────────────────────
 
-/// How long to wait before asking again for a message the server didn't
-/// return (it may only just have arrived).
-const NOT_FOUND_RETRY: Duration = Duration::from_millis(1500);
-
-async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Result<Vec<u8>> {
-    for attempt in 0..2 {
-        if attempt > 0 {
-            // A message that only just arrived can be missing on this
-            // connection for a moment (seen with Zoho): ask once more.
-            tracing::debug!(folder, uid, "message not returned; asking again");
-            tokio::time::sleep(NOT_FOUND_RETRY).await;
-        }
-        // SELECT every time: a fresh view of the folder.
-        session.select(folder).await.context("SELECT")?;
-        // PEEK: opening a message must not set \Seen; read state is written explicitly.
-        let fetches = session
-            .uid_fetch(uid.to_string(), "BODY.PEEK[]")
-            .await
-            .context("UID FETCH BODY")?
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()
-            .context("UID FETCH BODY")?;
-        if let Some(fetch) = fetches.into_iter().find(|f| f.uid == Some(uid)) {
-            return Ok(fetch.body().map(<[u8]>::to_vec).unwrap_or_default());
-        }
-    }
-    Err(anyhow!(MailError::NotFound("Message not found. It may have been moved or deleted.".into())))
+/// The raw message, or `None` if the server didn't return it.
+async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Result<Option<Vec<u8>>> {
+    session.select(folder).await.context("SELECT")?;
+    // PEEK: opening a message must not set \Seen; read state is written explicitly.
+    let fetches = session
+        .uid_fetch(uid.to_string(), "BODY.PEEK[]")
+        .await
+        .context("UID FETCH BODY")?
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .context("UID FETCH BODY")?;
+    Ok(fetches.into_iter().find(|f| f.uid == Some(uid)).map(|f| f.body().map(<[u8]>::to_vec).unwrap_or_default()))
 }
 
 async fn store_flag(session: &mut ImapSession, uid: u32, flag: &str, add: bool) -> Result<()> {
