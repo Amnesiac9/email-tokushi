@@ -2958,7 +2958,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT
 
-Used by: cookie 0.18.1
+Used by: cookie 0.18.3
 
 ```
 Copyright (c) 2017 Sergio Benitez
