@@ -186,8 +186,22 @@ export const commands = {
 	getFreeBusy: (accountId: string, addresses: string[], start: string, end: string, options?: InvokeOptions) => __TAURI_INVOKE<FreeBusy[]>("get_free_busy", { accountId, addresses, start, end }, options),
 	/**  People to invite matching `query`. */
 	suggestPeople: (accountId: string, query: string, options?: InvokeOptions) => __TAURI_INVOKE<EventPerson[]>("suggest_people", { accountId, query }, options),
-	/**  What a meeting email is about (`null` for other mail). */
+	/**
+	 *  What a meeting email is about (`null` for other mail).  Meeting details
+	 *  in its text are read from the cached body: ask once it has loaded.
+	 */
 	getMeetingInvite: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<MeetingInvite | null>("get_meeting_invite", { messageId }, options),
+	/**
+	 *  A new event made from an email, for the editor (Add to calendar).
+	 *  `calendar_id` is empty, and `start` / `end` too when the email gives no time.
+	 */
+	eventFromMessage: (messageId: number, options?: InvokeOptions) => __TAURI_INVOKE<EventInput>("event_from_message", { messageId }, options),
+	/**  The events in a calendar file's text (`.ics`), to import. */
+	readCalendarFile: (ics: string, options?: InvokeOptions) => __TAURI_INVOKE<EventInput[]>("read_calendar_file", { ics }, options),
+	/**  The events in a calendar file attached to an email, to import. */
+	readAttachmentCalendar: (messageId: number, attachmentId: string, options?: InvokeOptions) => __TAURI_INVOKE<EventInput[]>("read_attachment_calendar", { messageId, attachmentId }, options),
+	/**  Add events from a calendar file to a calendar (ones already there are skipped). */
+	importEvents: (accountId: string, calendarId: string, events: EventInput[], options?: InvokeOptions) => __TAURI_INVOKE<ImportResult>("import_events", { accountId, calendarId, events }, options),
 	snoozeReminder: (eventId: number, minutes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("snooze_reminder", { eventId, minutes }, options),
 	dismissReminder: (eventId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_reminder", { eventId }, options),
 	createCalendar: (accountId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<Calendar>("create_calendar", { accountId, name }, options),
@@ -593,6 +607,15 @@ export type FreeBusy = {
 
 export type Frequency = "daily" | "weekly" | "monthly" | "yearly";
 
+/**  Events added from a calendar file. */
+export type ImportResult = {
+	added: number,
+	/**  Already in the calendar (the same title at the same time). */
+	skipped: number,
+	/**  The events that couldn't be added, with why. */
+	failed: string[],
+};
+
 export type InviteKind = 
 /**  An invitation (answer it). */
 "request" | 
@@ -600,6 +623,17 @@ export type InviteKind =
 "cancelled" | 
 /**  Someone answered your invitation. */
 "response";
+
+/**  Where a meeting email's meeting comes from. */
+export type InviteSource = 
+/**  The mail server says it's a meeting email (Outlook). */
+"server" | 
+/**  An invitation in the email (iCalendar) that's answered by email. */
+"email" | 
+/**  A calendar file (`.ics`) to add to your calendar; nobody is told. */
+"file" | 
+/**  Meeting details in the email's text (a pasted Zoom invitation). */
+"text";
 
 /**  Someone to invite. */
 export type Invitee = {
@@ -617,6 +651,9 @@ export type MeetingInvite = {
 	series: boolean,
 	/**  `event` is the one in your calendar (else it's what the email says). */
 	in_calendar: boolean,
+	source: InviteSource,
+	/**  The online meeting service its join link is for ("Zoom", ...). */
+	service: string | null,
 };
 
 /**

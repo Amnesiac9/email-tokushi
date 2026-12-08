@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use tauri::{AppHandle, State};
 use tokushi_core::account::{presets, Account, AccountOptions, AccountPreset, SyncLookback, SyncSettings};
 use tokushi_core::calendar::{
-    Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput, EventPerson, FreeBusy, MeetingInvite, RsvpInput,
+    Calendar, CalendarEvent, CalendarStatus, EditScope, EventDetails, EventInput, EventPerson, FreeBusy, ImportResult, MeetingInvite,
+    RsvpInput,
 };
 use tokushi_core::provider::FlagChange;
 use tokushi_core::types::{
@@ -518,11 +519,46 @@ pub async fn suggest_people(state: State<'_, AppState>, account_id: String, quer
     state.service.suggest_people(&account_id, &query).await
 }
 
-/// What a meeting email is about (`null` for other mail).
+/// What a meeting email is about (`null` for other mail).  Meeting details
+/// in its text are read from the cached body: ask once it has loaded.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_meeting_invite(state: State<'_, AppState>, message_id: i64) -> Res<Option<MeetingInvite>> {
     state.service.meeting_invite(message_id).await
+}
+
+/// A new event made from an email, for the editor (Add to calendar).
+/// `calendar_id` is empty, and `start` / `end` too when the email gives no time.
+#[tauri::command]
+#[specta::specta]
+pub async fn event_from_message(state: State<'_, AppState>, message_id: i64) -> Res<EventInput> {
+    state.service.event_from_message(message_id).await
+}
+
+/// The events in a calendar file's text (`.ics`), to import.
+#[tauri::command]
+#[specta::specta]
+pub async fn read_calendar_file(state: State<'_, AppState>, ics: String) -> Res<Vec<EventInput>> {
+    state.service.read_calendar_file(&ics)
+}
+
+/// The events in a calendar file attached to an email, to import.
+#[tauri::command]
+#[specta::specta]
+pub async fn read_attachment_calendar(state: State<'_, AppState>, message_id: i64, attachment_id: String) -> Res<Vec<EventInput>> {
+    state.service.attachment_calendar(message_id, &attachment_id).await
+}
+
+/// Add events from a calendar file to a calendar (ones already there are skipped).
+#[tauri::command]
+#[specta::specta]
+pub async fn import_events(
+    state: State<'_, AppState>,
+    account_id: String,
+    calendar_id: String,
+    events: Vec<EventInput>,
+) -> Res<ImportResult> {
+    state.service.import_events(&account_id, &calendar_id, events).await
 }
 
 #[tauri::command]

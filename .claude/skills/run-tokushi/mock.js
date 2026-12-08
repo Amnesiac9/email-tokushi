@@ -39,6 +39,12 @@
 
   // ── People and accounts ────────────────────────────────────────────────
   const ME = { name: 'Alex Rivera', address: 'alex@kumostudio.example' };
+  // Zoom writes "Dec 10, 2026 10:00 AM".
+  const zoomTime = (() => {
+    const d = new Date(new Date(Date.now()).setHours(0, 0, 0, 0));
+    d.setDate(d.getDate() + ((4 - d.getDay() + 7) % 7 || 7));
+    return `${d.toLocaleDateString('en-US', { month: 'short' })} ${d.getDate()}, ${d.getFullYear()} 10:00 AM`;
+  })();
   const MINA = { name: 'Mina Okada', address: 'mina@kumostudio.example' };
   const JUN = { name: 'Jun Sato', address: 'jun@kumostudio.example' };
   const PRIYA = { name: 'Priya Nair', address: 'priya@kumostudio.example' };
@@ -112,6 +118,16 @@
     }),
     // An emailed invitation (iCalendar), not in the Zoho calendar yet.
     msg('zoho', KIM, 'Invitation: Portfolio review', 15, 'Kim Laurent invited you to Portfolio review.', { is_read: false, has_attachments: true, to_addresses: `${ZOHO.name} <${ZOHO.address}>` }),
+    // A Zoom invitation pasted into an email (meeting details in the text: Add to calendar).
+    msg('work', ME, 'Zoom link', 10, 'Alex Rivera is inviting you to a scheduled Zoom meeting.', {
+      html: `<div style="font-family: sans-serif"><p>Alex Rivera is inviting you to a scheduled Zoom meeting. Topic: Harbor &amp; Pine kickoff
+        Time: ${zoomTime} Pacific Time (US and Canada) Join Zoom Meeting
+        <a href="https://us05web.zoom.us/j/81009647265?pwd=x">https://us05web.zoom.us/j/81009647265?pwd=x</a>
+        Meeting ID: 810 0964 7265 Passcode: EP2z6Z</p><p>Best,<br>Alex</p></div>`,
+    }),
+    // A calendar file (.ics) attached: the bar offers Add to calendar, the file Import.
+    msg('work', { name: 'Typeface Week', address: 'tickets@typeface.example' }, 'Your ticket: Type & Layout workshop', 30,
+      'Thanks for booking. The event is attached, add it to your calendar.', { has_attachments: true }),
   ];
   // ?pinthread: a pinned message with a newer reply in its conversation
   // (pinned first, as the backend sorts).
@@ -191,6 +207,27 @@
     }),
   );
   // The emailed invitation, as the email describes it.
+  // A new event's fields (EventInput), as the backend makes them from an email or a file.
+  const eventInput = (fields) => ({
+    calendar_id: '', title: '', location: '', start: '', end: '', all_day: false, time_zone: null, show_as: 'busy',
+    sensitivity: 'normal', categories: [], reminder_minutes: null, body_html: '', recurrence: null, attendees: null,
+    online_meeting: null, ...fields,
+  });
+  const workshop = (fields = {}) => eventInput({
+    title: 'Type & Layout workshop', location: 'Typeface Week, Hall B', start: at(wd(8), 9, 30), end: at(wd(8), 16, 30),
+    body_html: '<p>Bring a laptop. Lunch is included.</p>', reminder_minutes: 60, ...fields,
+  });
+  /** What Add to calendar makes of the Zoom and ticket emails. */
+  const fromEmail = m => {
+    if (m?.subject === 'Zoom link') {
+      const start = new Date(`${zoomTime.replace(' 10:00 AM', '')} 10:00`);
+      return eventInput({
+        title: 'Harbor & Pine kickoff', location: 'https://us05web.zoom.us/j/81009647265?pwd=x', start: iso(start),
+        end: iso(new Date(start.getTime() + 3600_000)), body_html: `<div>${m.preview}</div>`,
+      });
+    }
+    return m?.subject.startsWith('Your ticket') ? workshop() : null;
+  };
   const portfolio = () => ({
     ...ev('', 'Portfolio review', at(wd(4), 14), at(wd(4), 15), {
       account_id: 'zoho', organizer: KIM, is_organizer: false, my_response: 'not_responded', location: 'Atelier Laurent',
@@ -373,6 +410,7 @@
         online_url: input.online_meeting ? 'https://teams.microsoft.com/l/meetup-join/new' : null,
       });
       events.push(e);
+      setTimeout(() => window.__emit({ type: 'calendar_changed', account_id: accountId }), 50);
       return e;
     },
     update_event: ({ eventId, input }) => {
@@ -454,13 +492,47 @@
       .filter(p => (p.name + p.address).toLowerCase().includes(query.toLowerCase())),
     get_meeting_invite: ({ messageId }) => {
       const m = messages.find(x => x.id === messageId);
+      // Meeting details in the text, or a calendar file: found again once added.
+      const toAdd = fromEmail(m);
+      if (toAdd) {
+        const added = events.find(e => e.title === toAdd.title && Date.parse(e.start) === Date.parse(toAdd.start));
+        const event = added ?? { ...ev('', toAdd.title, toAdd.start, toAdd.end), id: 0, online_url: toAdd.location || null };
+        return { kind: 'request', event, series: false, in_calendar: !!added, source: m.subject === 'Zoom link' ? 'text' : 'file',
+          service: m.subject === 'Zoom link' ? 'Zoom' : null };
+      }
       if (!m?.subject.startsWith('Invitation:')) return null;
       if (m.account_id === 'zoho') {
         const added = events.find(e => e.account_id === 'zoho' && e.title === 'Portfolio review');
-        return { kind: 'request', event: added ?? portfolio(), series: false, in_calendar: !!added };
+        return { kind: 'request', event: added ?? portfolio(), series: false, in_calendar: !!added, source: 'email', service: null };
       }
       const e = events.find(x => x.title === 'Q1 budget') ?? null;
-      return { kind: 'request', event: e, series: false, in_calendar: !!e };
+      return { kind: 'request', event: e, series: false, in_calendar: !!e, source: 'server', service: null };
+    },
+    event_from_message: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      return fromEmail(m) ?? eventInput({ title: m.subject.replace(/^(re|fw|fwd):\s*/i, ''), body_html: `<div>${m.preview}</div>` });
+    },
+    list_message_attachments: ({ messageId }) => {
+      const m = messages.find(x => x.id === messageId);
+      return m?.subject.startsWith('Your ticket') ? [{ id: 'a1', name: 'workshop.ics', content_type: 'text/calendar', size: 1210 }] : [];
+    },
+    read_attachment_calendar: () => [workshop(), workshop({ title: 'Type & Layout: day 2', start: at(wd(9), 9, 30), end: at(wd(9), 16, 30) })],
+    read_calendar_file: () => [
+      eventInput({ title: 'Holiday: New Year', start: '2027-01-01', end: '2027-01-02', all_day: true, show_as: 'free', reminder_minutes: null }),
+      eventInput({ title: 'Conference keynote', start: at(wd(10), 9), end: at(wd(10), 10) }),
+      eventInput({ title: 'Book club', start: at(wd(3), 19), end: at(wd(3), 20, 30),
+        recurrence: { frequency: 'monthly', interval: 1, days_of_week: [], day_of_month: null, week_of_month: null, month: null, until: null, count: null } }),
+    ],
+    import_events: ({ accountId, calendarId, events: list }) => {
+      let added = 0, skipped = 0;
+      for (const input of list) {
+        const day = x => (x.length === 10 ? `${x}T00:00:00Z` : x);
+        if (events.some(e => e.calendar_id === calendarId && e.title === input.title && e.start === day(input.start))) { skipped++; continue; }
+        events.push(ev(calendarId, input.title, day(input.start), day(input.end), { account_id: accountId, all_day: input.all_day, location: input.location }));
+        added++;
+      }
+      setTimeout(() => window.__emit({ type: 'calendar_changed', account_id: accountId }), 50);
+      return { added, skipped, failed: [] };
     },
     respond_to_invite: ({ rsvp }) => {
       if (rsvp.response !== 'decline') {

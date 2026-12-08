@@ -3,14 +3,16 @@
 
 import {
   api, errorMessage,
-  type Calendar, type CalendarEvent, type EditScope, type EventInput, type Invitee, type Recurrence, type RsvpInput,
-  type Sensitivity, type ShowAs,
+  type Calendar, type CalendarEvent, type EditScope, type EventInput, type Invitee, type MessageSummary, type Recurrence,
+  type RsvpInput, type Sensitivity, type ShowAs,
 } from '$lib/api';
 import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
 import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
+import { messageStore } from '$lib/stores/messages.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
+import { uiStore, type AppMode } from '$lib/stores/ui.svelte';
 import { undoStore } from '$lib/stores/undo.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -55,6 +57,8 @@ export interface EditorForm {
   invited: boolean;
   saving:  boolean;
   error:   string | null;
+  /** Opened from the mail view (Add to calendar): it's shown again when the form closes. */
+  returnTo?: AppMode;
 }
 
 export interface QuickCreate {
@@ -95,6 +99,17 @@ function parseDay(key: string): Date {
 /** A zone the pickers know (the event's may be one the browser lacks). */
 function knownZone(zone: string | null | undefined): string {
   return zone && zoneList().includes(zone) ? zone : localZone();
+}
+
+/** A Teams meeting's join link (others, such as Zoom's, don't tick "Teams meeting"). */
+function isTeamsLink(url: string | null): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return ['teams.microsoft.com', 'teams.live.com'].some(h => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
 }
 
 /** Start and end as instants (all-day: local midnights), for checks and the card. */
@@ -170,8 +185,7 @@ class EventEditorStore {
     );
   }
 
-  private newDraft(start: Date, end: Date, allDay: boolean): EventDraft | null {
-    const calendar = this.defaultCalendar();
+  private newDraft(start: Date, end: Date, allDay: boolean, calendar = this.defaultCalendar()): EventDraft | null {
     if (!calendar) {
       this.error = 'None of your accounts has a calendar Tokushi can add events to.';
       return null;
@@ -226,6 +240,68 @@ class EventEditorStore {
     this.quick = null;
     calendarStore.closePeek();
     this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null };
+  }
+
+  /** The full form filled in from an email or a calendar file (without a
+   *  start, the next half hour).  The calendar: `calendar` (a key), else
+   *  `accountId`'s main one (the account the email came to), else the usual.
+   *  `returnTo`: the view to show again once the form closes. */
+  openWith(input: EventInput, opts: { calendar?: string; accountId?: string; returnTo?: AppMode } = {}) {
+    const { returnTo } = opts;
+    const writable = this.writable();
+    const calendar = writable.find(c => calendarKey(c) === opts.calendar)
+      ?? writable.find(c => c.is_default && c.account_id === opts.accountId)
+      ?? this.defaultCalendar();
+    const zone = knownZone(input.time_zone);
+    const timed = input.start && input.end ? { start: new Date(input.start), end: new Date(input.end) } : this.defaultTimes();
+    const draft = this.newDraft(timed.start, timed.end, false, calendar);
+    if (!draft) {
+      // Shown where you are.
+      if (returnTo === 'mail') {
+        messageStore.actionError = this.error;
+        this.error = null;
+      }
+      return;
+    }
+    Object.assign(draft, {
+      title:       input.title,
+      location:    input.location,
+      showAs:      input.show_as === 'unknown' ? 'busy' : input.show_as,
+      sensitivity: input.sensitivity,
+      reminder:    input.reminder_minutes ?? DEFAULT_REMINDER,
+      bodyHtml:    input.body_html ?? '',
+      recurrence:  input.recurrence,
+    });
+    if (input.all_day && input.start && input.end) {
+      // Floating dates; the end is exclusive.
+      draft.allDay = true;
+      draft.startDate = input.start;
+      draft.endDate = dayKey(addDays(parseDay(input.end), -1));
+      if (draft.endDate < draft.startDate) draft.endDate = draft.startDate;
+      draft.showAs = input.show_as === 'busy' ? 'free' : draft.showAs;
+      draft.reminder = input.reminder_minutes;
+    } else if (input.start && input.end) {
+      const s = wallTime(timed.start, zone);
+      const e = wallTime(timed.end, zone);
+      Object.assign(draft, { startDate: s.date, startTime: s.time, endDate: e.date, endTime: e.time, timeZone: zone });
+    }
+    this.quick = null;
+    calendarStore.closePeek();
+    uiStore.setMode('calendar');
+    calendarStore.opened();
+    calendarStore.goTo(draftRange(draft).start);
+    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null, returnTo };
+  }
+
+  /** Add to calendar: a new event from an email (its calendar file, the
+   *  meeting its text describes, else its subject and text). */
+  async addFromMessage(m: MessageSummary) {
+    try {
+      const input = await api.eventFromMessage(m.id);
+      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined });
+    } catch (e) {
+      messageStore.actionError = `Couldn't make an event from this email: ${errorMessage(e)}`;
+    }
   }
 
   /** The quick card for a slot clicked in the grid (or a day in Month). */
@@ -364,7 +440,7 @@ class EventEditorStore {
       recurrenceChanged: false,
       attendees:   e.attendees.map(a => ({ name: a.name, address: a.address, kind: a.kind })),
       attendeesChanged: false,
-      online:      !!e.online_url,
+      online:      isTeamsLink(e.online_url),
       onlineChanged: false,
     };
     const form: EditorForm = { draft, event: e, scope, loading: true, invited: this.isInvite(e), saving: false, error: null };
@@ -382,7 +458,9 @@ class EventEditorStore {
   }
 
   close() {
+    const back = this.form?.returnTo;
     this.form = null;
+    if (back) uiStore.setMode(back);
   }
 
   closeQuick() {
@@ -406,7 +484,7 @@ class EventEditorStore {
       if (event) await api.updateEvent(event.id, draftToInput(draft, false), this.form!.scope);
       else await api.createEvent(draft.accountId, draftToInput(draft, true));
       calendarStore.setLastCalendar(`${draft.accountId}/${draft.calendarId}`);
-      if (which === 'form') this.form = null;
+      if (which === 'form') this.close();
       else this.quick = null;
       await calendarStore.reload();
     } catch (e) {

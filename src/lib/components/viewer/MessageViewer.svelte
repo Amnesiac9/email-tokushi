@@ -292,6 +292,7 @@
       {#key messageStore.selectedMessage.id}
         <AttachmentBar
           messageId={messageStore.selectedMessage.id}
+          accountId={messageStore.selectedMessage.account_id}
           files={messageStore.selectedAttachments}
           blocked={settingsStore.general.blockAttachments}
         />

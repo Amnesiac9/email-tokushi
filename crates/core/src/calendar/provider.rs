@@ -112,6 +112,12 @@ pub trait CalendarProvider: Send + Sync {
         Err(read_only())
     }
 
+    /// Whether invitations that came by email can be answered here
+    /// ([`Self::add_invitation`]); otherwise they're offered as events to add.
+    fn answers_by_email(&self) -> bool {
+        false
+    }
+
     /// Put an invitation that came by email (its iCalendar) into a calendar
     /// with your answer, and tell the organizer.  A declined one isn't kept.
     async fn add_invitation(&self, _calendar_id: &str, _ics: &str, _rsvp: &RsvpInput) -> Result<()> {

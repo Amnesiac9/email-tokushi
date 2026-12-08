@@ -1,6 +1,8 @@
 <script lang="ts">
   // On a meeting email: what it's about, your answer (Accept / Tentative /
-  // Decline), clashes with your calendar, and a way to see it there.
+  // Decline), clashes with your calendar, and a way to see it there.  A
+  // calendar file or meeting details in the text (a pasted Zoom invitation)
+  // offer Add to calendar instead.
   import Icon from '../ui/Icon.svelte';
   import { api, type CalendarEvent, type MeetingInvite, type MessageSummary } from '$lib/api';
   import { accountStore } from '$lib/stores/accounts.svelte';
@@ -20,12 +22,13 @@
 
   const account = $derived(accountStore.accounts.find(a => a.id === message.account_id));
   const provider = $derived(account?.provider);
-  /** Outlook's server says what a meeting email is; other accounts' emails
-   *  carry it (read with the body, so wait for that). */
+  /** Once the body has loaded: invitations and calendar files are read with
+   *  it, and meeting details from its text. */
   const ready = $derived(
-    provider === 'outlook'
-      || (messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null),
+    messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null,
   );
+  /** A calendar file or meeting details in the text: an event to add (nobody is told). */
+  const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text');
   /** In a calendar (this account's, or another's with the same address):
    *  answered there.  Otherwise it goes into this account's calendar, which
    *  Gmail doesn't have yet and an account with its calendar off can't take. */
@@ -66,10 +69,11 @@
     if (ready) load(message.id);
   });
 
-  // The meeting reaches the calendar with a sync: look again then.
+  // The meeting reaches the calendar with a sync: look again then (an
+  // event to add may go into any account's calendar).
   $effect(() => {
     const off = api.onEvent(ev => {
-      if (ev.type === 'calendar_changed' && ev.account_id === message.account_id && ready) load(message.id);
+      if (ev.type === 'calendar_changed' && (ev.account_id === message.account_id || toAdd) && ready) load(message.id);
     });
     return () => { off.then(unlisten => unlisten()); };
   });
@@ -103,10 +107,15 @@
       {:else if e}
         <strong>{eventTitle(e)}</strong>
         <span class="inv-sub">
-          {describeWhen(e)}{invite.series ? ' · Repeats' : ''}{e.location ? ` · ${e.location}` : ''}
+          {describeWhen(e)}{invite.series ? ' · Repeats' : ''}{invite.service ? ` · ${invite.service}` : e.location ? ` · ${e.location}` : ''}
         </span>
         {#if invite.kind === 'request' && !invite.in_calendar}
-          <span class="inv-sub">{canAnswer ? 'Not in your calendar yet' : whyNot}</span>
+          <span class="inv-sub">
+            {#if invite.source === 'text'}Meeting details automatically detected in this email.
+            {:else if toAdd || canAnswer}Not in your calendar yet
+            {:else}{whyNot}
+            {/if}
+          </span>
         {/if}
         {#if invite.kind === 'request'}
           <span class="inv-sub" class:warn={clashes.length > 0}>
@@ -121,7 +130,11 @@
       {/if}
     </div>
     <div class="inv-actions">
-      {#if invite.kind === 'request' && e && !e.is_organizer && canAnswer}
+      {#if toAdd && e && !invite.in_calendar}
+        <button class="inv-btn primary" onclick={() => eventEditor.addFromMessage(message)}>
+          <Icon name="calendar" size={12} /> Add to calendar
+        </button>
+      {:else if invite.kind === 'request' && e && !e.is_organizer && canAnswer && !toAdd}
         {#if LABELS[mine]}<span class="inv-state">{LABELS[mine]}</span>{/if}
         <button class="inv-btn" class:on={mine === 'accepted'} onclick={() => answer('accept')}>Accept</button>
         <button class="inv-btn" class:on={mine === 'tentative'} onclick={() => answer('tentative')}>Tentative</button>
@@ -234,6 +247,20 @@
 
   .inv-btn:hover {
     background: var(--bg-overlay);
+  }
+
+  .inv-btn.primary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+
+  .inv-btn.primary:hover {
+    background: color-mix(in srgb, var(--accent) 88%, black);
   }
 
   .inv-btn.on {

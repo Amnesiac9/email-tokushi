@@ -51,7 +51,10 @@ The mock has three accounts: Outlook (`kumostudio`, Graph calendars), Gmail
 (`hoshi`, no calendars yet) and Zoho (`riveradesign`, CalDAV calendars, and
 an emailed invitation in its Inbox that isn't in the calendar yet:
 `'click:text=riveradesign >> nth=0' 'click:text=Portfolio review >> nth=0'`
-shows the invite bar; Accept puts it in the calendar). A French email in the
+shows the invite bar; Accept puts it in the calendar). Two Outlook emails
+offer Add to calendar: `Zoom link` (a Zoom invitation pasted as text) and
+`Your ticket: Type & Layout workshop` (an attached `workshop.ics`; its
+calendar button opens Import events). A French email in the
 Outlook Inbox (`'click:.msg-item:has-text("Devis pour le salon") >> nth=0'`)
 shows the translate bar; the engine is faked (a phrasebook), and the first
 translation "downloads" for about a second.
