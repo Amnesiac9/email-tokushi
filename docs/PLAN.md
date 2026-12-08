@@ -623,7 +623,9 @@ Behaviour worth knowing:
   window). Ctrl+F in the UI.
 - **IMAP sessions** are replaced after 20 minutes, and a SELECT without
   UIDVALIDITY is treated as a dead connection (a new Zoho account's
-  session returned empty replies).
+  session returned empty replies). A message the pooled connection doesn't
+  return is asked for once more on a new connection before it counts as
+  gone (Zoho sessions can keep an old view of a folder).
 - **Undo.** `delete_message` returns a `DeletedMessage`; `undo_delete` moves
   it back from Trash. The local row (id, tags, body) moves with the message
   (`Store::move_local`): Graph reports the moved id, IMAP finds it in the
