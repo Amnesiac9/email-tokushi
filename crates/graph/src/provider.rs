@@ -964,6 +964,10 @@ impl MailProvider for GraphProvider {
         }
     }
 
+    fn sends_server_draft(&self) -> bool {
+        true
+    }
+
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {
         // Send the server draft itself, so no stray copy stays in Drafts.
         if let Some(id) = draft_remote_id {

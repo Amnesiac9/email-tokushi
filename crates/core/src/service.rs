@@ -1889,13 +1889,17 @@ impl MailService {
                     return Ok(false);
                 }
                 let saved = provider.save_draft(&drafts_folder.id, &draft_id, remote_id.as_deref(), &message).await?;
-                if let Some(saved) = saved {
-                    if !store.set_draft_remote_id(&draft_id, &saved).await? {
-                        // Discarded during the upload: remove the copy we just made.
-                        let mref = MessageRef { folder_id: drafts_folder.id.clone(), remote_id: saved };
-                        provider.delete_permanently(&mref).await?;
-                        return Ok(false);
+                match saved {
+                    Some(saved) => {
+                        if !store.set_draft_remote_id(&draft_id, &saved).await? {
+                            // Discarded during the upload: remove the copy we just made.
+                            let mref = MessageRef { folder_id: drafts_folder.id.clone(), remote_id: saved };
+                            provider.delete_permanently(&mref).await?;
+                            return Ok(false);
+                        }
                     }
+                    // The old copy was replaced by one whose id isn't known.
+                    None => store.clear_draft_remote_id(&draft_id).await?,
                 }
                 anyhow::Ok(true)
             }
@@ -2102,8 +2106,10 @@ impl MailService {
                 let _guard = self.draft_uploads.lock().await;
                 match provider.untrash_draft(trash, &drafts.id, &id, trashed.remote_id.as_deref()).await {
                     Ok(back) => {
-                        if let (Some(old), Some(new)) = (&trashed.remote_id, &back) {
+                        if let Some(new) = &back {
                             self.store.set_draft_remote_id(&id, new).await?;
+                        }
+                        if let (Some(old), Some(new)) = (&trashed.remote_id, &back) {
                             if let Some(cached) = self.store.message_in_folder(&account_id, trash, old).await? {
                                 self.store.move_local(cached, &drafts.id, new).await?;
                             }

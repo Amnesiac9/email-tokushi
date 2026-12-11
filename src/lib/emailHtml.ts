@@ -144,7 +144,10 @@ function remoteContent(doc: Document): { any: boolean; images: boolean } {
 //    and the link under the pointer, so its real address can be shown;
 //  - whether the email is wider than the frame.  It's shrunk to fit unless
 //    the app asks for the original size (`tokushiOriginal`), which scrolls
-//    sideways instead.
+//    sideways instead;
+//  - find (`tokushiFind`: a query, or a step to the next / previous match):
+//    matches are marked and the current one scrolled to, and the count goes
+//    back (`tokushiFound`).
 // Only real user input is passed on (`isTrusted`).
 const FRAME_BRIDGE = `(function () {
   function post(m) { parent.postMessage(m, '*'); }
@@ -214,10 +217,107 @@ const FRAME_BRIDGE = `(function () {
   document.addEventListener('DOMContentLoaded', fit);
   window.addEventListener('load', fit);
   window.addEventListener('resize', refit);
+  // Find (the app's find bar): matches are wrapped in marks, the current
+  // one scrolled to; the app is told how many there are and which is shown.
+  var finds = [], findAt = -1;
+  function found() { post({ tokushiFound: { count: finds.length, current: findAt + 1 } }); }
+  function unfind() {
+    var parents = [];
+    for (var i = 0; i < finds.length; i++) {
+      for (var j = 0; j < finds[i].length; j++) {
+        var m = finds[i][j], p = m.parentNode;
+        if (!p) continue;
+        while (m.firstChild) p.insertBefore(m.firstChild, m);
+        p.removeChild(m);
+        parents.push(p);
+      }
+    }
+    for (var k = 0; k < parents.length; k++) parents[k].normalize();
+    finds = []; findAt = -1;
+  }
+  // Lower case, each run of spaces as one; map[i] is where out[i] came from.
+  function fold(s, map) {
+    var out = '', space = false;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i), code = s.charCodeAt(i);
+      if (code <= 32 || code === 160) {
+        if (space) continue;
+        space = true; c = ' ';
+      } else {
+        space = false;
+        var low = c.toLowerCase();
+        if (low.length === 1) c = low;
+      }
+      out += c;
+      if (map) map.push(i);
+    }
+    return out;
+  }
+  function wrap(node, from, to) {
+    var hit = from > 0 ? node.splitText(from) : node;
+    if (to - from < hit.nodeValue.length) hit.splitText(to - from);
+    var mark = document.createElement('mark');
+    mark.className = '__tokushi_find';
+    hit.parentNode.insertBefore(mark, hit);
+    mark.appendChild(hit);
+    return mark;
+  }
+  function find(query) {
+    unfind();
+    var q = fold(query, null).replace(/^ | $/g, '');
+    if (!q || !document.body) return found();
+    if (!document.getElementById('__tokushi_find_style')) {
+      var style = document.createElement('style');
+      style.id = '__tokushi_find_style';
+      style.textContent = 'mark.__tokushi_find { background: #ffe24d !important; color: #1a1a1a !important; border-radius: 2px; }'
+        + ' mark.__tokushi_find.__tokushi_current { background: #ff9a3c !important; }';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    // The visible text, as one string.
+    var nodes = [], starts = [], text = '';
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+      var el = n.parentNode;
+      if (!el || el.nodeName === 'SCRIPT' || el.nodeName === 'STYLE' || !el.getClientRects().length) continue;
+      nodes.push(n); starts.push(text.length); text += n.nodeValue;
+    }
+    var map = [], hay = fold(text, map), ranges = [];
+    for (var at = hay.indexOf(q); at !== -1 && ranges.length < 1000; at = hay.indexOf(q, at + q.length)) {
+      ranges.push([map[at], map[at + q.length - 1] + 1]);
+    }
+    // From the end, so the text nodes earlier matches are in keep their start.
+    var ni = nodes.length - 1;
+    for (var r = ranges.length - 1; r >= 0; r--) {
+      var from = ranges[r][0], to = ranges[r][1], marks = [];
+      while (ni > 0 && starts[ni] >= to) ni--;
+      for (var x = ni; x >= 0; x--) {
+        var start = starts[x], len = nodes[x].nodeValue.length;
+        var a = Math.max(from, start) - start, b = Math.min(to, start + len) - start;
+        if (a < b) marks.unshift(wrap(nodes[x], a, b));
+        if (start <= from) break;
+      }
+      if (marks.length) finds.unshift(marks);
+    }
+    step(0);
+  }
+  function step(by) {
+    if (!finds.length) return found();
+    var was = findAt;
+    findAt = was < 0 ? 0 : (was + by + finds.length) % finds.length;
+    for (var i = 0; was >= 0 && i < finds[was].length; i++) finds[was][i].classList.remove('__tokushi_current');
+    for (var j = 0; j < finds[findAt].length; j++) finds[findAt][j].classList.add('__tokushi_current');
+    finds[findAt][0].scrollIntoView({ block: 'center', inline: 'nearest' });
+    found();
+  }
   window.addEventListener('message', function (e) {
-    if (e.source !== parent || !e.data || typeof e.data.tokushiOriginal !== 'boolean') return;
-    original = e.data.tokushiOriginal;
-    fit();
+    if (e.source !== parent || !e.data) return;
+    if (typeof e.data.tokushiOriginal === 'boolean') {
+      original = e.data.tokushiOriginal;
+      fit();
+    }
+    var f = e.data.tokushiFind;
+    if (f && typeof f.query === 'string') find(f.query);
+    else if (f && (f.step === 1 || f.step === -1)) step(f.step);
   });
 })();`;
 

@@ -102,7 +102,8 @@
   const processed = new WeakSet();
 
   function processElement(el) {
-    if (processed.has(el) || el.id === '__tokushi_dark') return;
+    // Find's marks keep their own colours.
+    if (processed.has(el) || el.id === '__tokushi_dark' || el.classList.contains('__tokushi_find')) return;
     processed.add(el);
 
     // Skip script/style/meta nodes

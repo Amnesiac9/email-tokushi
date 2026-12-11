@@ -26,6 +26,7 @@
   import { searchStore } from '$lib/stores/search.svelte';
   import { outboxStore } from '$lib/stores/outbox.svelte';
   import { backToList, openAdjacent } from '$lib/readingView';
+  import { emailFind, inEmailPane } from '$lib/stores/emailFind.svelte';
   import DraftTabs from '../compose/DraftTabs.svelte';
   import SelectionActions from '../viewer/SelectionActions.svelte';
 
@@ -283,7 +284,9 @@
     if (e.key === 'Escape' && openMenu) { openMenu = null; return; }
     if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !uiStore.settingsOpen) {
       e.preventDefault();
-      openSearch();
+      // In the open email: find in it.  Elsewhere: search the mail.
+      if (inEmailPane()) emailFind.show();
+      else openSearch();
       return;
     }
     const t = e.target as HTMLElement | null;
