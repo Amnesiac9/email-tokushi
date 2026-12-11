@@ -1,6 +1,16 @@
+<script lang="ts" module>
+  /** Highlight colours: light ones, so the text on them reads (the editor shows it dark). */
+  const HIGHLIGHTS = ['#ffeb3b', '#a5e887', '#7fdbe8', '#9cc8f7', '#d3b4f0', '#f9a8c9', '#ffc078', '#ff8a80', '#b2dfdb', '#fff3b0'];
+  /** Text colours in the right-click menu (black, white and greys aren't sent: the reader's own is used). */
+  const TEXT_COLORS = ['#c0392b', '#e67e22', '#d4ac0d', '#27ae60', '#2980b9', '#8e44ad', '#e91e63', '#795548'];
+  /** What the Highlight button puts on: the last highlight picked (in any editor). */
+  let lastHighlight = HIGHLIGHTS[0];
+</script>
+
 <script lang="ts">
   import { onMount, onDestroy, type Snippet } from 'svelte';
-  import { Editor, Extension, getMarkRange } from '@tiptap/core';
+  import { Editor, Extension, getMarkRange, type ChainedCommands } from '@tiptap/core';
+  import type { EditorView } from '@tiptap/pm/view';
   import Placeholder from '@tiptap/extension-placeholder';
   import ColorPicker from './ColorPicker.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
@@ -11,6 +21,8 @@
   import { textOnlySelection } from '$lib/textSelection';
   import { fontChoices } from '$lib/fonts';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
+  import { normalizeEmailColors } from '$lib/emailColors';
   import { api } from '$lib/api';
 
   let {
@@ -59,6 +71,7 @@
   let isBullet      = $state(false);
   let isOrdered     = $state(false);
   let currentColor  = $state<string | null>(null);
+  let currentHighlight = $state<string | null>(null);
   let currentFont   = $state('');
 
   // Emoji panel
@@ -69,6 +82,11 @@
   let showColorPicker = $state(false);
   let colorBtnEl      = $state<HTMLButtonElement | null>(null);
   let savedSelection  = $state<{ from: number; to: number } | null>(null);
+
+  // Highlight: the button's colour, and its picker
+  let highlight           = $state(lastHighlight);
+  let showHighlightPicker = $state(false);
+  let highlightBtnEl      = $state<HTMLButtonElement | null>(null);
 
   // Signature dropdown, link popover, and the bar under a link at the cursor
   let showSignatures = $state(false);
@@ -86,6 +104,7 @@
     isBullet     = editor.isActive('bulletList');
     isOrdered    = editor.isActive('orderedList');
     currentColor = editor.getAttributes('textStyle').color ?? null;
+    currentHighlight = editor.getAttributes('textStyle').backgroundColor ?? null;
     currentFont  = editor.getAttributes('textStyle').fontFamily ?? '';
     placeLinkBar();
   }
@@ -118,6 +137,17 @@
     }),
   });
 
+  /** Ctrl+Shift+H highlights (or un-highlights) as the Highlight button does. */
+  const HighlightShortcut = Extension.create({
+    name: 'highlightShortcut',
+    addKeyboardShortcuts: () => ({
+      'Mod-Shift-h': () => {
+        toggleHighlight();
+        return true;
+      },
+    }),
+  });
+
   onMount(() => {
     if (plaintextMode || !editorEl) return;
 
@@ -129,6 +159,7 @@
         LineArrows,
         AutoLists,
         LinkShortcut,
+        HighlightShortcut,
         LinkTarget,
         ListMarkerClicks,
         PastedImages,
@@ -139,6 +170,11 @@
       content: initialHtml || '',
       editable: !disabled,
       editorProps: {
+        handleDOMEvents: { contextmenu: openEditorMenu },
+        // Pasted colours as they'd be sent: no black, white or grey text or
+        // backgrounds (copied web pages carry them, and they'd show here as
+        // unreadable text or highlights), pale tints darkened.
+        transformPastedHTML: html => normalizeEmailColors(html),
         // Files dropped on the text are attached (by the compose pane), not
         // put in the text: insert pictures with Paste or Insert image.
         handleDrop(_view, event) {
@@ -225,6 +261,8 @@
   }
 
   onDestroy(() => {
+    if (menuShown && contextMenu.menu === menuShown) contextMenu.close();
+    clearTimeout(noteTimer);
     editor?.destroy();
     editor = null;
   });
@@ -343,6 +381,155 @@
     else       chain.unsetColor().run();
   }
 
+  /** Highlight from the picker (`null`: none), on the text selected when it opened. */
+  function applyHighlight(color: string | null) {
+    if (!editor) return;
+    const sel = savedSelection;
+    savedSelection = null;
+    const chain = editor.chain().focus();
+    if (sel) chain.setTextSelection(sel);
+    if (color) {
+      lastHighlight = highlight = color;
+      chain.setBackgroundColor(color).run();
+    } else {
+      chain.unsetBackgroundColor().run();
+    }
+  }
+
+  /** The Highlight button: highlighted text loses it, other text gets the last colour. */
+  function toggleHighlight() {
+    if (!editor) return;
+    const chain = editor.chain().focus();
+    if (editor.getAttributes('textStyle').backgroundColor) chain.unsetBackgroundColor().run();
+    else chain.setBackgroundColor(highlight).run();
+  }
+
+  // ── Right-click menu ──────────────────────────────────────────────────────
+  /** The menu open on the text: its selection stays marked while it's open. */
+  let menuShown: unknown = null;
+
+  /**
+   * Right-click on the text: formatting and the clipboard for the
+   * selection, or for where the cursor goes (a click outside the selection
+   * moves it there, as it does natively).  Shift+right-click keeps the
+   * system's menu, with its spelling suggestions.
+   */
+  function openEditorMenu(view: EditorView, e: MouseEvent): boolean {
+    if (e.shiftKey || !editor || disabled) return false;
+    const { from, to } = view.state.selection;
+    const at = view.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (at && (from === to || at.pos < from || at.pos > to)) editor.commands.setTextSelection(at.pos);
+    savedSelection = null;
+    contextMenu.open(e, editorMenu());
+    menuShown = contextMenu.menu;
+    const selection = view.state.selection;
+    if (!selection.empty) markLinkTarget(view, { from: selection.from, to: selection.to });
+    return true;
+  }
+
+  /** The menu closed (an item, Escape, a click elsewhere): the mark goes. */
+  function releaseMenu() {
+    if (!menuShown) return;
+    menuShown = null;
+    if (editor && !editor.isDestroyed && !linkDialog) markLinkTarget(editor.view, null);
+  }
+
+  $effect(() => {
+    const open = contextMenu.menu;
+    if (menuShown && open !== menuShown) releaseMenu();
+  });
+
+  function editorMenu(): MenuItem[] {
+    const ed = editor!;
+    const empty = ed.state.selection.empty;
+    const style = ed.getAttributes('textStyle');
+    const inLink = ed.isActive('link');
+    const act = (fn: () => void) => () => {
+      releaseMenu();
+      if (editor && !editor.isDestroyed) fn();
+    };
+    const run = (fn: (chain: ChainedCommands) => ChainedCommands) => act(() => fn(ed.chain().focus()).run());
+    return [
+      { label: 'Cut', icon: 'scissors', hint: 'Ctrl+X', disabled: empty, action: act(() => copySelection(true)) },
+      { label: 'Copy', icon: 'copy', hint: 'Ctrl+C', disabled: empty, action: act(() => copySelection(false)) },
+      { label: 'Paste', icon: 'clipboard', hint: 'Ctrl+V', action: act(pasteClipboard) },
+      { kind: 'separator' },
+      { label: 'Bold', icon: 'bold', hint: 'Ctrl+B', checked: ed.isActive('bold'), action: run(c => c.toggleBold()) },
+      { label: 'Italic', icon: 'italic', hint: 'Ctrl+I', checked: ed.isActive('italic'), action: run(c => c.toggleItalic()) },
+      { label: 'Underline', icon: 'underline', hint: 'Ctrl+U', checked: ed.isActive('underline'), action: run(c => c.toggleUnderline()) },
+      { label: 'Strikethrough', icon: 'strikethrough', hint: 'Ctrl+Shift+S', checked: ed.isActive('strike'), action: run(c => c.toggleStrike()) },
+      { kind: 'separator' },
+      {
+        kind: 'colors', label: 'Highlight', value: style.backgroundColor ?? null, colors: HIGHLIGHTS.slice(0, 8),
+        pick: color => act(() => applyHighlight(color))(),
+      },
+      {
+        kind: 'colors', label: 'Text color', value: style.color ?? null, colors: TEXT_COLORS,
+        pick: color => act(() => applyColor(color))(),
+      },
+      { kind: 'separator' },
+      { label: 'Bulleted list', icon: 'list', checked: ed.isActive('bulletList'), action: act(() => toggleList('bulletList')) },
+      { label: 'Numbered list', icon: 'listOrdered', checked: ed.isActive('orderedList'), action: act(() => toggleList('orderedList')) },
+      { kind: 'separator' },
+      { label: inLink ? 'Edit link…' : 'Insert link…', icon: 'link', hint: 'Ctrl+K', action: act(openLinkDialog) },
+      ...(inLink ? [{ label: 'Remove link', icon: 'unlink' as const, action: act(() => removeLink()) }] : []),
+      {
+        label: 'Clear formatting', icon: 'removeFormatting', disabled: empty,
+        action: run(c => c.unsetMark('bold').unsetMark('italic').unsetMark('underline').unsetMark('strike').unsetMark('code').unsetMark('textStyle')),
+      },
+      { kind: 'separator' },
+      { label: 'Select all', hint: 'Ctrl+A', action: run(c => c.selectAll()) },
+      { kind: 'header', label: 'Shift+right-click for the system menu' },
+    ];
+  }
+
+  /** Cut or copy the selection, as Ctrl+X / Ctrl+C do. */
+  function copySelection(cut: boolean) {
+    if (!editor) return;
+    editor.commands.focus();
+    if (document.execCommand(cut ? 'cut' : 'copy')) return;
+    // Not allowed here: its text, then.
+    const { from, to } = editor.state.selection;
+    const text = editor.state.doc.textBetween(from, to, '\n');
+    navigator.clipboard.writeText(text)
+      .then(() => { if (cut) editor?.chain().focus().deleteSelection().run(); })
+      .catch(() => showNote(cut ? 'Press Ctrl+X to cut.' : 'Press Ctrl+C to copy.'));
+  }
+
+  /** Paste as Ctrl+V does, where the system lets Tokushi read the clipboard. */
+  async function pasteClipboard() {
+    if (!editor) return;
+    editor.commands.focus();
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        if (!editor || editor.isDestroyed) return;
+        const image = item.types.find(t => t.startsWith('image/'));
+        if (item.types.includes('text/html')) {
+          editor.view.pasteHTML(await (await item.getType('text/html')).text());
+        } else if (image) {
+          insertImageFiles([new File([await item.getType(image)], 'image.png', { type: image })]);
+        } else if (item.types.includes('text/plain')) {
+          editor.view.pasteText(await (await item.getType('text/plain')).text());
+        } else {
+          continue;
+        }
+        return;
+      }
+    } catch {
+      showNote("Tokushi isn't allowed to read the clipboard here: press Ctrl+V to paste.");
+    }
+  }
+
+  /** A short note where the menu was (the clipboard couldn't be used). */
+  let note = $state<{ text: string; x: number; y: number } | null>(null);
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showNote(text: string) {
+    note = { text, ...contextMenu.point };
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => (note = null), 4000);
+  }
+
   function applyFont(e: Event) {
     if (!editor) return;
     const value = (e.target as HTMLSelectElement).value;
@@ -400,6 +587,33 @@
         title="Text color"
       >
         <span class="color-a">A</span>
+      </button>
+
+      <!-- Highlight: the last colour picked; the arrow picks another -->
+      <button
+        tabindex="-1"
+        class="toolbar-btn color-btn highlight-btn"
+        class:active={!!currentHighlight}
+        style:--color-bar={highlight}
+        onmousedown={cmd(toggleHighlight)}
+        title="Highlight (Ctrl+Shift+H)"
+      >
+        <Icon name="highlighter" size={12} />
+      </button>
+      <button
+        tabindex="-1"
+        bind:this={highlightBtnEl}
+        class="toolbar-btn split-arrow"
+        class:active={showHighlightPicker}
+        aria-haspopup="dialog"
+        aria-expanded={showHighlightPicker}
+        onmousedown={cmd(() => {
+          if (editor && !showHighlightPicker) savedSelection = { from: editor.state.selection.from, to: editor.state.selection.to };
+          showHighlightPicker = !showHighlightPicker;
+        })}
+        title="Highlight color"
+      >
+        <Icon name="arrowDown" size={9} strokeWidth={2.5} />
       </button>
 
       <!-- Font family -->
@@ -569,6 +783,22 @@
     onpick={insertEmoji}
     onclose={() => { showEmoji = false; editor?.commands.focus(); }}
   />
+{/if}
+
+{#if showHighlightPicker && highlightBtnEl}
+  <ColorPicker
+    currentColor={currentHighlight}
+    anchorEl={highlightBtnEl}
+    palette={HIGHLIGHTS}
+    label="Highlight color picker"
+    removeLabel="No highlight"
+    onSelect={applyHighlight}
+    onclose={() => (showHighlightPicker = false)}
+  />
+{/if}
+
+{#if note}
+  <div class="rte-note" role="status" style:left="{note.x}px" style:top="{note.y}px">{note.text}</div>
 {/if}
 
 <!-- Color picker popover (outside rte-root so it escapes overflow) -->
@@ -849,6 +1079,41 @@
   }
 
   :global(.rte-toolbar .signature-btn) { gap: 2px; padding-right: 5px; }
+
+  /* Highlight and its arrow, as one control. */
+  :global(.rte-toolbar .highlight-btn) {
+    padding-right: 4px;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  :global(.rte-toolbar .split-arrow) {
+    align-self: stretch;
+    min-width: 0;
+    margin-left: -2px;
+    padding: 0 3px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  /* Highlighted text is dark on its (light) highlight in either theme; a
+     colour given to the text itself still shows. */
+  :global(.rte-editor .ProseMirror span[style*='background-color']) {
+    color: #1f1f1f;
+  }
+
+  .rte-note {
+    position: fixed;
+    z-index: 1000;
+    max-width: 280px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    background: var(--bg-overlay);
+    box-shadow: var(--shadow-md);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    pointer-events: none;
+  }
 
   .rte-textarea {
     flex: 1;

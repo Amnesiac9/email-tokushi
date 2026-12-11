@@ -8,6 +8,7 @@
     anchorEl,
     label = 'Text color picker',
     removeLabel = 'Remove color',
+    palette,
   }: {
     currentColor: string | null;
     onSelect:     (color: string | null) => void;
@@ -17,6 +18,8 @@
     label?:       string;
     /** The button that clears the color. */
     removeLabel?: string;
+    /** The preset colors (default: text colors). */
+    palette?:     string[];
   } = $props();
 
   // ── Color conversions ───────────────────────────────────────────────────────
@@ -229,7 +232,7 @@
 
   <!-- ── Preset grid ── -->
   <div class="preset-grid">
-    {#each PALETTE as color}
+    {#each palette ?? PALETTE as color}
       <button
         class="swatch"
         class:is-active={color.toLowerCase() === currentColor?.toLowerCase()}

@@ -377,45 +377,46 @@ impl MailProvider for ImapProvider {
         .await
     }
 
-    /// Drafts are found by their `X-Draft-Id` header, so no remote id is kept.
+    /// The old copies (see `draft_copies`) are replaced; returns the new
+    /// copy's UID when the server finds it.
     async fn save_draft(
         &self,
         drafts_folder_id: &str,
         draft_id: &str,
-        _remote_id: Option<&str>,
+        remote_id: Option<&str>,
         msg: &OutgoingMessage,
     ) -> Result<Option<String>> {
         let bytes = smtp::build_message(msg)?.formatted();
-        let (folder, draft_id) = (drafts_folder_id.to_string(), draft_id.to_string());
+        let (folder, draft_id, known) = (drafts_folder_id.to_string(), draft_id.to_string(), uid_of(remote_id));
         // Idempotent: a retry removes any copy the first attempt appended.
-        self.run(WRITE_TIMEOUT, |s| {
-            let (folder, draft_id, bytes) = (folder.clone(), draft_id.clone(), bytes.clone());
-            Box::pin(async move { upsert_draft(s, &folder, &draft_id, &bytes).await })
-        })
-        .await?;
-        Ok(None)
+        let uid = self
+            .run(WRITE_TIMEOUT, |s| {
+                let (folder, draft_id, bytes) = (folder.clone(), draft_id.clone(), bytes.clone());
+                Box::pin(async move { upsert_draft(s, &folder, &draft_id, known, &bytes).await })
+            })
+            .await?;
+        Ok(uid.map(|uid| uid.to_string()))
     }
 
-    /// Drafts are found by their `X-Draft-Id` header.
-    async fn discard_draft(&self, drafts_folder_id: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<()> {
-        let (folder, draft_id) = (drafts_folder_id.to_string(), draft_id.to_string());
+    async fn discard_draft(&self, drafts_folder_id: &str, draft_id: &str, remote_id: Option<&str>) -> Result<()> {
+        let (folder, draft_id, known) = (drafts_folder_id.to_string(), draft_id.to_string(), uid_of(remote_id));
         self.run(WRITE_TIMEOUT, |s| {
             let (folder, draft_id) = (folder.clone(), draft_id.clone());
             Box::pin(async move {
                 s.select(&folder).await.context("SELECT")?;
-                let uids = s.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await.context("UID SEARCH")?;
+                let uids = draft_copies(s, &draft_id, known).await?;
                 delete_uids(s, uids).await
             })
         })
         .await
     }
 
-    async fn trash_draft(&self, drafts: &str, trash: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<Option<String>> {
-        self.move_draft(drafts, trash, draft_id).await
+    async fn trash_draft(&self, drafts: &str, trash: &str, draft_id: &str, remote_id: Option<&str>) -> Result<Option<String>> {
+        self.move_draft(drafts, trash, draft_id, remote_id).await
     }
 
-    async fn untrash_draft(&self, trash: &str, drafts: &str, draft_id: &str, _remote_id: Option<&str>) -> Result<Option<String>> {
-        self.move_draft(trash, drafts, draft_id).await
+    async fn untrash_draft(&self, trash: &str, drafts: &str, draft_id: &str, remote_id: Option<&str>) -> Result<Option<String>> {
+        self.move_draft(trash, drafts, draft_id, remote_id).await
     }
 
     async fn send(&self, msg: &OutgoingMessage, _draft_remote_id: Option<&str>) -> Result<()> {
@@ -446,24 +447,24 @@ impl MailProvider for ImapProvider {
 }
 
 impl ImapProvider {
-    /// Move a draft's server copies (found by their `X-Draft-Id` header)
-    /// from one folder to another.  IMAP drafts are found that way, so no
-    /// id is returned.
-    async fn move_draft(&self, from: &str, to: &str, draft_id: &str) -> Result<Option<String>> {
-        let (from, to, draft_id) = (from.to_string(), to.to_string(), draft_id.to_string());
-        self.run(WRITE_TIMEOUT, |s| {
-            let (from, to, draft_id) = (from.clone(), to.clone(), draft_id.clone());
-            Box::pin(async move {
-                s.select(&from).await.context("SELECT")?;
-                let uids = s.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await.context("UID SEARCH")?;
-                for uid in uids {
-                    move_uid(s, uid, &to).await?;
-                }
-                Ok(())
+    /// Move a draft's server copies (see `draft_copies`) from one folder to
+    /// another, returning the copy's UID there when the server finds it.
+    async fn move_draft(&self, from: &str, to: &str, draft_id: &str, remote_id: Option<&str>) -> Result<Option<String>> {
+        let (from, to, draft_id, known) = (from.to_string(), to.to_string(), draft_id.to_string(), uid_of(remote_id));
+        let uid = self
+            .run(WRITE_TIMEOUT, |s| {
+                let (from, to, draft_id) = (from.clone(), to.clone(), draft_id.clone());
+                Box::pin(async move {
+                    s.select(&from).await.context("SELECT")?;
+                    for uid in draft_copies(s, &draft_id, known).await? {
+                        move_uid(s, uid, &to).await?;
+                    }
+                    s.select(&to).await.context("SELECT")?;
+                    Ok(newest_copy(s, &draft_id).await)
+                })
             })
-        })
-        .await?;
-        Ok(None)
+            .await?;
+        Ok(uid.map(|uid| uid.to_string()))
     }
 
     /// The whole raw message.
@@ -490,6 +491,11 @@ impl ImapProvider {
         }
         Err(anyhow!(MailError::NotFound("Message not found. It may have been moved or deleted.".into())))
     }
+}
+
+/// A draft's server copy as `save_draft` returned it (a UID).
+fn uid_of(remote_id: Option<&str>) -> Option<u32> {
+    remote_id.and_then(|id| id.parse().ok())
 }
 
 fn parse_uid(msg: &MessageRef) -> Result<u32> {
@@ -578,40 +584,63 @@ async fn delete_uids(session: &mut ImapSession, uids: HashSet<u32>) -> Result<()
     Ok(())
 }
 
-/// Replace the server copy of a draft: delete messages carrying our
-/// `X-Draft-Id`, then APPEND the new version.
-async fn upsert_draft(session: &mut ImapSession, folder: &str, draft_id: &str, message: &[u8]) -> Result<()> {
+/// A draft's copies in the selected folder: the ones carrying its
+/// `X-Draft-Id`, and `known`, the UID it's remembered by (the copy a draft
+/// taken over from elsewhere came from carries another app's header, or
+/// none).
+async fn draft_copies(session: &mut ImapSession, draft_id: &str, known: Option<u32>) -> Result<HashSet<u32>> {
+    let mut uids = match session.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await {
+        Ok(uids) => uids,
+        // Some servers don't support HEADER search: the known copy, then.
+        Err(e) if known.is_some() => {
+            tracing::debug!(error = %e, "draft search failed");
+            HashSet::new()
+        }
+        Err(e) => return Err(e).context("UID SEARCH"),
+    };
+    uids.extend(known);
+    Ok(uids)
+}
+
+/// The newest copy of a draft in the selected folder (by its `X-Draft-Id`),
+/// if the server finds one.
+async fn newest_copy(session: &mut ImapSession, draft_id: &str) -> Option<u32> {
+    match session.uid_search(format!("HEADER X-Draft-Id {draft_id}")).await {
+        Ok(uids) => uids.into_iter().max(),
+        Err(e) => {
+            tracing::debug!(error = %e, "draft search failed");
+            None
+        }
+    }
+}
+
+/// Replace the server copy of a draft: delete its copies (see
+/// `draft_copies`), then APPEND the new version.  Returns the new copy's
+/// UID when the server finds it.
+async fn upsert_draft(
+    session: &mut ImapSession,
+    folder: &str,
+    draft_id: &str,
+    known: Option<u32>,
+    message: &[u8],
+) -> Result<Option<u32>> {
     session.select(folder).await.context("SELECT")?;
-    let search = format!("HEADER X-Draft-Id {draft_id}");
-    match session.uid_search(&search).await {
+    match draft_copies(session, draft_id, known).await {
         Ok(uids) => delete_uids(session, uids).await?,
         // Some servers don't support HEADER search; worst case one extra copy.
-        Err(e) => tracing::debug!(error = %e, "draft search failed"),
+        Err(e) => tracing::debug!(error = %format!("{e:#}"), "draft search failed"),
     }
     let mut full = format!("X-Draft-Id: {draft_id}\r\n").into_bytes();
     full.extend_from_slice(message);
     session.append(folder, &full).await.context("APPEND")?;
-    // async-imap's APPEND takes no flags, so mark the new copy afterwards
-    // (best effort: without `\Draft` it still shows in Drafts).
-    let marked = async {
-        let uids = session.uid_search(&search).await.context("UID SEARCH")?;
-        if !uids.is_empty() {
-            let set = crate::sync::compress_uids(uids);
-            let responses = session
-                .uid_store(&set, "+FLAGS.SILENT (\\Seen \\Draft)")
-                .await
-                .context("UID STORE")?
-                .collect::<Vec<_>>()
-                .await;
-            for r in responses {
-                r.context("UID STORE")?;
-            }
+    // async-imap's APPEND takes no flags and doesn't say the new UID: find
+    // the copy, then mark it (best effort: without `\Draft` it still shows
+    // in Drafts).
+    let uid = newest_copy(session, draft_id).await;
+    if let Some(uid) = uid {
+        if let Err(e) = store_flag(session, uid, "\\Seen \\Draft", true).await {
+            tracing::debug!(error = %format!("{e:#}"), "couldn't flag the draft as \\Draft");
         }
-        anyhow::Ok(())
     }
-    .await;
-    if let Err(e) = marked {
-        tracing::debug!(error = %format!("{e:#}"), "couldn't flag the draft as \\Draft");
-    }
-    Ok(())
+    Ok(uid)
 }

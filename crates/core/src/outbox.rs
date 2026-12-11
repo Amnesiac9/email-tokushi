@@ -377,10 +377,10 @@ impl MailService {
             if let Err(e) = self.store.delete_draft(&input.account_id, draft_id).await {
                 tracing::warn!(error = %format!("{e:#}"), "couldn't delete a sent draft");
             }
-            // A server draft that was sent is gone; any other copy (IMAP
-            // keeps one in Drafts) is removed.
-            if draft_remote_id.is_none() {
-                self.delete_server_draft(&input.account_id, draft_id, None).await;
+            // A server draft that was sent is gone (Graph); any other copy
+            // (IMAP keeps one in Drafts) is removed.
+            if draft_remote_id.is_none() || !provider.sends_server_draft() {
+                self.delete_server_draft(&input.account_id, draft_id, draft_remote_id).await;
             }
         }
         self.check_sent_soon(&input.account_id).await;

@@ -3,7 +3,7 @@ resolver = "2"
 members  = ["src-tauri", "crates/core", "crates/imap", "crates/auth", "crates/graph", "crates/caldav", "crates/translate", "crates/demo"]
 
 [workspace.package]
-version    = "0.7.0"
+version    = "0.8.0"
 edition    = "2021"
 license    = "AGPL-3.0-or-later"
 authors    = ["John Moreau"]

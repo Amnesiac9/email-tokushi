@@ -400,8 +400,8 @@ pub trait MailProvider: Send + Sync {
     async fn delete_permanently(&self, msg: &MessageRef) -> Result<()>;
 
     /// Remove the server copy of a local draft (sent or discarded).
-    /// `remote_id` is what `save_draft` returned for it.  Providers that find
-    /// drafts another way (IMAP: by `X-Draft-Id`) override this.
+    /// `remote_id` is what `save_draft` returned for it.  Providers that also
+    /// find drafts another way (IMAP: by `X-Draft-Id`) override this.
     async fn discard_draft(&self, drafts_folder_id: &str, _draft_id: &str, remote_id: Option<&str>) -> Result<()> {
         match remote_id {
             Some(remote_id) => {
@@ -450,8 +450,9 @@ pub trait MailProvider: Send + Sync {
     }
 
     /// Create or replace the server copy of a local draft.  `remote_id` is
-    /// what this returned for the draft last time; providers that track
-    /// drafts by id (Graph) return the id to remember, others `None`.
+    /// what this returned for the draft last time (or the copy a draft
+    /// taken over from elsewhere came from).  Returns the new copy's id to
+    /// remember, `None` when it isn't known.
     async fn save_draft(
         &self,
         drafts_folder_id: &str,
@@ -463,6 +464,13 @@ pub trait MailProvider: Send + Sync {
     /// Send `msg`.  `draft_remote_id` is the server copy of the draft being
     /// sent (from `save_draft`), which providers may send directly.
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()>;
+
+    /// Whether `send` sends the draft's server copy itself when given its
+    /// id, so none is left in Drafts (Graph).  Otherwise the copy is
+    /// removed after sending.
+    fn sends_server_draft(&self) -> bool {
+        false
+    }
 
     /// Whether the server can hold a message and send it later itself
     /// (scheduled send), so it goes even while Tokushi isn't running.

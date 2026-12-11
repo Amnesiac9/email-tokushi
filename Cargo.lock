@@ -5881,7 +5881,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5917,7 +5917,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-auth"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5937,7 +5937,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-caldav"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5958,7 +5958,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5977,7 +5977,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-demo"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5990,7 +5990,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-graph"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6009,7 +6009,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-imap"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -6030,7 +6030,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-translate"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "reqwest 0.12.28",
  "ruzstd",
