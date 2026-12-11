@@ -18,6 +18,7 @@
   import { draftStore } from '$lib/stores/draft.svelte';
   import { outboxStore } from '$lib/stores/outbox.svelte';
   import { translateStore } from '$lib/stores/translate.svelte';
+  import { emailFind } from '$lib/stores/emailFind.svelte';
   import { settingsStore, type EmailTheme } from '$lib/stores/settings.svelte';
   import { emailDocument } from '$lib/emailHtml';
   import { openDraft } from '$lib/draftActions';
@@ -106,20 +107,25 @@
     return draftStore.draftsIn(messageStore.threadOf(m) ?? [m]).filter(d => d.id !== draftStore.activeDraftId);
   });
 
-  function localDraftLabel(drafts: Draft[]): string {
-    const saved = drafts[0].savedAt;
-    const when = saved ? new Date(saved).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
-    const what = drafts.length > 1 ? `${drafts.length} unsent drafts in this conversation` : 'An unsent draft in this conversation';
-    return when ? `${what}${drafts.length > 1 ? ', the latest' : ''} saved ${when}.` : `${what}.`;
-  }
+  /**
+   * One bar for the conversation's drafts (written here or saved
+   * elsewhere), newest first.  Not while the list shows the conversation
+   * open, where each draft has its row.
+   */
+  const conversationDrafts = $derived.by(() => {
+    const m = messageStore.selectedMessage;
+    if (!m || (!uiStore.listOnly && !uiStore.listCollapsed && messageStore.isExpanded(m))) return [];
+    return [
+      ...localDrafts.map(d => ({ when: d.savedAt, elsewhere: false, open: () => openDraft(d) })),
+      ...otherDrafts.map(d => ({ when: Date.parse(d.date), elsewhere: true, open: () => draftStore.editServerDraft(d) })),
+    ].sort((a, b) => (b.when ?? Date.now()) - (a.when ?? Date.now()));
+  });
 
-  function draftLabel(drafts: MessageSummary[]): string {
-    const when = new Date(drafts[0].date).toLocaleString([], {
-      weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
-    });
-    return drafts.length > 1
-      ? `${drafts.length} unsent drafts in this conversation, the latest saved ${when}.`
-      : `An unsent draft in this conversation, saved ${when}.`;
+  function draftsLabel(drafts: { when: number | null }[]): string {
+    const saved = drafts[0].when;
+    const when = saved ? new Date(saved).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
+    if (drafts.length === 1) return when ? `An unsent draft in this conversation, saved ${when}.` : 'An unsent draft in this conversation.';
+    return `${drafts.length} unsent drafts in this conversation${when ? `, the latest saved ${when}` : ''}.`;
   }
 
   /** Open your reply, with its conversation expanded so it shows in the list. */
@@ -197,6 +203,9 @@
       {/key}
     </div>
   {:else if messageStore.selectedMessage}
+    <!-- The email's part of the pane (not the reply under it): Ctrl+F with
+         the focus here finds in the email.  Lays out as if it weren't here. -->
+    <div class="email-pane" data-email-pane>
     <MessageHeader message={messageStore.selectedMessage} />
 
     <!-- Viewer toolbar: message actions (customisable) and the email theme -->
@@ -204,6 +213,16 @@
       <MessageActionBar message={messageStore.selectedMessage} />
 
       <div class="toolbar-right">
+        <button
+          type="button"
+          class="find-open"
+          class:active={emailFind.open}
+          title="Find in this email (Ctrl+F)"
+          aria-label="Find in this email"
+          onclick={() => emailFind.show()}
+        >
+          <Icon name="search" size={13} />
+        </button>
         <div class="theme-switch" role="radiogroup" aria-label="Email theme">
           {#each themeOptions as opt}
             <button
@@ -270,21 +289,12 @@
       </div>
     {/if}
 
-    {#if localDrafts.length > 0}
-      {@const drafts = localDrafts}
-      <div class="replied-bar">
+    {#if conversationDrafts.length > 0}
+      {@const drafts = conversationDrafts}
+      <div class="replied-bar" title={drafts[0].elsewhere ? 'Saved on another device or in another app' : undefined}>
         <Icon name="draft" size={13} />
-        <span>{localDraftLabel(drafts)}</span>
-        <button class="replied-view" onclick={() => openDraft(drafts[0])}>Open draft</button>
-      </div>
-    {/if}
-
-    {#if otherDrafts.length > 0}
-      {@const drafts = otherDrafts}
-      <div class="replied-bar" title="Saved on another device or in another app">
-        <Icon name="draft" size={13} />
-        <span>{draftLabel(drafts)}</span>
-        <button class="replied-view" onclick={() => draftStore.editServerDraft(drafts[0])}>Continue editing</button>
+        <span>{draftsLabel(drafts)}</span>
+        <button class="replied-view" onclick={drafts[0].open}>Open draft</button>
       </div>
     {/if}
 
@@ -312,7 +322,7 @@
           </span>
         </div>
       {:else}
-        <EmailWebView html={selectedFrame?.html ?? ''} {darkMode} darkBg={settingsStore.emailPalette.bg} accountId={messageStore.selectedMessage?.account_id} />
+        <EmailWebView html={selectedFrame?.html ?? ''} {darkMode} darkBg={settingsStore.emailPalette.bg} accountId={messageStore.selectedMessage?.account_id} findable />
       {/if}
     </div>
 
@@ -357,6 +367,7 @@
         {/if}
       </div>
     {/if}
+    </div>
 
     <!-- Vertical drag handle + compose pane under the message (split view) -->
     {#if draftStore.composeOpen && draftStore.activeDraft}
@@ -527,6 +538,31 @@
     gap: 4px;
     flex-shrink: 0;
   }
+
+  .email-pane { display: contents; }
+
+  .find-open {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 23px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background 80ms, color 80ms, border-color 80ms;
+  }
+
+  .find-open:hover {
+    background: var(--bg-overlay);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+  }
+
+  .find-open.active { color: var(--accent); }
 
   .email-view-area {
     flex: 1 1 auto;

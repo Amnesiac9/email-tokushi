@@ -78,6 +78,10 @@ struct FakeProvider {
     already_went: bool,
     /// The first submission reaches the server but its reply is lost.
     lose_submit_reply: std::sync::atomic::AtomicBool,
+    /// `send` sends the draft's server copy itself (Graph).
+    sends_drafts: bool,
+    /// `discard_draft` calls: (draft, remote id).
+    discarded:  Mutex<Vec<(String, Option<String>)>>,
     /// `prepare_scheduled` calls (send times), submitted ids, and
     /// `unschedule` calls (ids).
     scheduled:  Mutex<Vec<String>>,
@@ -167,6 +171,13 @@ impl MailProvider for FakeProvider {
             anyhow::bail!(crate::MailError::Network("SMTP refused".into()));
         }
         self.sent.lock().unwrap().push(msg.clone());
+        Ok(())
+    }
+    fn sends_server_draft(&self) -> bool {
+        self.sends_drafts
+    }
+    async fn discard_draft(&self, _: &str, draft_id: &str, remote_id: Option<&str>) -> Result<()> {
+        self.discarded.lock().unwrap().push((draft_id.into(), remote_id.map(Into::into)));
         Ok(())
     }
     fn can_schedule(&self) -> bool {
@@ -662,6 +673,40 @@ async fn a_failed_send_keeps_the_draft_and_can_be_tried_again() {
     let retry = service.send(outgoing("d1", Some(60_000))).await.unwrap();
     assert!(service.store().outbox_entry(&item.id).await.unwrap().is_none(), "the failed try is replaced");
     assert!(service.cancel_send(&retry.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_sent_drafts_server_copy_is_removed_unless_the_send_took_it() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts"))];
+    for sends_drafts in [false, true] {
+        let events = Arc::new(Recorder::default());
+        let provider = FakeProvider { sends_drafts, ..Default::default() };
+        let (service, provider, _) = setup_with_events(provider, &folders, "INBOX", events.clone()).await;
+        let service = Arc::new(service);
+        service.store().upsert_draft(&draft("d1")).await.unwrap();
+        service.store().set_draft_remote_id("d1", "7").await.unwrap();
+
+        let item = service.send(outgoing("d1", None)).await.unwrap();
+        events.until_done(&item.id).await;
+        if sends_drafts {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(provider.discarded.lock().unwrap().is_empty(), "the send took the server copy");
+        } else {
+            // IMAP: the copy (by its UID, and its X-Draft-Id) stays in Drafts unless it's removed.
+            eventually("the server copy is removed", || !provider.discarded.lock().unwrap().is_empty()).await;
+            assert_eq!(*provider.discarded.lock().unwrap(), [("d1".to_string(), Some("7".to_string()))]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_save_whose_new_copy_is_not_found_forgets_the_old_one() {
+    let folders = [folder("INBOX", Some("Inbox")), folder("Drafts", Some("Drafts"))];
+    let (service, _, _) = setup(FakeProvider::default(), &folders, "INBOX").await;
+    service.store().upsert_draft(&draft("d1")).await.unwrap();
+    service.store().set_draft_remote_id("d1", "7").await.unwrap();
+    assert!(service.save_draft(draft("d1"), true).await.unwrap());
+    assert_eq!(service.store().draft_remote_id("d1").await.unwrap(), Some(None), "UID 7 was replaced");
 }
 
 #[tokio::test]

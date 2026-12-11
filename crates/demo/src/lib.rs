@@ -423,6 +423,10 @@ impl MailProvider for DemoProvider {
         Ok(Some(id))
     }
 
+    fn sends_server_draft(&self) -> bool {
+        true
+    }
+
     async fn send(&self, msg: &OutgoingMessage, draft_remote_id: Option<&str>) -> Result<()> {
         let mut mb = self.lock();
         if let (Some(drafts), Some(id)) = (mb.folder_of("Drafts"), draft_remote_id) {

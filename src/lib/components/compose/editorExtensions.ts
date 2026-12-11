@@ -7,7 +7,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { findWrapping } from '@tiptap/pm/transform';
 import type { Node as PMNode, NodeType } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
-import { TextStyle } from '@tiptap/extension-text-style';
+import { BackgroundColor, TextStyle } from '@tiptap/extension-text-style';
 import Color from '@tiptap/extension-color';
 import FontFamily from '@tiptap/extension-font-family';
 import Image from '@tiptap/extension-image';
@@ -28,6 +28,8 @@ export function documentExtensions({ resizableImages = false } = {}): Extensions
     Underline,
     TextStyle,
     Color,
+    // Highlight (as Outlook sends it: a span's background colour).
+    BackgroundColor,
     FontFamily,
     Image.configure({
       inline: true,
