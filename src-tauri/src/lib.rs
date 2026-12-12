@@ -13,6 +13,7 @@ mod oauth;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod providers;
 mod tray;
+mod window_state;
 
 use std::sync::Arc;
 
@@ -187,10 +188,13 @@ pub fn run() {
         // In-app updates (Settings → Updates); `plugins.updater` in tauri.conf.json.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(window_state::plugin())
         .manage(tray::WindowBehavior::default())
         .manage(dropped::DroppedFiles::default())
         .on_window_event(|window, event| {
             dropped::on_window_event(window, event);
+            // Before the tray hides the window.
+            window_state::on_window_event(window, event);
             tray::on_window_event(window, event);
         })
         .invoke_handler(specta.invoke_handler())
