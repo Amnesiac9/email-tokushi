@@ -36,6 +36,8 @@ tauri-plugin-single-instance = "2"
 # has open advisories.
 tauri-plugin-updater         = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-process         = "2.4"
+# 2.5.1 needs tauri 2.13.
+tauri-plugin-window-state    = "~2.5.0"
 tauri-specta                 = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta                       = { workspace = true }
 specta-typescript            = "0.0.15"
