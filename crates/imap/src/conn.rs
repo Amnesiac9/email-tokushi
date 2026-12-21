@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
 use async_imap::{Client, Session};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::{client::TlsStream, rustls, TlsConnector};
 use tokushi_core::account::{Endpoint, Security};
@@ -11,6 +12,11 @@ use tokushi_core::provider::Credential;
 use tokushi_core::MailError;
 
 pub type ImapSession = Session<TlsStream<TcpStream>>;
+
+/// What a session can run over: TLS, or an in-memory pipe in tests.
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send> Stream for T {}
 
 /// Shared rustls client config (ring provider + Mozilla root store).
 pub fn tls_config() -> Arc<rustls::ClientConfig> {
@@ -56,7 +62,7 @@ fn network(what: &str) -> impl FnOnce(std::io::Error) -> anyhow::Error + '_ {
 
 async fn read_greeting<T>(client: &mut Client<T>) -> Result<()>
 where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    T: Stream,
 {
     client
         .read_response()
