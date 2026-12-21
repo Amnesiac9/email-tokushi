@@ -6,6 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use sqlx::AssertSqlSafe;
 
 use super::Store;
 use crate::calendar::{Calendar, CalendarEvent, EventPerson, RemoteCalendar, RemoteEvent};
@@ -111,10 +112,10 @@ impl From<EventRow> for CalendarEvent {
 impl Store {
     /// Cached calendars of one account, or of every account, in server order.
     pub async fn calendars(&self, account_id: Option<&str>) -> Result<Vec<Calendar>> {
-        let rows: Vec<CalendarRow> = sqlx::query_as(&format!(
+        let rows: Vec<CalendarRow> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {CALENDAR_COLUMNS} FROM calendars
              WHERE ?1 IS NULL OR account_id = ?1 ORDER BY account_id, position"
-        ))
+        )))
         .bind(account_id)
         .fetch_all(&self.pool)
         .await?;
@@ -337,14 +338,14 @@ impl Store {
             event:     EventRow,
             remote_id: String,
         }
-        let rows: Vec<Row> = sqlx::query_as(&format!(
+        let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {}, e.remote_id FROM calendar_events e
              JOIN calendars c ON c.account_id = e.account_id AND c.id = e.calendar_id
              WHERE c.can_edit = 1 AND e.reminder_minutes IS NOT NULL AND e.is_cancelled = 0
                AND e.my_response <> 'declined' AND e.kind <> 'series_master'
                AND e.end_at > ?1 AND e.start_at < ?2",
             EVENT_COLUMNS.split(',').map(|c| format!("e.{}", c.trim())).collect::<Vec<_>>().join(", ")
-        ))
+        )))
         // Floating all-day events run up to a day past their UTC end.
         .bind(utc_text(now - chrono::Duration::hours(14)))
         .bind(utc_text(now + chrono::Duration::days(8)))
@@ -437,10 +438,10 @@ impl Store {
     /// Cached events of an account whose remote id or series is `remote_id`
     /// (a meeting email's event), soonest first.
     pub async fn events_by_remote(&self, account_id: &str, remote_id: &str) -> Result<Vec<CalendarEvent>> {
-        let rows: Vec<EventRow> = sqlx::query_as(&format!(
+        let rows: Vec<EventRow> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {EVENT_COLUMNS} FROM calendar_events
              WHERE account_id = ?1 AND (remote_id = ?2 OR series_id = ?2) ORDER BY start_at"
-        ))
+        )))
         .bind(account_id)
         .bind(remote_id)
         .fetch_all(&self.pool)
@@ -474,11 +475,11 @@ impl Store {
     /// Cached events overlapping `[from, to)` (RFC 3339 UTC), every calendar,
     /// by start time.  A zero-length event counts when it starts inside.
     pub async fn events_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<CalendarEvent>> {
-        let rows: Vec<EventRow> = sqlx::query_as(&format!(
+        let rows: Vec<EventRow> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {EVENT_COLUMNS} FROM calendar_events
              WHERE start_at < ?2 AND (end_at > ?1 OR (end_at = start_at AND start_at >= ?1))
              ORDER BY start_at, end_at DESC, id"
-        ))
+        )))
         .bind(utc_text(from))
         .bind(utc_text(to))
         .fetch_all(&self.pool)
@@ -507,7 +508,7 @@ impl Store {
              ORDER BY abs(julianday(start_at) - julianday('now')), start_at LIMIT ?",
             filter.join(" AND ")
         );
-        let mut q = sqlx::query_as::<_, EventRow>(&sql);
+        let mut q = sqlx::query_as::<_, EventRow>(AssertSqlSafe(sql));
         for a in account_ids {
             q = q.bind(a);
         }
@@ -528,7 +529,7 @@ impl Store {
     }
 
     pub async fn calendar_event(&self, id: i64) -> Result<Option<CalendarEvent>> {
-        let row: Option<EventRow> = sqlx::query_as(&format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE id = ?"))
+        let row: Option<EventRow> = sqlx::query_as(AssertSqlSafe(format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE id = ?")))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;

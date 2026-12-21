@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use chrono::NaiveDate;
+use sqlx::AssertSqlSafe;
 
 use super::{now_rfc3339, Store};
 use crate::provider::{FlagChange, RemoteMessage};
@@ -249,7 +250,7 @@ impl Store {
                       {order}
              LIMIT ? OFFSET ?"
         );
-        let mut q = sqlx::query_as::<_, SummaryRow>(&sql);
+        let mut q = sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql));
         match scope {
             Scope::Folders(folders) => {
                 for f in folders {
@@ -283,7 +284,7 @@ impl Store {
              WHERE account_id = ? AND conversation_id = ? AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})
              ORDER BY date_received DESC, id DESC"
         );
-        let rows = sqlx::query_as::<_, SummaryRow>(&sql)
+        let rows = sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(account_id)
             .bind(conversation_id)
             .bind(account_id)
@@ -306,7 +307,7 @@ impl Store {
                AND remote_id NOT IN (SELECT remote_id FROM drafts WHERE account_id = ? AND remote_id IS NOT NULL)
              ORDER BY date_received DESC, id DESC"
         );
-        let rows = sqlx::query_as::<_, SummaryRow>(&sql)
+        let rows = sqlx::query_as::<_, SummaryRow>(AssertSqlSafe(sql))
             .bind(account_id)
             .bind(conversation_id)
             .bind(account_id)
@@ -352,7 +353,7 @@ impl Store {
              WHERE account_id = ? AND conversation_id IN ({placeholders})
                AND folder_id NOT IN ({NOT_IN_CONVERSATIONS})"
         );
-        let mut query = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(&sql)
+        let mut query = sqlx::query_as::<_, (String, String, Option<String>, Option<String>, bool)>(AssertSqlSafe(sql))
             .bind(account_id)
             .bind(account_id)
             .bind(account_id);
@@ -388,7 +389,7 @@ impl Store {
         let sql = format!(
             "SELECT message_id, tag FROM message_tags WHERE message_id IN ({placeholders}) ORDER BY message_id, position"
         );
-        let mut query = sqlx::query_as::<_, (i64, String)>(&sql);
+        let mut query = sqlx::query_as::<_, (i64, String)>(AssertSqlSafe(sql));
         for m in list.iter() {
             query = query.bind(m.id);
         }
@@ -415,7 +416,7 @@ impl Store {
 
     pub async fn message(&self, id: i64) -> Result<Option<CachedMessage>> {
         let sql = format!("SELECT {SUMMARY_COLUMNS}, remote_id FROM messages WHERE id = ?");
-        let row: Option<CachedRow> = sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?;
+        let row: Option<CachedRow> = sqlx::query_as(AssertSqlSafe(sql)).bind(id).fetch_optional(&self.pool).await?;
         let Some(r) = row else { return Ok(None) };
         let mut summary = [summary_from_row(r.summary)];
         self.attach_tags(&mut summary).await?;
@@ -659,13 +660,13 @@ impl Store {
                                AND (keep_until IS NULL OR keep_until < ?)";
         let mut tx = self.write_tx().await?;
         let folders: Vec<(String, i64)> =
-            sqlx::query_as(&format!("SELECT folder_id, COUNT(*) FROM messages WHERE {OUTSIDE} GROUP BY folder_id"))
+            sqlx::query_as(AssertSqlSafe(format!("SELECT folder_id, COUNT(*) FROM messages WHERE {OUTSIDE} GROUP BY folder_id")))
                 .bind(account_id)
                 .bind(&cutoff)
                 .bind(&now)
                 .fetch_all(&mut *tx)
                 .await?;
-        sqlx::query(&format!("DELETE FROM messages WHERE {OUTSIDE}"))
+        sqlx::query(AssertSqlSafe(format!("DELETE FROM messages WHERE {OUTSIDE}")))
             .bind(account_id)
             .bind(&cutoff)
             .bind(&now)

@@ -30,7 +30,7 @@ serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 sha2        = "0.10"
 specta      = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"] }
-sqlx        = { version = "0.8", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+sqlx        = { version = "0.9", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
 thiserror   = "1"
 tokio       = { version = "1", features = ["full"] }
 tracing     = "0.1"
