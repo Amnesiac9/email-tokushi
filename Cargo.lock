@@ -6041,6 +6041,7 @@ dependencies = [
  "tokio-rustls",
  "tokushi-core",
  "tracing",
+ "uuid",
  "webpki-roots",
 ]
 
