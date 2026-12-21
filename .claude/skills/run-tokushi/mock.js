@@ -360,13 +360,13 @@
         id: `server-${m.id}`, account_id: m.account_id, reply_to_id: null, folder_id: null,
         to_address: m.to_addresses, cc_address: m.cc_addresses, bcc_address: '', subject: m.subject,
         body_html: body(m), body_text: m.preview, in_reply_to: m.conversation_id ? '<retro-2@kumo.example>' : null, is_html_capable: true,
-        attachments: [], created_at: m.date, updated_at: m.date,
+        attachments: [], closed: false, created_at: m.date, updated_at: m.date,
       };
     },
     // Deleting a draft moves its server copy to Deleted Items; Undo saves it again.
     trash_draft: ({ accountId, id }) => ({ account_id: accountId, draft_id: id, trash_folder_id: 'trash', remote_id: null }),
     restore_draft: ({ draft }) => ({
-      ...draft, attachments: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      ...draft, attachments: [], closed: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     }),
     // Files dropped from the file manager (Linux: Tauri reports the paths).
     attach_dropped_files: ({ draftId }) => ({

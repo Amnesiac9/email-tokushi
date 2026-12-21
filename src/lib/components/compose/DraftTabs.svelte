@@ -60,7 +60,7 @@
   <span class="draft-tabs-label">Drafts</span>
 
   <div class="draft-tabs-list" bind:this={list} onwheel={onWheel}>
-    {#each draftStore.drafts as draft (draft.id)}
+    {#each draftStore.trayDrafts as draft (draft.id)}
       {@const isActive = draft.id === draftStore.activeDraftId}
       <div
         class="draft-tab"

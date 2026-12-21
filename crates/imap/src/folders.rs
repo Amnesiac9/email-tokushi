@@ -7,11 +7,12 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_imap::types::NameAttribute;
+use async_imap::Session;
 use futures::StreamExt;
 use tokushi_core::types::Folder;
 use tokushi_core::MailError;
 
-use crate::conn::ImapSession;
+use crate::conn::{ImapSession, Stream};
 use crate::parse::detect_special_use;
 use crate::utf7;
 
@@ -24,7 +25,7 @@ pub(crate) struct Mailbox {
     pub special_use: Option<String>,
 }
 
-async fn mailboxes(session: &mut ImapSession) -> Result<Vec<Mailbox>> {
+async fn mailboxes<T: Stream>(session: &mut Session<T>) -> Result<Vec<Mailbox>> {
     // Propagate per-item errors: callers prune folders missing from this list,
     // so a silently truncated list would delete real folders from the cache.
     let names = session
@@ -59,6 +60,11 @@ pub(crate) async fn list(session: &mut ImapSession) -> Result<Vec<Folder>> {
             ..Default::default()
         })
         .collect())
+}
+
+/// The account's Sent folder, if it has one.
+pub(crate) async fn sent<T: Stream>(session: &mut Session<T>) -> Result<Option<String>> {
+    Ok(sent_path(&mailboxes(session).await?).map(str::to_string))
 }
 
 /// Create `name` under `parent` (top level when `None`); returns its path.
@@ -222,6 +228,17 @@ fn account_delimiter(boxes: &[Mailbox]) -> Option<&str> {
     inbox.and_then(|b| b.delimiter.as_deref()).or_else(|| boxes.iter().find_map(|b| b.delimiter.as_deref()))
 }
 
+/// Of several Sent folders the one the store uses: the least nested, then
+/// the first by name.
+fn sent_path(boxes: &[Mailbox]) -> Option<&str> {
+    let depth = |b: &Mailbox| b.delimiter.as_deref().filter(|d| !d.is_empty()).map_or(0, |d| b.path.matches(d).count());
+    boxes
+        .iter()
+        .filter(|b| b.special_use.as_deref() == Some("Sent"))
+        .min_by_key(|b| (depth(b), utf7::decode(&b.path)))
+        .map(|b| b.path.as_str())
+}
+
 fn parent_of<'a>(boxes: &[Mailbox], path: &'a str) -> Option<&'a str> {
     path.rsplit_once(delimiter_of(boxes, path)?).map(|(parent, _)| parent)
 }
@@ -299,6 +316,14 @@ mod tests {
 
         assert_eq!(top_prefix(&dovecot()), "");
         assert_eq!(top_prefix(&[mb("INBOX", ".")]), "", "only an Inbox: nothing to go by");
+    }
+
+    #[test]
+    fn of_several_sent_folders_the_least_nested_is_used() {
+        let sent = |path: &str| Mailbox { special_use: Some("Sent".into()), ..mb(path, ".") };
+        assert_eq!(sent_path(&[mb("INBOX", "."), sent("INBOX.Sent")]), Some("INBOX.Sent"));
+        assert_eq!(sent_path(&[sent("INBOX.Sent"), sent("Sent Items"), sent("Sent")]), Some("Sent"));
+        assert_eq!(sent_path(&dovecot()), None, "none marked as Sent");
     }
 
     #[test]

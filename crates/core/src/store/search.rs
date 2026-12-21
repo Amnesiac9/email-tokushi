@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
+use sqlx::AssertSqlSafe;
 
 use super::messages::Scope;
 use super::Store;
@@ -99,7 +100,7 @@ impl Store {
                  FROM messages WHERE id IN ({})",
                 vec!["?"; chunk.len()].join(",")
             );
-            let mut q = sqlx::query_as::<_, HitRow>(&sql);
+            let mut q = sqlx::query_as::<_, HitRow>(AssertSqlSafe(sql));
             for m in chunk {
                 q = q.bind(m.id);
             }

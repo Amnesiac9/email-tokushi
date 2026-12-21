@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use lettre::message::header::{ContentTransferEncoding, ContentType};
-use lettre::message::{Attachment, Body, Mailbox, MultiPart, SinglePart};
+use lettre::message::header::{self, ContentTransferEncoding, ContentType};
+use lettre::message::{Attachment, Body, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokushi_core::account::{Endpoint, Security};
@@ -158,10 +158,46 @@ fn classify(e: lettre::transport::smtp::Error) -> anyhow::Error {
     }
 }
 
-pub async fn send(endpoint: &Endpoint, username: &str, credential: &Credential, msg: &OutgoingMessage) -> Result<()> {
-    let message = build_message(msg)?;
+/// `build_message` with a Message-ID, which its copy in Sent is found by.
+fn build_outgoing(msg: &OutgoingMessage) -> Result<(Message, String)> {
+    let mut message = build_message(msg)?;
+    let domain = msg.from_address.rsplit_once('@').map(|(_, domain)| domain).filter(|d| d.is_ascii());
+    let id = format!("<{}@{}>", uuid::Uuid::new_v4(), domain.unwrap_or("localhost"));
+    message.headers_mut().set(header::MessageId::from(id.clone()));
+    Ok((message, id))
+}
+
+/// A message that was sent, for the Sent folder.
+pub struct Sent {
+    pub message_id: String,
+    /// The message as it went out, plus its Bcc (recipients don't get that).
+    pub copy:       Vec<u8>,
+}
+
+fn sent_copy(mut message: Message, bcc: &str) -> Result<Vec<u8>> {
+    let bcc: Mailboxes = recipient_list(bcc)?.into();
+    if bcc.iter().next().is_some() {
+        message.headers_mut().set(header::Bcc::from(bcc));
+    }
+    Ok(message.formatted())
+}
+
+pub async fn send(endpoint: &Endpoint, username: &str, credential: &Credential, msg: &OutgoingMessage) -> Result<Sent> {
+    let (message, message_id) = build_outgoing(msg)?;
+    // Before sending: nothing may fail once the message has gone.
+    let copy = sent_copy(message.clone(), &msg.bcc_address)?;
     transport(endpoint, username, credential)?.send(message).await.map_err(classify)?;
-    Ok(())
+    Ok(Sent { message_id, copy })
+}
+
+/// Whether the service puts mail sent through its SMTP server in Sent
+/// itself (Gmail, Zoho, Outlook), so a copy from here would be a second one.
+pub fn files_sent_mail(smtp_host: &str) -> bool {
+    let host = smtp_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let on = |domain: &str| host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    // Zoho has a domain per region (zoho.eu, zoho.com.au, zohocloud.ca).
+    ["gmail.com", "googlemail.com", "office365.com", "outlook.com"].into_iter().any(on)
+        || host.split('.').any(|label| label == "zoho" || label == "zohocloud")
 }
 
 /// Connect and authenticate without sending anything.
@@ -253,6 +289,35 @@ mod tests {
         assert!(!raw.contains("hidden@example.com"), "Bcc isn't in the headers");
         assert_eq!(built.envelope().to().len(), 4, "but it is a recipient");
         assert!(raw.contains("multipart/mixed") && raw.contains("filename=\"q.pdf\""));
+    }
+
+    #[test]
+    fn the_sent_copy_is_the_message_sent_plus_its_bcc() {
+        let mut m = outgoing();
+        m.bcc_address = "hidden@example.com".into();
+        let (message, id) = build_outgoing(&m).unwrap();
+        assert!(id.starts_with('<') && id.ends_with("@example.com>"), "{id}");
+        let went = String::from_utf8(message.formatted()).unwrap();
+        assert!(went.contains(&format!("Message-ID: {id}\r\n")), "{went}");
+        assert!(!went.contains("hidden@example.com"));
+
+        let copy = String::from_utf8(sent_copy(message, &m.bcc_address).unwrap()).unwrap();
+        assert_eq!(copy.replace("Bcc: hidden@example.com\r\n", ""), went, "the same but for the Bcc");
+        assert_ne!(copy, went);
+
+        let (message, other) = build_outgoing(&outgoing()).unwrap();
+        assert_ne!(id, other);
+        assert_eq!(sent_copy(message.clone(), "").unwrap(), message.formatted());
+    }
+
+    #[test]
+    fn services_that_file_sent_mail_are_known_by_host() {
+        for host in ["smtp.gmail.com", "SMTP.Gmail.com.", "smtp.zoho.com", "smtppro.zoho.eu", "smtp.zohocloud.ca", "smtp.office365.com"] {
+            assert!(files_sent_mail(host), "{host}");
+        }
+        for host in ["smtp.example.com", "notgmail.com", "gmail.com.example.org", "mail.zohoist.com", ""] {
+            assert!(!files_sent_mail(host), "{host}");
+        }
     }
 
     #[test]

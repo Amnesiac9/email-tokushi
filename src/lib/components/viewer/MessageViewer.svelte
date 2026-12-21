@@ -392,7 +392,7 @@
   {/if}
 
   <!-- Draft tabs: visible whenever there are drafts or scheduled mail -->
-  {#if draftStore.drafts.length > 0 || outboxStore.scheduled.length > 0}
+  {#if draftStore.trayDrafts.length > 0 || outboxStore.scheduled.length > 0}
     <DraftTabs />
   {/if}
 </div>

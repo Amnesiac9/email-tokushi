@@ -3,6 +3,7 @@
 //! with the error); its draft stays until then.
 
 use anyhow::Result;
+use sqlx::AssertSqlSafe;
 
 use super::Store;
 use crate::error::{ApiError, ErrorKind};
@@ -131,7 +132,7 @@ impl Store {
     }
 
     pub async fn outbox_entry(&self, id: &str) -> Result<Option<OutboxEntry>> {
-        let row: Option<OutboxRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM outbox WHERE id = ?"))
+        let row: Option<OutboxRow> = sqlx::query_as(AssertSqlSafe(format!("SELECT {COLUMNS} FROM outbox WHERE id = ?")))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -140,9 +141,9 @@ impl Store {
 
     /// Messages waiting or being sent, the next to go first.
     pub async fn outbox_pending(&self) -> Result<Vec<OutboxItem>> {
-        let rows: Vec<OutboxRow> = sqlx::query_as(&format!(
+        let rows: Vec<OutboxRow> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM outbox WHERE status IN ('queued', 'sending') ORDER BY send_at, created_at"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| r.into_entry().item).collect())
@@ -236,7 +237,7 @@ impl Store {
         .bind(&now)
         .execute(&self.pool)
         .await?;
-        let cut_off: Vec<OutboxRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM outbox WHERE status = 'sending'"))
+        let cut_off: Vec<OutboxRow> = sqlx::query_as(AssertSqlSafe(format!("SELECT {COLUMNS} FROM outbox WHERE status = 'sending'")))
             .fetch_all(&self.pool)
             .await?;
         sqlx::query(

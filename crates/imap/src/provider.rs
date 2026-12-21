@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use async_imap::Session;
 use async_trait::async_trait;
 use futures::StreamExt;
 use tokushi_core::account::ServerConfig;
@@ -15,7 +16,7 @@ use tokushi_core::provider::{
 use tokushi_core::types::{Folder, MessageAttachment, ReportKind};
 use tokushi_core::MailError;
 
-use crate::conn::{self, ImapSession};
+use crate::conn::{self, ImapSession, Stream};
 use crate::keywords::{tag_keywords, tag_to_keyword};
 use crate::parse::{file_list, parse_attachments, parse_message};
 use crate::pool::{self, ConnSlot};
@@ -24,6 +25,8 @@ use crate::{folders, idle, smtp, sync};
 const LIST_TIMEOUT:  Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Uploading a sent message, with its files, to the Sent folder.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// Flagging every message of a big folder at once.
 const MARK_READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// Deleting a folder moves all of its mail to Trash first.
@@ -421,7 +424,14 @@ impl MailProvider for ImapProvider {
 
     async fn send(&self, msg: &OutgoingMessage, _draft_remote_id: Option<&str>) -> Result<()> {
         let credential = self.credentials.credential().await?;
-        smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await
+        let sent = smtp::send(&self.config.smtp, &self.config.username, &credential, msg).await?;
+        if !smtp::files_sent_mail(&self.config.smtp.host) {
+            // The message has gone: an error now would have it sent again.
+            if let Err(e) = self.file_sent(sent).await {
+                tracing::warn!(error = %format!("{e:#}"), "couldn't put a sent message in the Sent folder");
+            }
+        }
+        Ok(())
     }
 
     fn supports_push(&self) -> bool {
@@ -447,6 +457,16 @@ impl MailProvider for ImapProvider {
 }
 
 impl ImapProvider {
+    /// Put a sent message in the Sent folder, as SMTP alone leaves no copy.
+    async fn file_sent(&self, sent: smtp::Sent) -> Result<()> {
+        let sent = Arc::new(sent);
+        self.run(UPLOAD_TIMEOUT, |s| {
+            let sent = sent.clone();
+            Box::pin(async move { file_sent(s, &sent.message_id, &sent.copy).await })
+        })
+        .await
+    }
+
     /// Move a draft's server copies (see `draft_copies`) from one folder to
     /// another, returning the copy's UID there when the server finds it.
     async fn move_draft(&self, from: &str, to: &str, draft_id: &str, remote_id: Option<&str>) -> Result<Option<String>> {
@@ -522,7 +542,7 @@ async fn download_raw(session: &mut ImapSession, folder: &str, uid: u32) -> Resu
     Ok(fetches.into_iter().find(|f| f.uid == Some(uid)).map(|f| f.body().map(<[u8]>::to_vec).unwrap_or_default()))
 }
 
-async fn store_flag(session: &mut ImapSession, uid: u32, flag: &str, add: bool) -> Result<()> {
+async fn store_flag<T: Stream>(session: &mut Session<T>, uid: u32, flag: &str, add: bool) -> Result<()> {
     let op = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
     let responses = session
         .uid_store(uid.to_string(), format!("{op} ({flag})"))
@@ -534,6 +554,35 @@ async fn store_flag(session: &mut ImapSession, uid: u32, flag: &str, add: bool) 
         r.context("UID STORE")?;
     }
     Ok(())
+}
+
+/// Put a sent message in the Sent folder, read, unless it's there already:
+/// the server files sent mail itself, or an earlier attempt got that far
+/// before the connection dropped.
+async fn file_sent<T: Stream>(session: &mut Session<T>, message_id: &str, message: &[u8]) -> Result<()> {
+    let folder = folders::sent(session).await?.ok_or_else(|| anyhow!("The account has no Sent folder"))?;
+    session.select(&folder).await.context("SELECT")?;
+    let mut uid = uid_by_message_id(session, message_id).await;
+    if uid.is_none() {
+        session.append(&folder, message).await.context("APPEND")?;
+        // async-imap's APPEND takes no flags, and passes over a refusal
+        // (such as a full mailbox): find the copy, then mark it.
+        uid = uid_by_message_id(session, message_id).await;
+    }
+    let uid = uid.ok_or_else(|| anyhow!("The message isn't in {folder} after APPEND"))?;
+    store_flag(session, uid, "\\Seen", true).await
+}
+
+/// The newest message with this Message-ID in the selected folder, if the
+/// server finds one.
+async fn uid_by_message_id<T: Stream>(session: &mut Session<T>, message_id: &str) -> Option<u32> {
+    match session.uid_search(format!("HEADER Message-ID \"{message_id}\"")).await {
+        Ok(uids) => uids.into_iter().max(),
+        Err(e) => {
+            tracing::debug!(error = %e, "Message-ID search failed");
+            None
+        }
+    }
 }
 
 /// Move a message out of the selected folder (`MOVE`, else copy, delete
@@ -643,4 +692,120 @@ async fn upsert_draft(
         }
     }
     Ok(uid)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+    use super::*;
+
+    const ID: &str = "<1@example.com>";
+    const MESSAGE: &str = "Message-ID: <1@example.com>\r\nSubject: Hi\r\n\r\nHello\r\n";
+
+    /// A server's Sent folder: each message and whether it's read.
+    #[derive(Default)]
+    struct Mailbox {
+        folders:  Vec<&'static str>,
+        messages: Vec<(String, bool)>,
+        /// APPEND is refused, as when the mailbox is full.
+        full:     bool,
+    }
+
+    /// Answer the commands `file_sent` uses.
+    async fn serve(stream: DuplexStream, mailbox: Arc<Mutex<Mailbox>>) {
+        let mut stream = BufReader::new(stream);
+        stream.write_all(b"* OK ready\r\n").await.unwrap();
+        let mut line = String::new();
+        while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let command = std::mem::take(&mut line);
+            let (tag, command) = command.trim_end().split_once(' ').unwrap();
+            let mut status = "OK done";
+            let mut reply = String::new();
+            if command.starts_with("LIST") {
+                for name in &mailbox.lock().unwrap().folders {
+                    reply += &format!("* LIST () \".\" \"{name}\"\r\n");
+                }
+            } else if command.starts_with("SELECT") {
+                assert_eq!(command, "SELECT \"INBOX.Sent\"");
+                reply = format!("* {} EXISTS\r\n", mailbox.lock().unwrap().messages.len());
+            } else if let Some(id) = command.strip_prefix("UID SEARCH HEADER Message-ID ") {
+                let header = format!("Message-ID: {}\r\n", id.trim_matches('"'));
+                reply = "* SEARCH".into();
+                for (i, (message, _)) in mailbox.lock().unwrap().messages.iter().enumerate() {
+                    if message.contains(&header) {
+                        reply += &format!(" {}", i + 1);
+                    }
+                }
+                reply += "\r\n";
+            } else if command.starts_with("APPEND") {
+                let size = command.rsplit_once('{').unwrap().1.trim_end_matches('}').parse().unwrap();
+                stream.write_all(b"+ go on\r\n").await.unwrap();
+                let mut message = vec![0; size];
+                stream.read_exact(&mut message).await.unwrap();
+                stream.read_line(&mut line).await.unwrap();
+                line.clear();
+                let mut mailbox = mailbox.lock().unwrap();
+                if mailbox.full {
+                    status = "NO [OVERQUOTA] full";
+                } else {
+                    mailbox.messages.push((String::from_utf8(message).unwrap(), false));
+                    reply = format!("* {} EXISTS\r\n", mailbox.messages.len());
+                }
+            } else if let Some(rest) = command.strip_prefix("UID STORE ") {
+                let (uid, flags) = rest.split_once(' ').unwrap();
+                assert_eq!(flags, "+FLAGS.SILENT (\\Seen)");
+                mailbox.lock().unwrap().messages[uid.parse::<usize>().unwrap() - 1].1 = true;
+            } else {
+                assert!(command.starts_with("LOGIN"), "unexpected: {command}");
+            }
+            stream.write_all(format!("{reply}{tag} {status}\r\n").as_bytes()).await.unwrap();
+        }
+    }
+
+    /// `file_sent` `times` over against `mailbox`: the last result, and the folder after.
+    async fn file(mailbox: Mailbox, times: usize) -> (Result<()>, Vec<(String, bool)>) {
+        let mailbox = Arc::new(Mutex::new(mailbox));
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve(theirs, mailbox.clone()));
+        let mut client = async_imap::Client::new(ours);
+        client.read_response().await.unwrap().unwrap();
+        let mut session = client.login("me", "x").await.map_err(|(e, _)| e).unwrap();
+        let mut result = Ok(());
+        for _ in 0..times {
+            result = file_sent(&mut session, ID, MESSAGE.as_bytes()).await;
+        }
+        let messages = mailbox.lock().unwrap().messages.clone();
+        (result, messages)
+    }
+
+    #[tokio::test]
+    async fn sent_mail_is_filed_once_and_read() {
+        let old = ("Message-ID: <0@example.com>\r\n\r\nOld\r\n".to_string(), false);
+        let mailbox = Mailbox { folders: vec!["INBOX", "INBOX.Sent"], messages: vec![old.clone()], full: false };
+        let (result, messages) = file(mailbox, 2).await;
+        result.unwrap();
+        assert_eq!(messages, [old, (MESSAGE.to_string(), true)]);
+    }
+
+    #[tokio::test]
+    async fn a_copy_the_server_filed_is_enough() {
+        let theirs = format!("Received: by mx\r\n{MESSAGE}");
+        let mailbox = Mailbox { folders: vec!["INBOX.Sent"], messages: vec![(theirs.clone(), true)], full: false };
+        let (result, messages) = file(mailbox, 1).await;
+        result.unwrap();
+        assert_eq!(messages, [(theirs, true)]);
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_cannot_be_filed_is_an_error() {
+        let (result, messages) = file(Mailbox { folders: vec!["INBOX.Sent"], full: true, ..Default::default() }, 1).await;
+        assert!(result.unwrap_err().to_string().contains("INBOX.Sent"));
+        assert!(messages.is_empty());
+
+        let (result, _) = file(Mailbox { folders: vec!["INBOX"], ..Default::default() }, 1).await;
+        assert!(result.unwrap_err().to_string().contains("no Sent folder"));
+    }
 }
