@@ -43,6 +43,8 @@ export interface Draft {
   saving?:               boolean;
   /** The last save reached only this computer (not the server's Drafts folder). */
   savedLocally?:         boolean;
+  /** Closed with Save: out of the draft bar until it's opened again. */
+  closed:                boolean;
   /** Bumped when the body is replaced programmatically (editor remounts). */
   editorRevision?:       number;
   /** Why it couldn't be sent (shown in the compose pane). */
@@ -161,6 +163,7 @@ function fromRow(r: DraftRow): Draft {
     plainTextWarningShown: false,
     savedAt:               savedTime(r.updated_at),
     isDirty:               false,
+    closed:                r.closed,
   };
 }
 
@@ -229,10 +232,8 @@ class DraftStore {
 
   composeOpen = $derived(this.activeDraftId !== null);
 
-  /** All drafts that are NOT the active one — shown as tabs. */
-  backgroundedDrafts = $derived(
-    this.drafts.filter(d => d.id !== this.activeDraftId)
-  );
+  /** The drafts in the draft bar: all but those closed with Save. */
+  trayDrafts = $derived(this.drafts.filter(d => !d.closed));
 
   // ── Auto-save (keyed by draft id) ─────────────────────────────────────────
   // A change is saved, here and to the server's Drafts folder, once typing
@@ -360,6 +361,7 @@ class DraftStore {
       plainTextWarningShown: false,
       savedAt:               null,
       isDirty:               false,
+      closed:                false,
     };
     this.drafts.push(draft);
     this.activeDraftId    = id;
@@ -378,7 +380,7 @@ class DraftStore {
   openReply(accountId: string, msg: MessageSummary, isHtmlCapable: boolean, all = false) {
     const existing = this.drafts.find(d => d.replyToId === msg.id && d.kind === 'reply');
     if (existing) {
-      this.activeDraftId    = existing.id;
+      this.activate(existing);
       this.composeFullscreen = settingsStore.general.replyFullPane;
       return;
     }
@@ -415,7 +417,7 @@ class DraftStore {
   openForward(accountId: string, msg: MessageSummary, isHtmlCapable: boolean) {
     const existing = this.drafts.find(d => d.replyToId === msg.id && d.kind === 'forward');
     if (existing) {
-      this.activeDraftId    = existing.id;
+      this.activate(existing);
       this.composeFullscreen = settingsStore.general.replyFullPane;
       return;
     }
@@ -456,6 +458,7 @@ class DraftStore {
       plainTextWarningShown: false,
       savedAt:               null,
       isDirty:               false,
+      closed:                false,
     };
     this.drafts.push(draft);
     this.activeDraftId    = draft.id;
@@ -537,10 +540,23 @@ class DraftStore {
   restoreDraft(id: string) {
     const draft = this.drafts.find(d => d.id === id);
     if (draft) {
-      this.activeDraftId    = id;
+      this.activate(draft);
       // Replies open the way the last one was left (full pane or split).
       this.composeFullscreen = draft.replyToId !== null && settingsStore.general.replyFullPane;
     }
+  }
+
+  /** Make a draft the open one: one closed with Save is back in the draft bar. */
+  private activate(draft: Draft) {
+    this.activeDraftId = draft.id;
+    this.setClosed(draft, false);
+  }
+
+  /** Close a draft (out of the draft bar) or open it again, across restarts too. */
+  private setClosed(draft: Draft, closed: boolean) {
+    if (draft.closed === closed) return;
+    draft.closed = closed;
+    api.setDraftClosed(draft.id, closed).catch(e => console.error('[draftStore] set closed failed:', e));
   }
 
   /**
@@ -672,7 +688,12 @@ class DraftStore {
     this.pendingCloseId  = null;
   }
 
-  /** Save the pending draft to the background tab (from the dialog). */
+  /**
+   * Save the pending draft and close it (from the dialog): it leaves the
+   * draft bar, still in Drafts and in its conversation.  A new email only
+   * this computer has (no recipient or subject yet, or not uploaded) stays
+   * in the bar, the one place to open it again.
+   */
   async savePending() {
     const id = this.pendingCloseId;
     if (!id) return;
@@ -685,6 +706,8 @@ class DraftStore {
       this.activeDraftId    = null;
       this.composeFullscreen = false;
     }
+    const draft = this.drafts.find(d => d.id === id);
+    if (draft && (draft.replyToId !== null || !draft.savedLocally)) this.setClosed(draft, true);
   }
 
   /** Background the pending draft without saving (for empty drafts in the dialog). */
@@ -744,6 +767,8 @@ class DraftStore {
         const unsaved = copy.isDirty || !!copy.savedLocally;
         this.drafts.push({ ...copy, attachments: row.attachments, saving: false, isDirty: unsaved });
         if (unsaved) this.scheduleAutoSave(id);
+        // Saved again as an open draft: closed again, as it was.
+        if (copy.closed) api.setDraftClosed(id, true).catch(e => console.error('[draftStore] set closed failed:', e));
       },
     });
   }
@@ -828,12 +853,14 @@ class DraftStore {
     if (shown) {
       // Already listed (loaded at startup): just say why it's back.
       if (failed) { shown.sendError = sendProblem(o.item.error); shown.sendErrorDetail = o.item.error?.message ?? null; }
+      this.setClosed(shown, false);
       return;
     }
     draft.sendError       = failed ? sendProblem(o.item.error) : null;
     draft.sendErrorDetail = failed ? (o.item.error?.message ?? null) : null;
     draft.isDirty         = !!o.draft;
     this.drafts.push(draft);
+    this.setClosed(this.drafts[this.drafts.length - 1], false);
     if (o.draft) this.scheduleAutoSave(draft.id);
   }
 }

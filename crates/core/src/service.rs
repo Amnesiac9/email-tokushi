@@ -2043,6 +2043,11 @@ impl MailService {
         Ok(added)
     }
 
+    /// Close a draft (saved, out of the draft bar) or open it again.
+    pub async fn set_draft_closed(&self, id: &str, closed: bool) -> ApiResult<()> {
+        Ok(self.store.set_draft_closed(id, closed).await?)
+    }
+
     /// Discard a draft, including its server copy.
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> ApiResult<()> {
         let remote_id = self.store.draft_remote_id(id).await?.flatten();

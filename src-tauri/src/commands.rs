@@ -605,6 +605,13 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput, upload: b
     state.service.save_draft(draft, upload).await
 }
 
+/// Close a draft with Save (it leaves the draft bar), or open it again.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_draft_closed(state: State<'_, AppState>, id: String, closed: bool) -> Res<()> {
+    state.service.set_draft_closed(&id, closed).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_draft(state: State<'_, AppState>, account_id: String, id: String) -> Res<()> {

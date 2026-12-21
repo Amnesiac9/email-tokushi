@@ -689,7 +689,7 @@
   {/if}
 </div>
 
-{#if uiStore.listOnly && (draftStore.drafts.length > 0 || outboxStore.scheduled.length > 0)}
+{#if uiStore.listOnly && (draftStore.trayDrafts.length > 0 || outboxStore.scheduled.length > 0)}
   <DraftTabs />
 {/if}
 

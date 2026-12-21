@@ -18,6 +18,7 @@ struct DraftRow {
     body_text:       String,
     in_reply_to:     Option<String>,
     is_html_capable: bool,
+    closed:          bool,
     created_at:      String,
     updated_at:      String,
 }
@@ -99,6 +100,12 @@ impl Store {
         Ok(done.rows_affected() > 0)
     }
 
+    /// Closed with Save (out of the draft bar), or open again.
+    pub async fn set_draft_closed(&self, id: &str, closed: bool) -> Result<()> {
+        sqlx::query("UPDATE drafts SET closed = ? WHERE id = ?").bind(closed).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn delete_draft(&self, account_id: &str, id: &str) -> Result<()> {
         self.delete_draft_keeping_files(account_id, id).await?;
         sqlx::query("DELETE FROM draft_attachments WHERE draft_id = ?").bind(id).execute(&self.pool).await?;
@@ -153,7 +160,7 @@ impl Store {
     pub async fn drafts(&self, account_id: &str) -> Result<Vec<Draft>> {
         let rows: Vec<DraftRow> = sqlx::query_as(
             "SELECT id, account_id, reply_to_id, folder_id, to_address, cc_address, bcc_address, subject,
-                    body_html, body_text, in_reply_to, is_html_capable, created_at, updated_at
+                    body_html, body_text, in_reply_to, is_html_capable, closed, created_at, updated_at
              FROM drafts
              -- Drafts waiting to be sent aren't drafts to the user.
              WHERE account_id = ?
@@ -181,6 +188,7 @@ impl Store {
                 body_text: r.body_text,
                 in_reply_to: r.in_reply_to,
                 is_html_capable: r.is_html_capable,
+                closed: r.closed,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
             });

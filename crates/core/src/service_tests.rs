@@ -965,6 +965,25 @@ async fn imap_drafts_are_never_dropped_by_matching_ids() {
     assert_eq!(draft_ids(&service).await, ["d1"]);
 }
 
+async fn closed(service: &MailService) -> Vec<bool> {
+    service.drafts("a").await.unwrap().iter().map(|d| d.closed).collect()
+}
+
+#[tokio::test]
+async fn a_closed_draft_stays_closed_through_saves_until_opened_again() {
+    let (service, _, _) = setup(FakeProvider::default(), &standard_folders(), "INBOX").await;
+    service.save_draft(draft("d1"), false).await.unwrap();
+    assert_eq!(closed(&service).await, [false]);
+
+    service.set_draft_closed("d1", true).await.unwrap();
+    // Saving it (one still running when it was closed) leaves it closed.
+    service.save_draft(draft("d1"), false).await.unwrap();
+    assert_eq!(closed(&service).await, [true]);
+
+    service.set_draft_closed("d1", false).await.unwrap();
+    assert_eq!(closed(&service).await, [false]);
+}
+
 /// Every draft row of an account, queued ones included.
 async fn draft_rows(store: &Store, account_id: &str) -> Vec<String> {
     let mut ids = Vec::new();

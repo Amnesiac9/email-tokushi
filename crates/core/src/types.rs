@@ -285,6 +285,8 @@ pub struct Draft {
     pub body_text:       String,
     pub in_reply_to:     Option<String>,
     pub is_html_capable: bool,
+    /// Closed with Save: out of the draft bar until it's opened again.
+    pub closed:          bool,
     pub created_at:      String,
     pub updated_at:      String,
 }
