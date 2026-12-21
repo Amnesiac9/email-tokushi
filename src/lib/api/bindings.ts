@@ -129,6 +129,8 @@ export const commands = {
 	clearMessageCache: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_message_cache", { accountId }, options),
 	loadDrafts: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<Draft[]>("load_drafts", { accountId }, options),
 	saveDraft: (draft: DraftInput, upload: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("save_draft", { draft, upload }, options),
+	/**  Close a draft with Save (it leaves the draft bar), or open it again. */
+	setDraftClosed: (id: string, closed: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_draft_closed", { id, closed }, options),
 	deleteDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_draft", { accountId, id }, options),
 	/**  Delete a draft, its server copy to Trash (Deleted Items); see `restore_draft`. */
 	trashDraft: (accountId: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TrashedDraft>("trash_draft", { accountId, id }, options),
@@ -454,6 +456,8 @@ export type Draft = {
 	body_text: string,
 	in_reply_to: string | null,
 	is_html_capable: boolean,
+	/**  Closed with Save: out of the draft bar until it's opened again. */
+	closed: boolean,
 	created_at: string,
 	updated_at: string,
 };

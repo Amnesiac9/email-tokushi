@@ -1,4 +1,5 @@
 use anyhow::Result;
+use sqlx::AssertSqlSafe;
 
 use super::Store;
 use crate::account::{preset_config, Account, ProviderKind, ServerConfig, SyncLookback, SyncMode, SyncSettings};
@@ -35,14 +36,14 @@ impl Store {
     }
 
     pub async fn accounts(&self) -> Result<Vec<Account>> {
-        let rows: Vec<AccountRow> = sqlx::query_as(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at"))
+        let rows: Vec<AccountRow> = sqlx::query_as(AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at")))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(account_from_row).collect())
     }
 
     pub async fn account(&self, id: &str) -> Result<Option<Account>> {
-        let row: Option<AccountRow> = sqlx::query_as(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?"))
+        let row: Option<AccountRow> = sqlx::query_as(AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?")))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -53,7 +54,7 @@ impl Store {
     /// account of each kind).
     pub async fn account_by_email(&self, email: &str, provider: ProviderKind) -> Result<Option<Account>> {
         let row: Option<AccountRow> =
-            sqlx::query_as(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ? COLLATE NOCASE AND provider = ?"))
+            sqlx::query_as(AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ? COLLATE NOCASE AND provider = ?")))
                 .bind(email)
                 .bind(provider.as_str())
                 .fetch_optional(&self.pool)
@@ -64,7 +65,7 @@ impl Store {
     /// Every account with this address (of any kind).
     pub async fn accounts_with_email(&self, email: &str) -> Result<Vec<Account>> {
         let rows: Vec<AccountRow> =
-            sqlx::query_as(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ? COLLATE NOCASE ORDER BY created_at"))
+            sqlx::query_as(AssertSqlSafe(format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ? COLLATE NOCASE ORDER BY created_at")))
                 .bind(email)
                 .fetch_all(&self.pool)
                 .await?;
@@ -96,7 +97,7 @@ impl Store {
     pub async fn clear_mail(&self, account_id: &str) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         for table in ["messages", "folders", "folder_sync"] {
-            sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ?")).bind(account_id).execute(&mut *tx).await?;
+            sqlx::query(AssertSqlSafe(format!("DELETE FROM {table} WHERE account_id = ?"))).bind(account_id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(())

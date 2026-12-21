@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::SqlStr;
 
 use super::*;
 use crate::account::{preset_config, Account, AuthKind, ProviderKind};
@@ -56,14 +57,14 @@ async fn migration_016_carries_old_data_over() {
     let migrator = sqlx::migrate!("./migrations");
     let apply = |up_to: i64| {
         let pool = pool.clone();
-        let sqls: Vec<String> = migrator
+        let sqls: Vec<SqlStr> = migrator
             .iter()
             .filter(|m| (up_to < 16 && m.version <= up_to) || (up_to >= 16 && m.version >= 16 && m.version <= up_to))
-            .map(|m| m.sql.to_string())
+            .map(|m| m.sql.clone())
             .collect();
         async move {
             for sql in sqls {
-                sqlx::raw_sql(&sql).execute(&pool).await.unwrap();
+                sqlx::raw_sql(sql).execute(&pool).await.unwrap();
             }
         }
     };

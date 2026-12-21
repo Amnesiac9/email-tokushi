@@ -738,6 +738,11 @@ Behaviour worth knowing:
   `\Seen \Draft` (async-imap's APPEND takes no flags and doesn't return
   the UID) and its UID kept; sending or discarding removes it
   (`discard_draft`, after any upload in progress).
+- **Draft bar.** Shows the drafts being worked on. Closing one with Save
+  sets `drafts.closed` (`set_draft_closed`): it leaves the bar but stays in
+  Drafts and its conversation, and opening it again puts it back. A new
+  email only saved here (no recipient or subject yet, or not uploaded)
+  stays in the bar, the only place to open it.
 - **Attachments.** Files are stored in `draft_attachments` (no foreign key:
   a file can be attached before the draft is first saved) and loaded by
   draft id when saving the server draft or sending. Graph keeps the server
