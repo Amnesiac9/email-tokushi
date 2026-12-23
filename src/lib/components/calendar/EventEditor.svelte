@@ -201,7 +201,7 @@
   function onKeydown(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) {
       e.preventDefault();
-      eventEditor.save('form');
+      eventEditor.submit();
     }
   }
 </script>
@@ -222,8 +222,8 @@
       </button>
     {/if}
     <button class="ed-btn" onclick={() => eventEditor.close()}>Discard</button>
-    <button class="ed-btn primary" disabled={form.saving || form.loading || endsBeforeStart} onclick={() => eventEditor.save('form')}>
-      {form.saving ? 'Saving…' : 'Save'}
+    <button class="ed-btn primary" disabled={form.saving || form.loading || endsBeforeStart} onclick={() => eventEditor.submit()}>
+      {eventEditor.sends ? (form.saving ? 'Sending…' : 'Send') : form.saving ? 'Saving…' : 'Save'}
     </button>
   </header>
 

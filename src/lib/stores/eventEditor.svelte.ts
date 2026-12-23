@@ -475,11 +475,45 @@ class EventEditorStore {
   close() {
     const back = this.form?.returnTo;
     this.form = null;
+    this.confirming = false;
     if (back) uiStore.setMode(back);
   }
 
   closeQuick() {
     this.quick = null;
+  }
+
+  /** Asking before the form's save emails its attendees. */
+  confirming = $state(false);
+
+  /** Who saving the form emails (not yourself): the people invited, and the
+   *  ones taken off.  Nobody for a meeting someone else organises. */
+  get recipients(): { invited: Invitee[]; removed: Invitee[] } {
+    const form = this.form;
+    if (!form || form.invited) return { invited: [], removed: [] };
+    const { attendees, accountId } = form.draft;
+    const key = (a: { address: string }) => a.address.trim().toLowerCase();
+    const me = accountStore.accounts.find(a => a.id === accountId)?.email.toLowerCase();
+    const kept = new Set(attendees.map(key));
+    return {
+      invited: attendees.filter(a => key(a) !== me),
+      removed: (form.event?.attendees ?? []).filter(a => key(a) !== me && !kept.has(key(a))),
+    };
+  }
+
+  /** Whether saving the form emails anyone (its button says Send). */
+  get sends(): boolean {
+    const { invited, removed } = this.recipients;
+    return invited.length > 0 || removed.length > 0;
+  }
+
+  /** The form's Save / Send: asks first when it emails people. */
+  submit() {
+    const form = this.form;
+    if (!form || form.saving || form.loading) return;
+    const { start, end } = draftRange(form.draft);
+    if (this.sends && end >= start) this.confirming = true;
+    else this.save('form');
   }
 
   /** Save the form or the quick card. */

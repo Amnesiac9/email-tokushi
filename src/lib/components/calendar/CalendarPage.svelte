@@ -10,6 +10,7 @@
   import EventEditor from './EventEditor.svelte';
   import QuickCreate from './QuickCreate.svelte';
   import AskScope from './AskScope.svelte';
+  import SendMeeting from './SendMeeting.svelte';
   import CalendarDialog from './CalendarDialog.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { undoStore } from '$lib/stores/undo.svelte';
@@ -20,7 +21,7 @@
   const VIEW_KEYS: CalendarView[] = ['day', 'workweek', 'week', 'month'];
 
   function onKeydown(e: KeyboardEvent) {
-    if (uiStore.settingsOpen || eventEditor.ask || eventEditor.answer) return;
+    if (uiStore.settingsOpen || eventEditor.ask || eventEditor.answer || eventEditor.confirming) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
@@ -103,6 +104,10 @@
 
 {#if eventEditor.ask}
   <AskScope />
+{/if}
+
+{#if eventEditor.confirming && eventEditor.form}
+  <SendMeeting />
 {/if}
 
 {#if calendarStore.dialog}
