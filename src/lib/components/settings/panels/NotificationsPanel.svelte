@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type WindowSupport } from '$lib/api';
-  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { settingsStore, type GeneralSettings } from '$lib/stores/settings.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
 
   type Preview = 'full' | 'subject' | 'count';
@@ -57,6 +57,33 @@
         </select>
       </div>
     </div>
+    {#if import.meta.env.DEV || support?.away_detection}
+      <div class="setting-row" class:disabled={!on}>
+        <div class="setting-info">
+          <label class="setting-label" for="away-notifications">While you’re away</label>
+          <span class="setting-desc" id="away-description">
+            Applies when Windows is locked or idle for 5 minutes and for 10 seconds after you return.
+            {#if settingsStore.general.awayNotifications === 'summary'}
+              The summary includes new mail that’s still unread across your accounts.
+            {/if}
+          </span>
+        </div>
+        <div class="setting-control">
+          <select
+            id="away-notifications"
+            aria-describedby="away-description"
+            class="select-input"
+            value={settingsStore.general.awayNotifications}
+            disabled={!on}
+            onchange={(e) => settingsStore.setGeneral({ awayNotifications: e.currentTarget.value as GeneralSettings['awayNotifications'] })}
+          >
+            <option value="summary">One summary on return</option>
+            <option value="skip">Skip notifications</option>
+            <option value="usual">Notify as usual</option>
+          </select>
+        </div>
+      </div>
+    {/if}
   </section>
 
   {#if accountStore.mailAccounts.length > 1}

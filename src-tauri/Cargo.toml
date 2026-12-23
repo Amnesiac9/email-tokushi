@@ -63,3 +63,4 @@ dbus = "0.9"  # desktop notifications; already linked through tao
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.7"
 windows-registry         = "0.5"  # registers dev builds for notifications; already linked through deep-link
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
