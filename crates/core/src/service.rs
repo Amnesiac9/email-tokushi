@@ -964,15 +964,12 @@ impl MailService {
     /// suggests, when it gives a time.  Read from the cached body.
     async fn text_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
         let Some(body) = self.store.cached_body(msg.summary.id).await? else { return Ok(None) };
-        let found = TextEvent::read(&meeting_text::body_text(&body), msg);
+        let account = self.account(&msg.summary.account_id).await?;
+        let found = TextEvent::read(&meeting_text::body_text(&body), msg, &account.email);
         let Some((start, end)) = found.time else { return Ok(None) };
-        // Suggestions are for what someone else wrote, while they're still ahead.
-        if found.suggested {
-            let account = self.account(&msg.summary.account_id).await?;
-            let from = msg.summary.from_address.trim();
-            if start <= chrono::Utc::now() || from.eq_ignore_ascii_case(&account.email) || is_automatic(from) {
-                return Ok(None);
-            }
+        // Suggestions are for a time that's still ahead, from a person (you included).
+        if found.suggested && (start <= chrono::Utc::now() || is_automatic(&msg.summary.from_address)) {
+            return Ok(None);
         }
         let title = found.title;
         let event = crate::calendar::RemoteEvent {
@@ -1041,7 +1038,7 @@ impl MailService {
             }
         }
         let text = meeting_text::body_text(&self.message_body(message_id).await?);
-        let found = TextEvent::read(&text, &msg);
+        let found = TextEvent::read(&text, &msg, &account.email);
         let mut input = EventInput {
             calendar_id:      String::new(),
             title:            found.title,
@@ -2532,7 +2529,8 @@ struct TextEvent {
 
 impl TextEvent {
     /// Meeting details with a join link; without a time there, one the text suggests.
-    fn read(text: &str, msg: &CachedMessage) -> Self {
+    /// `me`: the account's address.
+    fn read(text: &str, msg: &CachedMessage, me: &str) -> Self {
         let sent = sent_at(msg);
         let details = meeting_text::find(text, sent);
         let service = details.as_ref().map(|m| m.service);
@@ -2549,7 +2547,11 @@ impl TextEvent {
         let mut title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
         if title.is_empty() && suggested {
             let from = &msg.summary;
-            title = format!("Meeting with {}", if from.from_name.trim().is_empty() { &from.from_address } else { &from.from_name });
+            title = if from.from_address.trim().eq_ignore_ascii_case(me) {
+                "Meeting".to_string()
+            } else {
+                format!("Meeting with {}", if from.from_name.trim().is_empty() { &from.from_address } else { &from.from_name })
+            };
         }
         Self { title, join_url, service, time, time_zone, suggested }
     }

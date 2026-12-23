@@ -733,8 +733,12 @@ async fn times_suggested_in_an_emails_text() {
     service.create_event("a", EventInput { calendar_id: "main".into(), ..input }).await.unwrap();
     assert!(service.meeting_invite(id).await.unwrap().unwrap().in_calendar);
 
-    // Your own, an automatic one, one gone by: not suggested.
-    for (n, from, sent) in [("2", "A@x.example", now), ("3", "no-reply@shop.example", now), ("4", "kim@other.example", now - chrono::Duration::days(3))] {
+    // One you sent too.
+    let id = text_email(&store, "2", "A@x.example", now, "How about 3pm UTC tomorrow?").await;
+    assert_eq!(service.meeting_invite(id).await.unwrap().unwrap().source, InviteSource::Suggested);
+    // An automatic one, and times gone by (whoever sent it): not suggested.
+    let old = now - chrono::Duration::days(7);
+    for (n, from, sent) in [("3", "no-reply@shop.example", now), ("4", "kim@other.example", old), ("6", "a@x.example", old)] {
         let id = text_email(&store, n, from, sent, text).await;
         assert!(service.meeting_invite(id).await.unwrap().is_none(), "{from}");
     }

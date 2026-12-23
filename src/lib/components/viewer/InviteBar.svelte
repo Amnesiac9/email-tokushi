@@ -87,6 +87,17 @@
     return () => { off.then(unlisten => unlisten()); };
   });
 
+  // A suggested time that goes by while the email is open: the bar goes too.
+  $effect(() => {
+    if (!suggested || !invite?.event) return;
+    const left = eventStart(invite.event).getTime() - Date.now();
+    // Timers don't run longer than about 24 days.
+    if (left > 2 ** 31 - 2000) return;
+    const id = message.id;
+    const timer = setTimeout(() => load(id), Math.max(0, left) + 1000);
+    return () => clearTimeout(timer);
+  });
+
   function show(e: CalendarEvent) {
     uiStore.setMode('calendar');
     calendarStore.opened();
