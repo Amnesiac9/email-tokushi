@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use sqlx::AssertSqlSafe;
 
 use super::{now_rfc3339, Store};
+use crate::events::NewMessage;
 use crate::provider::{FlagChange, RemoteMessage};
 use crate::types::{
     FolderRef, Flags, MessageAttachment, MessageBody, MessageQuery, MessageSort, MessageSummary, MessageTags, Response,
@@ -423,6 +424,23 @@ impl Store {
         self.attach_thread_counts(&mut summary).await?;
         let [summary] = summary;
         Ok(Some(CachedMessage { remote_id: r.remote_id, summary }))
+    }
+
+    /// Recheck deferred notifications. Mail may have been read, moved or
+    /// deleted on another device while this one was locked.
+    pub async fn unread_arrivals(&self, account_id: &str, folder_id: &str, ids: &[i64]) -> Result<Vec<NewMessage>> {
+        Ok(sqlx::query_as(
+            "SELECT id, coalesce(from_name, '') AS from_name, coalesce(from_address, '') AS from_address,
+                    coalesce(subject, '') AS subject, coalesce(preview, '') AS preview, coalesce(date_received, '') AS date
+             FROM messages WHERE account_id = ? AND folder_id = ? AND is_read = 0
+               AND id IN (SELECT value FROM json_each(?))
+             ORDER BY id DESC",
+        )
+        .bind(account_id)
+        .bind(folder_id)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn count_messages(&self, account_id: &str, folder_id: &str) -> Result<i64> {

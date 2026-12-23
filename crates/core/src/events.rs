@@ -50,7 +50,7 @@ pub enum CoreEvent {
 }
 
 /// A message announced by [`CoreEvent::NewMail`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, sqlx::FromRow)]
 pub struct NewMessage {
     /// Local message id.
     pub id:           i64,

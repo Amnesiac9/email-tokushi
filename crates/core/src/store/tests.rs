@@ -51,6 +51,21 @@ async fn store_with_account() -> Store {
 }
 
 #[tokio::test]
+async fn deferred_arrivals_only_include_still_unread_mail_in_that_inbox() {
+    let store = store_with_account().await;
+    let mail = ["1", "2", "3", "4"].map(|id| remote(id, "2026-12-02T12:00:00Z"));
+    let rows = store.upsert_remote("a", "Inbox", &mail).await.unwrap();
+    let ids = [rows[0].1, rows[0].1, rows[1].1, rows[2].1];
+    store.update_remote_flags("a", "Inbox", &[("2".into(), Flags { read: true, ..Default::default() })]).await.unwrap();
+    store.delete_message(rows[2].1).await.unwrap();
+    let arrivals = store.unread_arrivals("a", "Inbox", &ids).await.unwrap();
+    assert_eq!(arrivals.len(), 1);
+    assert_eq!(arrivals[0].subject, "msg 1");
+    assert!(store.unread_arrivals("a", "Archive", &ids).await.unwrap().is_empty());
+    assert!(store.unread_arrivals("b", "Inbox", &ids).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn migration_016_carries_old_data_over() {
     let options = SqliteConnectOptions::new().in_memory(true).foreign_keys(true);
     let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();

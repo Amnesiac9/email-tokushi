@@ -1115,4 +1115,6 @@ export type WindowSupport = {
 	 *  is, so minimizing to the tray can't work there.
 	 */
 	minimize_detected: boolean,
+	/**  The desktop reports when the user is away. */
+	away_detection: boolean,
 };

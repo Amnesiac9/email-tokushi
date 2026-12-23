@@ -1731,13 +1731,11 @@ impl MailService {
         }))
     }
 
-    /// Settings → account → Phishing reports: the address (or addresses)
-    /// phishing reports are also forwarded to.
     /// How new mail in `account_id` is announced (Settings → Notifications),
     /// or `None` when it isn't: turned off everywhere or for this account.
-    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<NoticeContent>> {
+    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<MailNotice>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
-        Ok(notice_content(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+        Ok(mail_notice(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
     }
 
     /// Whether new mail in `account_id` counts toward the tray icon's dot
@@ -1748,6 +1746,8 @@ impl MailService {
         Ok(account_notifies(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
     }
 
+    /// Settings → account → Phishing reports: the address (or addresses)
+    /// phishing reports are also forwarded to.
     async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
         let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
@@ -2404,18 +2404,37 @@ pub enum NoticeContent {
     Count,
 }
 
-/// `general.notifyNewMail`, `general.notificationPreview` and
-/// `accounts.<id>.notify` in the settings blob (on unless turned off).
-fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<NoticeContent> {
+/// How to handle arrivals on desktops that can detect an absent user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayNotifications {
+    Summary,
+    Skip,
+    Usual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailNotice {
+    pub content: NoticeContent,
+    pub away:    AwayNotifications,
+}
+
+/// Global new-mail settings and the account's opt-out.
+fn mail_notice(settings: &serde_json::Value, account_id: &str) -> Option<MailNotice> {
     let on = settings.pointer("/general/notifyNewMail").and_then(serde_json::Value::as_bool).unwrap_or(true);
     if !on || !account_notifies(settings, account_id) {
         return None;
     }
-    Some(match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
+    let content = match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
         Some("subject") => NoticeContent::Subject,
         Some("count") => NoticeContent::Count,
         _ => NoticeContent::Full,
-    })
+    };
+    let away = match settings.pointer("/general/awayNotifications").and_then(serde_json::Value::as_str) {
+        Some("skip") => AwayNotifications::Skip,
+        Some("usual") => AwayNotifications::Usual,
+        _ => AwayNotifications::Summary,
+    };
+    Some(MailNotice { content, away })
 }
 
 /// `accounts.<id>.notify` in the settings blob (on unless turned off).
@@ -2426,20 +2445,24 @@ fn account_notifies(settings: &serde_json::Value, account_id: &str) -> bool {
 
 #[cfg(test)]
 mod notice_tests {
-    use super::{account_notifies, notice_content, NoticeContent};
+    use super::{account_notifies, mail_notice, AwayNotifications, MailNotice, NoticeContent};
     use serde_json::json;
 
     #[test]
     fn reads_the_settings_blob() {
-        assert_eq!(notice_content(&json!({}), "a"), Some(NoticeContent::Full), "on by default");
-        assert_eq!(notice_content(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
+        let default = MailNotice { content: NoticeContent::Full, away: AwayNotifications::Summary };
+        assert_eq!(mail_notice(&json!({}), "a"), Some(default), "on by default");
+        assert_eq!(mail_notice(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
         let blob = json!({
-            "general": { "notificationPreview": "count" },
+            "general": { "notificationPreview": "count", "awayNotifications": "skip" },
             "accounts": { "a": { "notify": false }, "b": { "signature": "" } },
         });
-        assert_eq!(notice_content(&blob, "a"), None, "turned off for this account");
-        assert_eq!(notice_content(&blob, "b"), Some(NoticeContent::Count));
-        assert_eq!(notice_content(&blob, "c"), Some(NoticeContent::Count), "accounts without settings");
+        let skip = MailNotice { content: NoticeContent::Count, away: AwayNotifications::Skip };
+        assert_eq!(mail_notice(&blob, "a"), None, "turned off for this account");
+        assert_eq!(mail_notice(&blob, "b"), Some(skip));
+        assert_eq!(mail_notice(&blob, "c"), Some(skip), "accounts without settings");
+        let usual = json!({ "general": { "awayNotifications": "usual" } });
+        assert_eq!(mail_notice(&usual, "b"), Some(MailNotice { away: AwayNotifications::Usual, ..default }));
 
         // The tray dot follows the account's switch, not the notifications'.
         let off = json!({ "general": { "notifyNewMail": false }, "accounts": { "a": { "notify": false } } });

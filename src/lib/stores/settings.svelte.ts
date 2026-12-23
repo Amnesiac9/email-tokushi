@@ -35,11 +35,13 @@ export interface GeneralSettings {
   replyFormat:           'same' | 'html';
   /**
    * Desktop notifications for new Inbox mail (accounts can opt out).  The
-   * backend reads this and the next key from the saved `settings` pref
+   * backend reads these keys from the saved `settings` pref
    * (`MailService::new_mail_notice`).
    */
   notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
+  /** New mail while Windows is locked or idle. */
+  awayNotifications:     'summary' | 'skip' | 'usual';
   /**
    * Desktop notifications for event reminders.  The backend reads it from
    * the saved `settings` pref (`calendar::reminders`).
@@ -151,6 +153,7 @@ const DEFAULTS: StorageShape = {
     replyFormat:          'same',
     notifyNewMail:        true,
     notificationPreview:  'full',
+    awayNotifications:    'summary',
     eventReminders:       true,
     trayUnread:           true,
     trayDot:              'new',

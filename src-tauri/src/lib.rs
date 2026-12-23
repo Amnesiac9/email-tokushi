@@ -221,6 +221,8 @@ pub fn run() {
             let waiting = tauri::async_runtime::block_on(service.recover_outbox());
             let translations = tokushi_translate::Translations::new(app.path().app_data_dir()?.join("translations"));
             app.manage(AppState { service: service.clone(), flows: Default::default(), translations });
+            #[cfg(windows)]
+            notify::away::start(app.handle());
             tauri::async_runtime::spawn(async move {
                 service.start().await;
                 service.resume_outbox(waiting);
