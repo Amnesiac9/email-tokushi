@@ -9,6 +9,7 @@ import {
 import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
 import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
+import { accountStore } from '$lib/stores/accounts.svelte';
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
 import { meetingSuggestions } from '$lib/stores/meetingSuggestions.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
@@ -251,8 +252,11 @@ class EventEditorStore {
    *  start, the next half hour).  The calendar: `calendar` (a key), else
    *  `accountId`'s main one (the account the email came to), else the usual.
    *  `returnTo`: the view to show again once the form closes; `messageId`:
-   *  the email it's from. */
-  openWith(input: EventInput, opts: { calendar?: string; accountId?: string; returnTo?: AppMode; messageId?: number } = {}) {
+   *  the email it's from; `attendees`: people to invite. */
+  openWith(
+    input: EventInput,
+    opts: { calendar?: string; accountId?: string; returnTo?: AppMode; messageId?: number; attendees?: Invitee[] } = {},
+  ) {
     const { returnTo, messageId } = opts;
     const writable = this.writable();
     const calendar = writable.find(c => calendarKey(c) === opts.calendar)
@@ -277,6 +281,7 @@ class EventEditorStore {
       reminder:    input.reminder_minutes ?? DEFAULT_REMINDER,
       bodyHtml:    input.body_html ?? '',
       recurrence:  input.recurrence,
+      attendees:   opts.attendees ?? [],
     });
     if (input.all_day && input.start && input.end) {
       // Floating dates; the end is exclusive.
@@ -300,11 +305,15 @@ class EventEditorStore {
   }
 
   /** Add to calendar: a new event from an email (its calendar file, the
-   *  meeting its text describes or suggests, else its subject and text). */
-  async addFromMessage(m: MessageSummary) {
+   *  meeting its text describes or suggests, else its subject and text).
+   *  `inviteSender`: a meeting with whoever sent it (a time they suggested). */
+  async addFromMessage(m: MessageSummary, inviteSender = false) {
+    const address = m.from_address.trim();
+    const mine = accountStore.accounts.some(a => a.email.toLowerCase() === address.toLowerCase());
+    const attendees: Invitee[] = inviteSender && address && !mine ? [{ name: m.from_name, address, kind: 'required' }] : [];
     try {
       const input = await api.eventFromMessage(m.id);
-      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined, messageId: m.id });
+      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined, messageId: m.id, attendees });
     } catch (e) {
       messageStore.actionError = `Couldn't make an event from this email: ${errorMessage(e)}`;
     }

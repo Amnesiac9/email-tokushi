@@ -36,7 +36,7 @@
   const hidden = $derived(
     suggested && (!settingsStore.general.suggestMeetings || meetingSuggestions.settled(message.id) || eventEditor.writable().length === 0),
   );
-  /** A calendar file, or a meeting in the text: an event to add (nobody is told). */
+  /** A calendar file, or a meeting in the text: an event to add, rather than an invitation to answer. */
   const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text' || invite?.source === 'suggested');
   /** In a calendar (this account's, or another's with the same address):
    *  answered there.  Otherwise it goes into this account's calendar, which
@@ -146,7 +146,7 @@
     </div>
     <div class="inv-actions">
       {#if toAdd && e && !invite.in_calendar}
-        <button class="inv-btn primary" onclick={() => eventEditor.addFromMessage(message)}>
+        <button class="inv-btn primary" onclick={() => eventEditor.addFromMessage(message, suggested)}>
           <Icon name="calendar" size={12} /> {suggested ? 'Schedule…' : 'Add to calendar'}
         </button>
         {#if suggested}
