@@ -6,6 +6,7 @@ import {
   type Calendar, type CalendarEvent, type EditScope, type EventInput, type Invitee, type MessageSummary, type Recurrence,
   type RsvpInput, type Sensitivity, type ShowAs,
 } from '$lib/api';
+import { parseAddresses } from '$lib/addresses';
 import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
 import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
@@ -314,11 +315,15 @@ class EventEditorStore {
 
   /** Add to calendar: a new event from an email (its calendar file, the
    *  meeting its text describes or suggests, else its subject and text).
-   *  `inviteSender`: a meeting with whoever sent it (a time they suggested). */
-  async addFromMessage(m: MessageSummary, inviteSender = false) {
-    const address = m.from_address.trim();
-    const mine = accountStore.accounts.some(a => a.email.toLowerCase() === address.toLowerCase());
-    const attendees: Invitee[] = inviteSender && address && !mine ? [{ name: m.from_name, address, kind: 'required' }] : [];
+   *  `invite`: a meeting with whoever sent it (a time they suggested), or
+   *  the people you sent it to. */
+  async addFromMessage(m: MessageSummary, invite = false) {
+    const own = new Set(accountStore.accounts.map(a => a.email.toLowerCase()));
+    const mine = own.has(m.from_address.trim().toLowerCase());
+    const people = mine ? parseAddresses(m.to_addresses) : [{ name: m.from_name, address: m.from_address.trim() }];
+    const attendees = (invite ? people : [])
+      .filter(p => p.address && !own.has(p.address.toLowerCase()))
+      .map((p): Invitee => ({ ...p, kind: 'required' }));
     try {
       const input = await api.eventFromMessage(m.id);
       this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined, messageId: m.id, attendees });
