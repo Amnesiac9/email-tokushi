@@ -5801,6 +5801,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dbus",
+ "libloading",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5828,6 +5829,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "webkit2gtk",
+ "windows 0.62.2",
  "windows-registry 0.5.3",
  "windows-sys 0.61.2",
 ]

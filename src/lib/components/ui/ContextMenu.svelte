@@ -119,6 +119,7 @@
           type="button"
           class="menu-item"
           class:danger={item.danger}
+          class:strong={item.strong}
           role="menuitem"
           disabled={item.disabled}
           onclick={() => run(item)}
@@ -181,6 +182,8 @@
 
   .menu-item.danger { color: var(--color-error); }
   .menu-item.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--color-error) 14%, transparent); }
+
+  .menu-item.strong { font-weight: 600; }
 
   .menu-icon {
     display: flex;

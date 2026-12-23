@@ -10,6 +10,8 @@ export type MenuItem =
       /** Shown dimmed on the right (e.g. a shortcut). */
       hint?:     string;
       danger?:   boolean;
+      /** In bold (a spelling correction). */
+      strong?:   boolean;
       disabled?: boolean;
       /** A check mark (toggles). */
       checked?:  boolean;

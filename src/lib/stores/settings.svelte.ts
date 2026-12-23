@@ -105,6 +105,8 @@ export interface GeneralSettings {
   autoUpdate:            boolean;
   /** Typing an emoticon such as :) in the editor puts in its emoji (🙂). */
   autoEmoji:             boolean;
+  /** An email that suggests a time ("How about 1pm today?") gets a bar to schedule it. */
+  suggestMeetings:       boolean;
   /**
    * A message in another language: offer to translate it (a bar above it),
    * translate it as it opens, or do nothing.  Translation runs on this
@@ -180,6 +182,7 @@ const DEFAULTS: StorageShape = {
     minimizeToTray:       false,
     autoUpdate:           true,
     autoEmoji:            true,
+    suggestMeetings:      true,
     translateMode:        'ask',
     translateTo:          '',
     neverTranslate:       [],

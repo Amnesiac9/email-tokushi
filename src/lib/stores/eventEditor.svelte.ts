@@ -10,6 +10,7 @@ import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
 import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
+import { meetingSuggestions } from '$lib/stores/meetingSuggestions.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { uiStore, type AppMode } from '$lib/stores/ui.svelte';
@@ -59,6 +60,8 @@ export interface EditorForm {
   error:   string | null;
   /** Opened from the mail view (Add to calendar): it's shown again when the form closes. */
   returnTo?: AppMode;
+  /** The email it's made from: saved, that email's suggested time is settled. */
+  messageId?: number;
 }
 
 export interface QuickCreate {
@@ -90,6 +93,8 @@ export interface Answer {
 }
 
 export const DEFAULT_REMINDER = 15;
+/** How long a new event is. */
+export const DEFAULT_MINUTES = 30;
 
 function parseDay(key: string): Date {
   const [y, m, d] = key.split('-').map(Number);
@@ -229,7 +234,7 @@ class EventEditorStore {
       start.setSeconds(0, 0);
       start.setMinutes(start.getMinutes() < 30 ? 30 : 60);
     }
-    return { start, end: new Date(start.getTime() + 30 * 60_000) };
+    return { start, end: new Date(start.getTime() + DEFAULT_MINUTES * 60_000) };
   }
 
   /** The full form for a new event (New event button, More options). */
@@ -245,9 +250,10 @@ class EventEditorStore {
   /** The full form filled in from an email or a calendar file (without a
    *  start, the next half hour).  The calendar: `calendar` (a key), else
    *  `accountId`'s main one (the account the email came to), else the usual.
-   *  `returnTo`: the view to show again once the form closes. */
-  openWith(input: EventInput, opts: { calendar?: string; accountId?: string; returnTo?: AppMode } = {}) {
-    const { returnTo } = opts;
+   *  `returnTo`: the view to show again once the form closes; `messageId`:
+   *  the email it's from. */
+  openWith(input: EventInput, opts: { calendar?: string; accountId?: string; returnTo?: AppMode; messageId?: number } = {}) {
+    const { returnTo, messageId } = opts;
     const writable = this.writable();
     const calendar = writable.find(c => calendarKey(c) === opts.calendar)
       ?? writable.find(c => c.is_default && c.account_id === opts.accountId)
@@ -290,15 +296,15 @@ class EventEditorStore {
     uiStore.setMode('calendar');
     calendarStore.opened();
     calendarStore.goTo(draftRange(draft).start);
-    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null, returnTo };
+    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null, returnTo, messageId };
   }
 
   /** Add to calendar: a new event from an email (its calendar file, the
-   *  meeting its text describes, else its subject and text). */
+   *  meeting its text describes or suggests, else its subject and text). */
   async addFromMessage(m: MessageSummary) {
     try {
       const input = await api.eventFromMessage(m.id);
-      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined });
+      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined, messageId: m.id });
     } catch (e) {
       messageStore.actionError = `Couldn't make an event from this email: ${errorMessage(e)}`;
     }
@@ -484,6 +490,8 @@ class EventEditorStore {
       if (event) await api.updateEvent(event.id, draftToInput(draft, false), this.form!.scope);
       else await api.createEvent(draft.accountId, draftToInput(draft, true));
       calendarStore.setLastCalendar(`${draft.accountId}/${draft.calendarId}`);
+      const from = which === 'form' ? this.form?.messageId : undefined;
+      if (from !== undefined) meetingSuggestions.settle(from);
       if (which === 'form') this.close();
       else this.quick = null;
       await calendarStore.reload();

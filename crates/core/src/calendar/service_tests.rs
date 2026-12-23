@@ -690,6 +690,60 @@ async fn meetings_in_an_emails_text() {
     assert_eq!(input.body_html.as_deref(), Some("<div>See you there</div>"));
 }
 
+/// An email with this text, sent at `date`.
+async fn text_email(store: &Store, remote_id: &str, from: &str, date: chrono::DateTime<chrono::Utc>, text: &str) -> i64 {
+    let id = meeting_email(store, remote_id, "").await;
+    let msg = RemoteMessage {
+        remote_id: remote_id.into(),
+        subject: "Re: Roadmap".into(),
+        from_name: "Kim".into(),
+        from_address: from.into(),
+        date: date.to_rfc3339(),
+        flags: crate::types::Flags::default(),
+        has_attachments: false,
+        preview: String::new(),
+        internet_message_id: None,
+        categories: None,
+        conversation_id: None,
+        to: None,
+        cc: None,
+    };
+    store.upsert_remote("a", "inbox", &[msg]).await.unwrap();
+    let body = crate::types::MessageBody { html: None, text: Some(text.into()) };
+    store.cache_body(id, &body, &Default::default()).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn times_suggested_in_an_emails_text() {
+    let (service, _fake, store) = setup_with_store().await;
+    let now = chrono::Utc::now();
+    let text = "How about 1pm UTC tomorrow?";
+    let start = format!("{}T13:00:00Z", (now + chrono::Duration::days(1)).format("%Y-%m-%d"));
+    let id = text_email(&store, "1", "kim@other.example", now, text).await;
+
+    let invite = service.meeting_invite(id).await.unwrap().expect("a suggestion");
+    assert_eq!((invite.source, invite.service, invite.in_calendar), (InviteSource::Suggested, None, false));
+    let event = invite.event.unwrap();
+    assert_eq!((event.title.as_str(), event.start.as_str(), event.online_url), ("Roadmap", start.as_str(), None));
+
+    let input = service.event_from_message(id).await.unwrap();
+    assert_eq!((input.title.as_str(), input.start.as_str(), input.location.as_str()), ("Roadmap", start.as_str(), ""));
+    assert!(input.attendees.is_none(), "nobody is invited");
+    service.create_event("a", EventInput { calendar_id: "main".into(), ..input }).await.unwrap();
+    assert!(service.meeting_invite(id).await.unwrap().unwrap().in_calendar);
+
+    // Your own, an automatic one, one gone by: not suggested.
+    for (n, from, sent) in [("2", "A@x.example", now), ("3", "no-reply@shop.example", now), ("4", "kim@other.example", now - chrono::Duration::days(3))] {
+        let id = text_email(&store, n, from, sent, text).await;
+        assert!(service.meeting_invite(id).await.unwrap().is_none(), "{from}");
+    }
+    // With a join link too.
+    let id = text_email(&store, "5", "kim@other.example", now, "How about 2pm UTC tomorrow? https://zoom.us/j/5").await;
+    let invite = service.meeting_invite(id).await.unwrap().unwrap();
+    assert_eq!((invite.source, invite.service.as_deref()), (InviteSource::Suggested, Some("Zoom")));
+}
+
 #[tokio::test]
 async fn calendar_files_are_imported_once() {
     let (service, fake) = setup().await;

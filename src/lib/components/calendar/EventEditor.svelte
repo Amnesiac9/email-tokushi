@@ -9,13 +9,13 @@
   import RecurrenceField from './fields/RecurrenceField.svelte';
   import AttendeesField from './fields/AttendeesField.svelte';
   import SchedulingAssistant from './SchedulingAssistant.svelte';
-  import { eventEditor, draftRange, DEFAULT_REMINDER } from '$lib/stores/eventEditor.svelte';
+  import { eventEditor, draftRange, DEFAULT_MINUTES, DEFAULT_REMINDER } from '$lib/stores/eventEditor.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { messageFlagsStore } from '$lib/stores/messageFlags.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { emailDocument, sanitizeEmailHtml } from '$lib/emailHtml';
-  import { addDays, dayKey } from '$lib/calendar/dates';
+  import { addDays, dayKey, daysBetween } from '$lib/calendar/dates';
   import { zoneLabel, zoneList, zonedInstant, wallTime } from '$lib/calendar/zones';
   import type { ShowAs } from '$lib/api';
 
@@ -82,15 +82,17 @@
   }
 
   // ── Times ───────────────────────────────────────────────────────────────
-  const startDay = $derived.by(() => {
-    const [y, m, d] = draft.startDate.split('-').map(Number);
+  const localDay = (key: string) => {
+    const [y, m, d] = key.split('-').map(Number);
     return new Date(y, m - 1, d);
-  });
+  };
+  const startDay = $derived(localDay(draft.startDate));
+  const lengthOf = (r: { start: Date; end: Date }) => r.end.getTime() - r.start.getTime();
 
-  /** Moving the start keeps the length (as in Outlook). */
+  /** Moving the start keeps the length (as in Outlook); half an hour where it has none. */
   function setStart(date: string, time: string) {
-    const before = draftRange(draft);
-    const length = before.end.getTime() - before.start.getTime();
+    let length = lengthOf(draftRange(draft));
+    if (length <= 0) length = DEFAULT_MINUTES * 60_000;
     draft.startDate = date;
     draft.startTime = time;
     if (draft.allDay) {
@@ -103,6 +105,37 @@
     }
   }
 
+  /** The end is within a day of the start: it's picked by how long the event is. */
+  const endByLength = $derived(lengthOf(range) >= 0 && lengthOf(range) < 86_400_000);
+
+  /** An end earlier in the day than the start is on the next day. */
+  function setEndTime(time: string) {
+    if (endByLength) draft.endDate = time > draft.startTime ? draft.startDate : dayKey(addDays(startDay, 1));
+    draft.endTime = time;
+    fixEnd();
+  }
+
+  /** An end day before the start's moves the whole event back. */
+  function setEndDate(date: string) {
+    const back = daysBetween(localDay(draft.endDate), localDay(date));
+    if (date < draft.startDate) draft.startDate = draft.allDay ? date : dayKey(addDays(startDay, back));
+    draft.endDate = date;
+    fixEnd();
+  }
+
+  /** An end that isn't after the start is half an hour after it. */
+  function fixEnd() {
+    if (!draft.allDay && lengthOf(draftRange(draft)) <= 0) setStart(draft.startDate, draft.startTime);
+  }
+
+  /** Said when the event ends on another day than it starts, in case that's a slip. */
+  const overDays = $derived.by(() => {
+    const days = daysBetween(startDay, localDay(draft.endDate));
+    if (days <= 0) return null;
+    const last = localDay(draft.endDate).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    return days === 1 && !draft.allDay ? `Ends the next day, ${last}` : `Runs over ${days + 1} days, until ${last}`;
+  });
+
   function setAllDay(on: boolean) {
     draft.allDay = on;
     if (on) {
@@ -113,6 +146,7 @@
       if (draft.showAs === 'free') draft.showAs = 'busy';
       if (draft.reminder === null) draft.reminder = DEFAULT_REMINDER;
       if (draft.endDate !== draft.startDate) draft.endDate = draft.startDate;
+      fixEnd();
     }
   }
 
@@ -250,15 +284,16 @@
             {/if}
             <span class="to">to</span>
             {#if !draft.allDay}
-              <TimeField label="End time" value={draft.endTime} disabled={invited} onchange={(v) => (draft.endTime = v)} />
+              <TimeField label="End time" value={draft.endTime} disabled={invited} from={endByLength ? draft.startTime : undefined} onchange={setEndTime} />
             {/if}
-            <DateField label="End date" value={draft.endDate} disabled={invited} onchange={(v) => (draft.endDate = v)} />
+            <DateField label="End date" value={draft.endDate} disabled={invited} onchange={setEndDate} />
             <label class="check">
               <input type="checkbox" checked={draft.allDay} disabled={invited} onchange={(e) => setAllDay((e.target as HTMLInputElement).checked)} />
               All day
             </label>
           </div>
-          {#if endsBeforeStart}<p class="ed-warn">The event ends before it starts.</p>{/if}
+          {#if endsBeforeStart}<p class="ed-warn error">The event ends before it starts.</p>
+          {:else if overDays}<p class="ed-warn" role="status"><Icon name="alert" size={13} /> {overDays}</p>{/if}
           {#if !draft.allDay}
             {#if pickZone}
               <select
@@ -673,8 +708,15 @@
   }
 
   .ed-warn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin: 0;
     font-size: 12px;
+    color: var(--color-warning);
+  }
+
+  .ed-warn.error {
     color: var(--color-error);
   }
 
