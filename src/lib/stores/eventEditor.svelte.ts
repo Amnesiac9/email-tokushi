@@ -9,7 +9,9 @@ import {
 import { addDays, dayKey, eventEnd, eventStart } from '$lib/calendar/dates';
 import { eventTitle } from '$lib/calendar/eventStyle';
 import { localZone, wallTime, zoneList, zonedInstant } from '$lib/calendar/zones';
+import { accountStore } from '$lib/stores/accounts.svelte';
 import { calendarKey, calendarStore } from '$lib/stores/calendar.svelte';
+import { meetingSuggestions } from '$lib/stores/meetingSuggestions.svelte';
 import { messageStore } from '$lib/stores/messages.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { uiStore, type AppMode } from '$lib/stores/ui.svelte';
@@ -59,6 +61,8 @@ export interface EditorForm {
   error:   string | null;
   /** Opened from the mail view (Add to calendar): it's shown again when the form closes. */
   returnTo?: AppMode;
+  /** The email it's made from: saved, that email's suggested time is settled. */
+  messageId?: number;
 }
 
 export interface QuickCreate {
@@ -89,7 +93,17 @@ export interface Answer {
   error:   string | null;
 }
 
+/** A meeting dragged to another time: shown there, and saved once you agree to tell the attendees. */
+export interface Move {
+  /** As it was. */
+  event: CalendarEvent;
+  moved: CalendarEvent;
+  input: EventInput;
+}
+
 export const DEFAULT_REMINDER = 15;
+/** How long a new event is. */
+export const DEFAULT_MINUTES = 30;
 
 function parseDay(key: string): Date {
   const [y, m, d] = key.split('-').map(Number);
@@ -229,7 +243,7 @@ class EventEditorStore {
       start.setSeconds(0, 0);
       start.setMinutes(start.getMinutes() < 30 ? 30 : 60);
     }
-    return { start, end: new Date(start.getTime() + 30 * 60_000) };
+    return { start, end: new Date(start.getTime() + DEFAULT_MINUTES * 60_000) };
   }
 
   /** The full form for a new event (New event button, More options). */
@@ -245,9 +259,13 @@ class EventEditorStore {
   /** The full form filled in from an email or a calendar file (without a
    *  start, the next half hour).  The calendar: `calendar` (a key), else
    *  `accountId`'s main one (the account the email came to), else the usual.
-   *  `returnTo`: the view to show again once the form closes. */
-  openWith(input: EventInput, opts: { calendar?: string; accountId?: string; returnTo?: AppMode } = {}) {
-    const { returnTo } = opts;
+   *  `returnTo`: the view to show again once the form closes; `messageId`:
+   *  the email it's from; `attendees`: people to invite. */
+  openWith(
+    input: EventInput,
+    opts: { calendar?: string; accountId?: string; returnTo?: AppMode; messageId?: number; attendees?: Invitee[] } = {},
+  ) {
+    const { returnTo, messageId } = opts;
     const writable = this.writable();
     const calendar = writable.find(c => calendarKey(c) === opts.calendar)
       ?? writable.find(c => c.is_default && c.account_id === opts.accountId)
@@ -271,6 +289,7 @@ class EventEditorStore {
       reminder:    input.reminder_minutes ?? DEFAULT_REMINDER,
       bodyHtml:    input.body_html ?? '',
       recurrence:  input.recurrence,
+      attendees:   opts.attendees ?? [],
     });
     if (input.all_day && input.start && input.end) {
       // Floating dates; the end is exclusive.
@@ -290,15 +309,19 @@ class EventEditorStore {
     uiStore.setMode('calendar');
     calendarStore.opened();
     calendarStore.goTo(draftRange(draft).start);
-    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null, returnTo };
+    this.form = { draft, event: null, scope: 'occurrence', loading: false, invited: false, saving: false, error: null, returnTo, messageId };
   }
 
   /** Add to calendar: a new event from an email (its calendar file, the
-   *  meeting its text describes, else its subject and text). */
-  async addFromMessage(m: MessageSummary) {
+   *  meeting its text describes or suggests, else its subject and text).
+   *  `inviteSender`: a meeting with whoever sent it (a time they suggested). */
+  async addFromMessage(m: MessageSummary, inviteSender = false) {
+    const address = m.from_address.trim();
+    const mine = accountStore.accounts.some(a => a.email.toLowerCase() === address.toLowerCase());
+    const attendees: Invitee[] = inviteSender && address && !mine ? [{ name: m.from_name, address, kind: 'required' }] : [];
     try {
       const input = await api.eventFromMessage(m.id);
-      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined });
+      this.openWith(input, { accountId: m.account_id, returnTo: uiStore.mode === 'mail' ? 'mail' : undefined, messageId: m.id, attendees });
     } catch (e) {
       messageStore.actionError = `Couldn't make an event from this email: ${errorMessage(e)}`;
     }
@@ -460,11 +483,49 @@ class EventEditorStore {
   close() {
     const back = this.form?.returnTo;
     this.form = null;
+    this.confirming = false;
     if (back) uiStore.setMode(back);
   }
 
   closeQuick() {
     this.quick = null;
+  }
+
+  /** Asking before the form's save emails its attendees. */
+  confirming = $state(false);
+
+  /** Who saving the form emails (not yourself): the people invited, and the
+   *  ones taken off.  Nobody for a meeting someone else organises. */
+  get recipients(): { invited: Invitee[]; removed: Invitee[] } {
+    const form = this.form;
+    if (!form || form.invited) return { invited: [], removed: [] };
+    const { attendees, accountId } = form.draft;
+    const kept = new Set(attendees.map(a => a.address.trim().toLowerCase()));
+    return {
+      invited: this.others(attendees, accountId),
+      removed: this.others(form.event?.attendees ?? [], accountId).filter(a => !kept.has(a.address.trim().toLowerCase())),
+    };
+  }
+
+  /** The people in `list` who aren't you. */
+  others(list: Invitee[], accountId: string): Invitee[] {
+    const me = accountStore.accounts.find(a => a.id === accountId)?.email.toLowerCase();
+    return list.filter(a => a.address.trim().toLowerCase() !== me);
+  }
+
+  /** Whether saving the form emails anyone (its button says Send). */
+  get sends(): boolean {
+    const { invited, removed } = this.recipients;
+    return invited.length > 0 || removed.length > 0;
+  }
+
+  /** The form's Save / Send: asks first when it emails people. */
+  submit() {
+    const form = this.form;
+    if (!form || form.saving || form.loading) return;
+    const { start, end } = draftRange(form.draft);
+    if (this.sends && end >= start) this.confirming = true;
+    else this.save('form');
   }
 
   /** Save the form or the quick card. */
@@ -484,6 +545,8 @@ class EventEditorStore {
       if (event) await api.updateEvent(event.id, draftToInput(draft, false), this.form!.scope);
       else await api.createEvent(draft.accountId, draftToInput(draft, true));
       calendarStore.setLastCalendar(`${draft.accountId}/${draft.calendarId}`);
+      const from = which === 'form' ? this.form?.messageId : undefined;
+      if (from !== undefined) meetingSuggestions.settle(from);
       if (which === 'form') this.close();
       else this.quick = null;
       await calendarStore.reload();
@@ -500,19 +563,45 @@ class EventEditorStore {
     this.moveEvent(e, addDays(eventStart(e), days), addDays(eventEnd(e), days));
   }
 
-  /** A dragged event: new times, shown at once, then saved (that occurrence only). */
+  /** Asking before a dragged meeting's new time goes to its attendees. */
+  moving = $state<Move | null>(null);
+
+  /** A dragged event: new times, shown at once, then saved (that occurrence
+   *  only).  A meeting with other people asks first. */
   async moveEvent(e: CalendarEvent, start: Date, end: Date) {
     const input = inputFromEvent(e, null);
     if (e.all_day) {
       // Floating dates: the local days the event now covers.
       input.start = dayKey(start);
       input.end = dayKey(end);
-      calendarStore.patchEvent(e.id, { start: `${input.start}T00:00:00Z`, end: `${input.end}T00:00:00Z` });
     } else {
       input.start = start.toISOString();
       input.end = end.toISOString();
-      calendarStore.patchEvent(e.id, { start: input.start, end: input.end });
     }
+    const times = e.all_day ? { start: `${input.start}T00:00:00Z`, end: `${input.end}T00:00:00Z` } : { start: input.start, end: input.end };
+    calendarStore.patchEvent(e.id, times);
+    if (this.others(e.attendees, e.account_id).length > 0) this.moving = { event: e, moved: { ...e, ...times }, input };
+    else await this.saveMove(e, input);
+  }
+
+  /** Send the dragged meeting's new time. */
+  async confirmMove() {
+    const move = this.moving;
+    if (!move) return;
+    this.moving = null;
+    // A sync may have put the old time back while you were asked.
+    calendarStore.patchEvent(move.event.id, { start: move.moved.start, end: move.moved.end });
+    await this.saveMove(move.event, move.input);
+  }
+
+  /** Put the dragged meeting back where it was. */
+  cancelMove() {
+    const move = this.moving;
+    this.moving = null;
+    if (move) calendarStore.patchEvent(move.event.id, { start: move.event.start, end: move.event.end });
+  }
+
+  private async saveMove(e: CalendarEvent, input: EventInput) {
     try {
       await api.updateEvent(e.id, input, 'occurrence');
     } catch (err) {

@@ -59,8 +59,14 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"  # desktop notifications; already linked through tao
+# Spell checking: turning it on in the webview (wry's version), and Enchant's
+# suggestions, loaded at run time (the tray's version).
+webkit2gtk = "2.0"
+libloading = "0.7"
 
 [target."cfg(windows)".dependencies]
 tauri-winrt-notification = "0.7"
+# The spell checker (COM).  The version webview2-com uses.
+windows = { version = "0.62", features = ["Win32_Globalization", "Win32_System_Com"] }
 windows-registry         = "0.5"  # registers dev builds for notifications; already linked through deep-link
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }

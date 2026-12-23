@@ -19,11 +19,12 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { AutoLists, documentExtensions, Emoticons, imageStartSize, LineArrows, LinkTarget, ListMarkerClicks, markLinkTarget, PastedImages, SelectedImages, splitLinesInSelection, TextOnlySelection } from './editorExtensions';
   import { textOnlySelection } from '$lib/textSelection';
+  import { misspelled, wordAt, type Misspelling } from '$lib/spelling';
   import { fontChoices } from '$lib/fonts';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { contextMenu, type MenuItem } from '$lib/stores/contextMenu.svelte';
   import { normalizeEmailColors } from '$lib/emailColors';
-  import { api } from '$lib/api';
+  import { api, errorMessage } from '$lib/api';
 
   let {
     onUpdate,
@@ -411,8 +412,8 @@
   /**
    * Right-click on the text: formatting and the clipboard for the
    * selection, or for where the cursor goes (a click outside the selection
-   * moves it there, as it does natively).  Shift+right-click keeps the
-   * system's menu, with its spelling suggestions.
+   * moves it there, as it does natively), and corrections for a misspelled
+   * word there.  Shift+right-click keeps the system's menu.
    */
   function openEditorMenu(view: EditorView, e: MouseEvent): boolean {
     if (e.shiftKey || !editor || disabled) return false;
@@ -420,11 +421,55 @@
     const at = view.posAtCoords({ left: e.clientX, top: e.clientY });
     if (at && (from === to || at.pos < from || at.pos > to)) editor.commands.setTextSelection(at.pos);
     savedSelection = null;
-    contextMenu.open(e, editorMenu());
-    menuShown = contextMenu.menu;
-    const selection = view.state.selection;
-    if (!selection.empty) markLinkTarget(view, { from: selection.from, to: selection.to });
+    const mine = ++menuTicket;
+    const word = at ? wordAt(view, at.pos, e) : null;
+    if (word) {
+      // The menu opens once the word is looked up (a moment).
+      e.preventDefault();
+      e.stopPropagation();
+      misspelled(word).then(found => {
+        if (mine === menuTicket && editor && !editor.isDestroyed) showEditorMenu(view, e, found);
+      });
+    } else {
+      showEditorMenu(view, e, null);
+    }
     return true;
+  }
+
+  /** The last right-click: an earlier one's word may still be looked up. */
+  let menuTicket = 0;
+
+  function showEditorMenu(view: EditorView, e: MouseEvent, spelling: Misspelling | null) {
+    contextMenu.open(e, [...spellingMenu(spelling), ...editorMenu()]);
+    menuShown = contextMenu.menu;
+    const { from, to, empty } = view.state.selection;
+    if (!empty) markLinkTarget(view, { from, to });
+    else if (spelling) markLinkTarget(view, { from: spelling.from, to: spelling.to });
+  }
+
+  /** Corrections for the word clicked, at the top of the menu. */
+  function spellingMenu(m: Misspelling | null): MenuItem[] {
+    if (!m) return [];
+    return [
+      ...m.suggestions.map((s): MenuItem => ({ label: s, strong: true, action: () => { releaseMenu(); correct(m, s); } })),
+      ...(m.suggestions.length ? [] : [{ kind: 'header', label: 'No spelling suggestions' } as const]),
+      {
+        label: 'Add to dictionary',
+        action: () => {
+          releaseMenu();
+          api.addToDictionary(m.text).catch(err => showNote(errorMessage(err)));
+        },
+      },
+      { kind: 'separator' },
+    ];
+  }
+
+  /** Put a correction in, with the word's formatting (unless the text has changed since). */
+  function correct(m: Misspelling, text: string) {
+    if (!editor || editor.isDestroyed) return;
+    const { doc } = editor.state;
+    if (m.to > doc.content.size || doc.textBetween(m.from, m.to) !== m.text) return;
+    editor.chain().focus().command(({ tr }) => { tr.insertText(text, m.from, m.to); return true; }).setTextSelection(m.from + text.length).run();
   }
 
   /** The menu closed (an item, Escape, a click elsewhere): the mark goes. */

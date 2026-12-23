@@ -163,6 +163,13 @@ export function viewTitle(view: CalendarView, days: Date[], anchor: Date): strin
   return `${first.toLocaleDateString([], { month: 'long', day: 'numeric' })} – ${last.getDate()}, ${last.getFullYear()}`;
 }
 
+/** "today at 1:00 PM", "tomorrow at …", "Thu, Dec 31 at …": when a suggested meeting would be. */
+export function describeSoon(start: Date, today: Date): string {
+  const days = daysBetween(today, start);
+  const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : start.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  return `${day} at ${formatTime(start)}`;
+}
+
 /** "Tuesday, December 1" and the time range, for the event peek. */
 export function describeWhen(e: CalendarEvent): string {
   const start = eventStart(e);

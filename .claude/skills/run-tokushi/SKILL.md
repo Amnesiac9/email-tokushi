@@ -54,7 +54,9 @@ an emailed invitation in its Inbox that isn't in the calendar yet:
 shows the invite bar; Accept puts it in the calendar). Two Outlook emails
 offer Add to calendar: `Zoom link` (a Zoom invitation pasted as text) and
 `Your ticket: Type & Layout workshop` (an attached `workshop.ics`; its
-calendar button opens Import events). A French email in the
+calendar button opens Import events). `Roadmap for January` suggests a time in
+its text (the bar offers to schedule it). In the editor, `teh`, `recieve`,
+`tomorow` and `zxqv` (no corrections) count as misspelled. A French email in the
 Outlook Inbox (`'click:.msg-item:has-text("Devis pour le salon") >> nth=0'`)
 shows the translate bar; the engine is faked (a phrasebook), and the first
 translation "downloads" for about a second.

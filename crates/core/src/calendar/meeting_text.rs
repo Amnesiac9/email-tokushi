@@ -2,6 +2,11 @@
 //! into a message, Webex's or GoTo's invitation text, Google Calendar's
 //! "copy meeting details".  Found by the join link; the time, its zone and
 //! the topic are read from the text around it, for "Add to calendar".
+//! A time someone only suggests ("How about 1pm today?") is `suggest`'s.
+
+mod suggest;
+
+pub use suggest::{suggest, Suggestion};
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -349,10 +354,19 @@ fn month(w: &str) -> Option<u32> {
         .map(|i| i as u32 + 1)
 }
 
-fn is_weekday(w: &str) -> bool {
+/// Days from Monday (0) to Sunday (6).
+fn weekday(w: &str) -> Option<u32> {
     const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-    DAYS.iter().any(|d| *d == w || (w.len() == 3 && d.starts_with(w)))
-        || matches!(w, "tues" | "weds" | "thur" | "thurs")
+    match w {
+        "tues" => Some(1),
+        "weds" => Some(2),
+        "thur" | "thurs" => Some(3),
+        _ => DAYS.iter().position(|d| *d == w || (w.len() == 3 && d.starts_with(w))).map(|i| i as u32),
+    }
+}
+
+fn is_weekday(w: &str) -> bool {
+    weekday(w).is_some()
 }
 
 const ORDINALS: &[&str] = &["st", "nd", "rd", "th"];
@@ -363,6 +377,19 @@ struct DateParts {
     year:  Option<i32>,
     month: u32,
     day:   u32,
+}
+
+impl DateParts {
+    /// Without a year: the first such date from a month before `sent`.
+    fn on_or_near(self, sent: NaiveDate) -> Option<NaiveDate> {
+        match self.year {
+            Some(year) => NaiveDate::from_ymd_opt(year, self.month, self.day),
+            None => [sent.year() - 1, sent.year(), sent.year() + 1]
+                .into_iter()
+                .filter_map(|y| NaiveDate::from_ymd_opt(y, self.month, self.day))
+                .find(|date| *date >= sent - Duration::days(30)),
+        }
+    }
 }
 
 fn year(p: &mut Parser) -> Option<i32> {
@@ -556,18 +583,7 @@ fn when_at(toks: &[Token], i: usize, sent: DateTime<Utc>) -> Option<(Found, usiz
     let (start, end) = clock(start, end)?;
     let length = length(&mut p);
     while p.eat_sym(&['|', ',']) {}
-    let date = match d.year {
-        Some(year) => NaiveDate::from_ymd_opt(year, d.month, d.day)?,
-        // Without a year: the first such date from a month before the email was sent.
-        None => {
-            let sent_day = sent.date_naive();
-            let year = sent_day.year();
-            [year - 1, year, year + 1]
-                .into_iter()
-                .filter_map(|y| NaiveDate::from_ymd_opt(y, d.month, d.day))
-                .find(|date| *date >= sent_day - Duration::days(30))?
-        }
-    };
+    let date = d.on_or_near(sent.date_naive())?;
     let zone_at = toks.get(p.i).filter(|t| t.tok != Tok::Break).map(|t| t.start);
     Some((Found { date, start, end, length, zone_at }, p.i))
 }
@@ -666,6 +682,14 @@ impl ZoneHit {
             Self::Named(tz) => Zone::Iana(*tz).to_utc(local),
             Self::Offset(secs) => local.and_utc() - Duration::seconds(*secs as i64),
             Self::Local => Zone::Local.to_utc(local),
+        }
+    }
+
+    fn to_local(&self, t: DateTime<Utc>) -> NaiveDateTime {
+        match self {
+            Self::Named(tz) => Zone::Iana(*tz).to_local(t),
+            Self::Offset(secs) => t.naive_utc() + Duration::seconds(*secs as i64),
+            Self::Local => Zone::Local.to_local(t),
         }
     }
 }

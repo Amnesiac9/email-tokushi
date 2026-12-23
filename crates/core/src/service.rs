@@ -815,8 +815,9 @@ impl MailService {
 
     /// What a meeting email is about, with the meeting in your calendar:
     /// Outlook's meeting emails, invitations and calendar files in an email,
-    /// else meeting details in its text (a pasted Zoom invitation).  Text is
-    /// read from the cached body, so ask once the body has loaded.
+    /// else meeting details in its text (a pasted Zoom invitation), or a time
+    /// it suggests ("How about 1pm today?").  Text is read from the cached
+    /// body, so ask once the body has loaded.
     pub async fn meeting_invite(&self, message_id: i64) -> ApiResult<Option<MeetingInvite>> {
         let msg = self.cached(message_id).await?;
         let account_id = msg.summary.account_id.clone();
@@ -959,13 +960,21 @@ impl MailService {
         }))
     }
 
-    /// The meeting an email's text describes (a pasted Zoom invitation), when
-    /// it gives a time.  Read from the cached body.
+    /// The meeting an email's text describes (a pasted Zoom invitation) or
+    /// suggests, when it gives a time.  Read from the cached body.
     async fn text_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
         let Some(body) = self.store.cached_body(msg.summary.id).await? else { return Ok(None) };
-        let Some(found) = meeting_text::find(&meeting_text::body_text(&body), sent_at(msg)) else { return Ok(None) };
-        let (Some(start), Some(end)) = (found.start, found.end) else { return Ok(None) };
-        let title = found.title.clone().unwrap_or_else(|| meeting_title(&msg.summary.subject, found.service));
+        let found = TextEvent::read(&meeting_text::body_text(&body), msg);
+        let Some((start, end)) = found.time else { return Ok(None) };
+        // Suggestions are for what someone else wrote, while they're still ahead.
+        if found.suggested {
+            let account = self.account(&msg.summary.account_id).await?;
+            let from = msg.summary.from_address.trim();
+            if start <= chrono::Utc::now() || from.eq_ignore_ascii_case(&account.email) || is_automatic(from) {
+                return Ok(None);
+            }
+        }
+        let title = found.title;
         let event = crate::calendar::RemoteEvent {
             remote_id: String::new(),
             change_key: None,
@@ -976,7 +985,7 @@ impl MailService {
             start,
             end,
             all_day: false,
-            time_zone: found.time_zone.clone(),
+            time_zone: found.time_zone,
             show_as: ShowAs::Busy,
             sensitivity: crate::calendar::Sensitivity::Normal,
             categories: Vec::new(),
@@ -985,7 +994,7 @@ impl MailService {
             attendees: Vec::new(),
             my_response: ResponseStatus::None,
             reminder_minutes: None,
-            online_url: Some(found.join_url.clone()),
+            online_url: found.join_url,
             is_cancelled: false,
             preview: String::new(),
             has_attachments: false,
@@ -998,8 +1007,8 @@ impl MailService {
             event: Some(event),
             series: false,
             in_calendar,
-            source: InviteSource::Text,
-            service: Some(found.service.to_string()),
+            source: if found.suggested { InviteSource::Suggested } else { InviteSource::Text },
+            service: found.service.map(str::to_string),
         }))
     }
 
@@ -1019,8 +1028,8 @@ impl MailService {
     }
 
     /// A new event made from an email (Add to calendar): the event in its
-    /// calendar file, else the meeting its text describes, else its subject
-    /// and text.  `calendar_id` is empty, and `start` / `end` too when the
+    /// calendar file, else the meeting its text describes or suggests, else its
+    /// subject and text.  `calendar_id` is empty, and `start` / `end` too when the
     /// email gives no time.  Nobody is invited.
     pub async fn event_from_message(&self, message_id: i64) -> ApiResult<EventInput> {
         let msg = self.cached(message_id).await?;
@@ -1032,11 +1041,11 @@ impl MailService {
             }
         }
         let text = meeting_text::body_text(&self.message_body(message_id).await?);
-        let found = meeting_text::find(&text, sent_at(&msg));
+        let found = TextEvent::read(&text, &msg);
         let mut input = EventInput {
             calendar_id:      String::new(),
-            title:            meeting_title(&msg.summary.subject, found.as_ref().map_or("", |m| m.service)),
-            location:         String::new(),
+            title:            found.title,
+            location:         found.join_url.unwrap_or_default(),
             start:            String::new(),
             end:              String::new(),
             all_day:          false,
@@ -1050,16 +1059,10 @@ impl MailService {
             attendees:        None,
             online_meeting:   None,
         };
-        if let Some(m) = found {
-            if let Some(title) = m.title {
-                input.title = title;
-            }
-            input.location = m.join_url;
-            if let (Some(start), Some(end)) = (m.start, m.end) {
-                input.start = crate::store::utc_text(start);
-                input.end = crate::store::utc_text(end);
-                input.time_zone = m.time_zone;
-            }
+        if let Some((start, end)) = found.time {
+            input.start = crate::store::utc_text(start);
+            input.end = crate::store::utc_text(end);
+            input.time_zone = found.time_zone;
         }
         Ok(input)
     }
@@ -2513,6 +2516,50 @@ fn already_added(email: &str, provider: crate::account::ProviderKind) -> ApiErro
 /// When an email was sent (now when its date can't be read).
 fn sent_at(msg: &CachedMessage) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(&msg.summary.date).map_or_else(|_| chrono::Utc::now(), |t| t.to_utc())
+}
+
+/// The event an email's text makes.
+struct TextEvent {
+    title:     String,
+    /// A join link in the text, and the service it's for.
+    join_url:  Option<String>,
+    service:   Option<&'static str>,
+    time:      Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    time_zone: Option<String>,
+    /// The time is one someone suggests, not a meeting's details.
+    suggested: bool,
+}
+
+impl TextEvent {
+    /// Meeting details with a join link; without a time there, one the text suggests.
+    fn read(text: &str, msg: &CachedMessage) -> Self {
+        let sent = sent_at(msg);
+        let details = meeting_text::find(text, sent);
+        let service = details.as_ref().map(|m| m.service);
+        let (topic, join_url, mut time, mut time_zone) = match details {
+            Some(m) => (m.title, Some(m.join_url), m.start.zip(m.end), m.time_zone),
+            None => (None, None, None, None),
+        };
+        let suggestion = if time.is_none() { meeting_text::suggest(text, sent) } else { None };
+        let suggested = suggestion.is_some();
+        if let Some(s) = suggestion {
+            time = Some((s.start, s.end));
+            time_zone = s.time_zone;
+        }
+        let mut title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
+        if title.is_empty() && suggested {
+            let from = &msg.summary;
+            title = format!("Meeting with {}", if from.from_name.trim().is_empty() { &from.from_address } else { &from.from_name });
+        }
+        Self { title, join_url, service, time, time_zone, suggested }
+    }
+}
+
+/// An address nobody writes from ("no-reply@…").
+fn is_automatic(address: &str) -> bool {
+    let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    let name = name.to_ascii_lowercase();
+    ["noreply", "donotreply", "mailerdaemon"].iter().any(|n| name.contains(n))
 }
 
 /// An event's title from an email's subject, without its reply and forward

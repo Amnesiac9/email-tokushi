@@ -19,7 +19,7 @@ use tokushi_core::events::{CoreEvent, EventSink};
 use tokushi_core::ApiError;
 use tokushi_translate::{DownloadedLanguage, TranslationFiles};
 
-use crate::{dropped, events, files, oauth, tray, AppState};
+use crate::{dropped, events, files, oauth, spelling, tray, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -755,6 +755,23 @@ pub async fn list_translation_languages(state: State<'_, AppState>) -> Res<Vec<D
 #[specta::specta]
 pub async fn delete_translation_language(state: State<'_, AppState>, language: Option<String>) -> Res<()> {
     state.translations.delete(language.as_deref()).await
+}
+
+// ── Spelling ─────────────────────────────────────────────────────────────────
+
+/// Corrections for a misspelled word, best first (it may have none).
+/// `None`: it's spelled right, or there's no dictionary to tell.
+#[tauri::command]
+#[specta::specta]
+pub async fn check_spelling(word: String) -> Option<Vec<String>> {
+    spelling::check(word).await
+}
+
+/// Add a word to your own dictionary, shared with other apps.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_to_dictionary(word: String) -> Res<()> {
+    spelling::add(word).await
 }
 
 // ── Window and tray ──────────────────────────────────────────────────────────
