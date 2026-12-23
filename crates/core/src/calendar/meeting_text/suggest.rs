@@ -30,7 +30,8 @@ pub fn suggest(text: &str, sent: DateTime<Utc>) -> Option<Suggestion> {
 
 /// The time a reply is about, given the one proposed in the email it
 /// answers: one the reply names itself (on the day already proposed, when it
-/// names none), else the one proposed, if the reply agrees to it (`true`).
+/// names none; `false`), else the one proposed (`true`), unless the reply
+/// turns it down.
 pub fn suggest_in_reply(text: &str, sent: DateTime<Utc>, proposed: &Suggestion) -> Option<(Suggestion, bool)> {
     reply_in(text, sent, proposed, &ZoneHit::Local)
 }
@@ -41,16 +42,13 @@ fn reply_in(text: &str, sent: DateTime<Utc>, proposed: &Suggestion, here: &ZoneH
     if let Some(own) = suggest_in(text, sent, &zone, Some(proposed)) {
         return Some((own, false));
     }
-    agrees(text, sent, proposed, &zone).then(|| (proposed.clone(), true))
+    (!turned_down(text, sent, proposed, &zone)).then(|| (proposed.clone(), true))
 }
 
-/// Whether a reply may only make sense with the email it answers: it names
-/// a time, or says yes to something.
-pub fn leans_on_previous(text: &str) -> bool {
+/// Whether an email's own text names a time (its day may be in the email it answers).
+pub fn names_a_time(text: &str) -> bool {
     let text = own_text(text);
-    let toks = tokens(text);
-    let all = sentences(text, &toks);
-    all.iter().any(|s| !times(s).is_empty()) || all.iter().enumerate().any(|(k, s)| says_yes(s, k)) || text.contains(THUMBS)
+    sentences(text, &tokens(text)).iter().any(|s| !times(s).is_empty())
 }
 
 /// What the email itself says, without what it quotes.
@@ -518,8 +516,6 @@ fn refused(s: &[Token], t: &TimeRef) -> bool {
 
 // ── Replies ──────────────────────────────────────────────────────────────────
 
-const THUMBS: [char; 3] = ['👍', '👌', '✅'];
-
 /// Whether a sentence in a reply names `t` as the time to meet, where on its
 /// own it wouldn't be clear ("Could we do 4pm?", "Sure, 3pm is good").
 fn counters(s: &[Token], t: &TimeRef) -> bool {
@@ -527,88 +523,47 @@ fn counters(s: &[Token], t: &TimeRef) -> bool {
     if has(&all, &["i have", "i ve got", "i ve", "my"]) {
         return false;
     }
-    has(&all, &[
+    asks_for(&all) || has(&words(&s[t.to..]), &["good", "great", "fine", "perfect", "ok", "okay", "best", "ideal"])
+}
+
+/// Words a reply asks for another time with.
+fn asks_for(words: &str) -> bool {
+    has(words, &[
         "can we do", "could we do", "can you do", "could you do", "can do", "could do", "make it", "move it", "push it", "instead", "rather",
         "prefer", "better",
-    ]) || has(&words(&s[t.to..]), &["good", "great", "fine", "perfect", "ok", "okay", "best", "ideal"])
-        || says_yes(s, 0)
+    ])
 }
 
-/// Whether a reply's own text agrees to the time proposed.
-fn agrees(text: &str, sent: DateTime<Utc>, proposed: &Suggestion, zone: &ZoneHit) -> bool {
+/// Whether a reply says no to the time proposed, or asks for another day
+/// without a time.
+fn turned_down(text: &str, sent: DateTime<Utc>, proposed: &Suggestion, zone: &ZoneHit) -> bool {
     let text = own_text(text);
-    let toks = tokens(text);
-    let all = sentences(text, &toks);
-    if all.iter().any(|s| turns_down(s)) {
-        return false;
-    }
     let (today, date) = (zone.to_local(sent).date(), zone.to_local(proposed.start).date());
-    // "Sure, see you Friday" is only about a time on Friday.
-    let same_day = |d: &DayRef| match d.day {
-        Day::Weekday { day, next: false } => day == date.weekday().num_days_from_monday(),
-        day => day.date(today).is_none_or(|d| d == date),
+    let other_day = |d: &DayRef| match d.day {
+        Day::Weekday { day, next: false } => day != date.weekday().num_days_from_monday(),
+        day => day.date(today).is_some_and(|d| d != date),
     };
-    text.contains(THUMBS) || all.iter().enumerate().any(|(k, s)| says_yes(s, k) && days(s).iter().all(same_day))
+    sentences(text, &tokens(text)).iter().any(|s| {
+        let all = words(s);
+        // "Can we do Friday?", "Sure, Friday"; not "I'll send the deck on Friday".
+        let moves = (s.len() <= 4 || proposes(&all) || asks_for(&all)) && days(s).iter().any(other_day);
+        moves || says_no(s)
+    })
 }
 
-/// Whether the reply's `k`th sentence says yes ("That works for me",
-/// "Sure, see you then").
-fn says_yes(s: &[Token], k: usize) -> bool {
-    const YES: &[&str] = &[
-        "works for", "work for me", "work for us", "that works", "this works", "time works", "works great", "works well", "works perfectly",
-        "works fine", "that ll work", "that will work", "that would work", "that s fine", "that is fine", "that s good", "that s great",
-        "that s perfect", "that is perfect", "that would be great", "that would be perfect", "good for me", "good for us", "good with me",
-        "great for me", "perfect for me", "fine for me", "fine with me", "fine by me", "ok for me", "ok with me", "okay for me",
-        "okay with me", "suits me", "suits us", "sounds good", "sounds great", "sounds perfect", "sounds fine", "sounds lovely",
-        "sounds like a plan", "looks good", "i m free", "i am free", "we re free", "we are free", "i m available", "i am available",
-        "we re available", "we are available", "i can make it", "i can make that", "we can make it", "i can do that", "i ll be there",
-        "we ll be there", "i will be there", "count me in", "i m in", "it s a date", "let s do it", "let s do that", "see you then",
-        "see you there", "see you at", "see you today", "see you tomorrow", "see you on", "talk then", "talk to you then", "speak then",
-        "speak to you then", "chat then", "looking forward to it", "send an invite", "send the invite", "send me an invite",
-    ];
-    // Yes by itself, or at the start of what's said.
-    const OPENERS: &[&str] = &["sure", "yes", "yep", "yeah", "yup", "absolutely", "definitely", "certainly", "agreed", "confirmed", "sgtm"];
-    // Only by themselves ("Great, thanks", not "Great work on the deck").
-    const PRAISE: &[&str] = &["ok", "okay", "perfect", "great", "cool", "awesome", "lovely", "wonderful", "excellent", "deal", "works", "fine"];
-    const FILLERS: &[&str] = &["thanks", "thank", "you", "so", "much", "then", "good", "with", "me", "by", "for", "of", "course", "will", "do", "no", "problem"];
-    let mut all = words(s);
-    for fine in [" not a problem ", " no problem ", " can t wait ", " don t worry ", " why don t ", " shouldn t be a problem ", " won t be late "] {
-        all = all.replace(fine, " sure ");
-    }
-    if all.contains("n t ") || has(&all, &["not", "cannot", "cant", "never"]) {
-        return false;
-    }
-    if has(&all, YES) {
-        return true;
-    }
-    // "Hi Kim, sure": each part between commas.
-    k < 3
-        && s.split(|t| matches!(t.tok, Tok::Sym(',' | ';' | '-' | '–' | '—'))).any(|part| {
-            let part = words(part);
-            let mut said = part.split_whitespace();
-            let Some(first) = said.next() else { return false };
-            OPENERS.contains(&first)
-                || part.starts_with(" of course ")
-                || part.starts_with(" will do ")
-                || part.starts_with(" no problem ")
-                || (PRAISE.contains(&first) && said.all(|w| FILLERS.contains(&w) || PRAISE.contains(&w) || OPENERS.contains(&w)))
-        })
-}
-
-/// Whether a sentence in a reply turns the time down, or puts off answering.
-fn turns_down(s: &[Token]) -> bool {
-    let all = words(s).replace(" talk later ", " ").replace(" see you later ", " ");
-    let no = all.starts_with(" no ") && !["problem", "worries", "issue", "issues", "objection", "objections"].contains(&word_at(s, 1));
-    // "Sure, any time after 4".
+fn says_no(s: &[Token]) -> bool {
+    let all = words(s);
+    // "No", "No, sorry"; not "No problem".
+    let no = word_at(s, 0) == "no" && word_at(s, 1).is_empty();
+    // "Any time after 4".
     let after = (1..s.len()).any(|i| word_at(s, i - 1) == "after" && time_at(s, i).is_some());
     no || after
-        || ["n t work", "n t make", "n t do ", "n t free", "n t available", "n t be able"].iter().any(|w| all.contains(w))
+        || ["n t work", "n t make", "can t do ", "n t free", "n t available", "n t be able"].iter().any(|w| all.contains(w))
         || has(&all, &[
-            "not work", "not free", "not available", "not able", "cannot make", "cannot do", "cant make", "cant do", "unavailable", "busy",
-            "unfortunately", "instead", "rather", "prefer", "reschedule", "postpone", "cancel", "rain check", "another time", "another day",
-            "different time", "different day", "other time", "other day", "earlier", "later", "too early", "too late", "the second",
-            "the latter", "what time", "which time", "which day", "let me check", "let me see", "i ll check", "i will check", "i need to check",
-            "get back to you", "check my calendar", "not sure", "unless", "depends", "maybe", "out of office", "out of the office",
+            "not work", "not free", "not available", "not able", "cannot make", "cannot do", "cant make", "cant do", "unavailable", "i m busy",
+            "i am busy", "unfortunately", "instead", "reschedule", "postpone", "cancel", "rain check", "another time", "another day",
+            "different time", "different day", "do it later", "do it earlier", "bit later", "bit earlier", "little later", "little earlier",
+            "too early", "too late", "out of office", "out of the office",
         ])
 }
 
@@ -738,33 +693,30 @@ mod tests {
 
     /// A reply sent an hour after "How about 3pm tomorrow?" (or `previous`).
     fn reply_to(previous: &str, text: &str) -> Option<(String, bool)> {
-        let (s, agreed) = reply_in(text, at("2026-12-23T18:00:00Z"), &suggest_in(previous, at(SENT), &HERE, None)?, &HERE)?;
-        Some((HERE.to_local(s.start).format("%m-%d %H:%M").to_string(), agreed))
+        let (s, answered) = reply_in(text, at("2026-12-23T18:00:00Z"), &suggest_in(previous, at(SENT), &HERE, None)?, &HERE)?;
+        Some((HERE.to_local(s.start).format("%m-%d %H:%M").to_string(), answered))
     }
 
     #[test]
-    fn a_reply_that_agrees() {
+    fn a_reply_keeps_the_time_proposed() {
         for text in [
-            "That works for me", "that works for me!", "Works for me.", "Sure", "Sure!", "Yes", "Yep, see you then", "Hi Kim, sure", "Hi Kim,\n\nSounds good!\n\nSam",
-            "Ok", "Ok, thanks", "Great, thank you!", "Perfect", "See you tomorrow!", "Yes, Thursday is good", "No problem", "👍",
-            "Sorry for the slow reply. I'm free then.", "Can't wait, see you then!", "That works for me. I can't open the attachment though.",
+            "That works for me", "Sure", "Hi Kim,\n\nSounds good!\n\nSam", "See you tomorrow!", "Yes, Thursday is good", "No problem", "👍", "",
+            "Thanks, let me check and get back to you", "Who else is coming?", "Can't wait!", "I'll send the deck over on Friday.",
+            "That works for me. I can't open the attachment though.",
             "Sounds good!\n\nOn Wed, Dec 23, 2026 at 9:00 AM Kim <kim@x.example> wrote:\n> How about 3pm tomorrow?",
         ] {
             assert_eq!(reply_to("How about 3pm tomorrow?", text), Some(("12-24 15:00".into(), true)), "{text}");
-            assert!(leans_on_previous(text), "{text}");
         }
     }
 
     #[test]
-    fn a_reply_that_does_not() {
+    fn a_reply_that_says_no() {
         for text in [
-            "No", "That doesn't work for me", "I can't make it, sorry", "Sorry, I'm busy", "Let me check and get back to you", "Sure, but could we do it later?",
-            "Sure, any time after 4pm", "Sure, Friday", "Yes, but another day please", "Great work on the deck", "Thanks!", "Who is this?", "Sure, what time?",
-            "Unfortunately not. Yes to the rest.", "Thanks, received.",
+            "No", "No, sorry", "That doesn't work for me", "I can't make it, sorry", "Sorry, I'm busy", "Sure, but could we do it later?",
+            "Sure, any time after 4pm", "Sure, Friday", "Can we do Friday?", "Does Friday work?", "Yes, but another day please", "Unfortunately not.",
         ] {
             assert_eq!(reply_to("How about 3pm tomorrow?", text), None, "{text}");
         }
-        // Yes to something else.
         assert_eq!(reply_to("Could you send me the deck?", "Sure"), None);
     }
 

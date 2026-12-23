@@ -1004,8 +1004,8 @@ impl MailService {
             event: Some(event),
             series: false,
             in_calendar,
-            source: match (found.suggested, found.agreed) {
-                (_, true) => InviteSource::Agreed,
+            source: match (found.suggested, found.answered) {
+                (_, true) => InviteSource::Answered,
                 (true, _) => InviteSource::Suggested,
                 _ => InviteSource::Text,
             },
@@ -1014,32 +1014,38 @@ impl MailService {
     }
 
     /// The event an email's text makes; a reply is read with the email it
-    /// answers ("Works for me", "How about 4pm instead?").
+    /// answers ("Sounds good", "How about 4pm instead?").
     async fn text_event(&self, text: &str, msg: &CachedMessage, me: &str) -> TextEvent {
         let mut found = TextEvent::read(text, msg, me);
-        if (found.time.is_some() && !found.suggested) || !meeting_text::leans_on_previous(text) {
+        let subject = msg.summary.subject.trim().to_ascii_lowercase();
+        let forwarded = subject.starts_with("fw:") || subject.starts_with("fwd:") || meeting_text::forwards(text);
+        // Suggestions are at most a year ahead: none is left in older mail.
+        let old = sent_at(msg) < chrono::Utc::now() - chrono::Duration::days(366);
+        if (found.time.is_some() && !found.suggested) || forwarded || old || is_automatic(&msg.summary.from_address) {
             return found;
         }
-        // The email it answers, and further back while those need one too:
+        // The email it answers, and further back while those name a time:
         // "Sure" to "How about 4pm instead?" is about the day first proposed.
         let mut chain: Vec<Answered> = Vec::new();
         let mut next = self.answered(text, sent_at(msg), Some(msg)).await;
         while let Some(a) = next.take() {
-            if chain.len() < 4 && meeting_text::leans_on_previous(&a.text) {
+            if chain.len() < 4 && meeting_text::names_a_time(&a.text) {
                 next = self.answered(&a.text, a.sent, a.msg.as_ref()).await;
             }
             chain.push(a);
         }
-        // A yes counts only for the email it answers.
+        // Only the email answered counts, not a time from further back.
         let proposed = chain.iter().rev().fold(None, |proposed: Option<meeting_text::Suggestion>, a| {
             match proposed.and_then(|p| meeting_text::suggest_in_reply(&a.text, a.sent, &p)) {
                 Some((own, false)) => Some(own),
                 _ => meeting_text::suggest(&a.text, a.sent),
             }
         });
-        if let Some((s, agreed)) = proposed.and_then(|p| meeting_text::suggest_in_reply(text, sent_at(msg), &p)) {
-            found.suggest(s, msg, me);
-            found.agreed = agreed;
+        if let Some((s, answered)) = proposed.and_then(|p| meeting_text::suggest_in_reply(text, sent_at(msg), &p)) {
+            if !answered || s.start > chrono::Utc::now() {
+                found.suggest(s, msg, me);
+                found.answered = answered;
+            }
         }
         found
     }
@@ -1069,6 +1075,12 @@ impl MailService {
                 None => earlier.iter().find(|c| !c.summary.from_address.trim().eq_ignore_ascii_case(m.from_address.trim()))?,
             },
         };
+        // Its text is in the quote: no need to download it.
+        if self.store.cached_body(answered.summary.id).await.ok().flatten().is_none() {
+            if let Some(quoted) = quoted() {
+                return Some(Answered { sent: sent_at(answered), ..quoted });
+            }
+        }
         match self.message_body(answered.summary.id).await {
             Ok(body) => Some(Answered { text: meeting_text::body_text(&body), sent: sent_at(answered), msg: Some(answered.clone()) }),
             Err(e) => {
@@ -2602,8 +2614,8 @@ struct TextEvent {
     time_zone: Option<String>,
     /// The time is one someone suggests, not a meeting's details.
     suggested: bool,
-    /// Suggested in the email this one answers, and agreed to here.
-    agreed:    bool,
+    /// Suggested in the email this one answers.
+    answered:  bool,
 }
 
 impl TextEvent {
@@ -2619,7 +2631,7 @@ impl TextEvent {
         };
         let suggestion = if time.is_none() { meeting_text::suggest(text, sent) } else { None };
         let title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
-        let mut event = Self { title, join_url, service, time, time_zone, suggested: false, agreed: false };
+        let mut event = Self { title, join_url, service, time, time_zone, suggested: false, answered: false };
         if let Some(s) = suggestion {
             event.suggest(s, msg, me);
         }

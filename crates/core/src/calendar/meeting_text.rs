@@ -6,7 +6,7 @@
 
 mod suggest;
 
-pub use suggest::{leans_on_previous, suggest, suggest_in_reply, Suggestion};
+pub use suggest::{names_a_time, suggest, suggest_in_reply, Suggestion};
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -144,17 +144,20 @@ fn quote_start(lower: &str) -> usize {
     at
 }
 
+/// Whether an email forwards another (marked so in its text), rather than answering it.
+pub fn forwards(text: &str) -> bool {
+    let lower = text[..floor_char(text, MAX_TEXT)].to_ascii_lowercase();
+    let rest = &lower[quote_start(&lower)..];
+    rest.starts_with("---------- forwarded message") || rest.starts_with("begin forwarded message")
+}
+
 /// The email a reply quotes, without its header, and when it was sent (from
-/// the header, in this computer's zone).  `None` for a forwarded one, or
-/// when the header gives no date.
+/// the header, in this computer's zone).  `None` when the header gives no date.
 pub fn quoted(text: &str, sent: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
     let text = &text[..floor_char(text, MAX_TEXT)];
     let lower = text.to_ascii_lowercase();
     let at = quote_start(&lower);
     let (text, lower) = (&text[at..], &lower[at..]);
-    if lower.starts_with("---------- forwarded") || lower.starts_with("begin forwarded") {
-        return None;
-    }
     let near = &lower[..floor_char(lower, 1_000)];
     let wrote = near.find("wrote:").map(|i| i + "wrote:".len());
     let subject = near.find("subject:").map(|i| near[i..].find('\n').map_or(near.len(), |n| i + n));

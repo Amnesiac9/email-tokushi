@@ -131,7 +131,7 @@
     }),
     // The same in an email you sent (its recipients are invited).
     msg('work', ME, 'Print proofs', 14, 'How about 1pm tomorrow?', { to_addresses: `${JUN.name} <${JUN.address}>, ${ME.name} <${ME.address}>` }),
-    // A yes to a time you suggested.
+    // A reply to a time you suggested.
     msg('work', JUN, 'Re: Paper samples', 13, 'That works for me!'),
     // A calendar file (.ics) attached: the bar offers Add to calendar, the file Import.
     msg('work', { name: 'Typeface Week', address: 'tickets@typeface.example' }, 'Your ticket: Type & Layout workshop', 30,
@@ -510,7 +510,7 @@
       if (toAdd) {
         const added = events.find(e => e.title === toAdd.title && Date.parse(e.start) === Date.parse(toAdd.start));
         const event = added ?? { ...ev('', toAdd.title, toAdd.start, toAdd.end), id: 0, online_url: toAdd.location || null };
-        return { kind: 'request', event, series: false, in_calendar: !!added, source: { 'Zoom link': 'text', 'Roadmap for January': 'suggested', 'Print proofs': 'suggested', 'Re: Paper samples': 'agreed' }[m.subject] ?? 'file',
+        return { kind: 'request', event, series: false, in_calendar: !!added, source: { 'Zoom link': 'text', 'Roadmap for January': 'suggested', 'Print proofs': 'suggested', 'Re: Paper samples': 'answered' }[m.subject] ?? 'file',
           service: m.subject === 'Zoom link' ? 'Zoom' : null };
       }
       if (!m?.subject.startsWith('Invitation:')) return null;

@@ -647,8 +647,8 @@ export type InviteSource =
 "text" | 
 /**  A time suggested in the email's text ("How about 1pm today?"). */
 "suggested" | 
-/**  The time suggested in the email this one answers, agreed to here ("Works for me"). */
-"agreed";
+/**  A time suggested in the email this one answers. */
+"answered";
 
 /**  Someone to invite. */
 export type Invitee = {
