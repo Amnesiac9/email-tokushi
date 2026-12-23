@@ -646,7 +646,9 @@ export type InviteSource =
 /**  Meeting details in the email's text (a pasted Zoom invitation). */
 "text" | 
 /**  A time suggested in the email's text ("How about 1pm today?"). */
-"suggested";
+"suggested" | 
+/**  The time suggested in the email this one answers, agreed to here ("Works for me"). */
+"agreed";
 
 /**  Someone to invite. */
 export type Invitee = {

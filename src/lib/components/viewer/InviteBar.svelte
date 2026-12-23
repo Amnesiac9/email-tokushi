@@ -31,13 +31,13 @@
   const ready = $derived(
     messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null,
   );
-  /** A time suggested in the text, not scheduled yet. */
-  const suggested = $derived(invite?.source === 'suggested' && !invite.in_calendar);
+  /** A time suggested in the text, or in the email it says yes to; not scheduled yet. */
+  const suggested = $derived((invite?.source === 'suggested' || invite?.source === 'agreed') && !invite.in_calendar);
   const hidden = $derived(
     suggested && (!settingsStore.general.suggestMeetings || meetingSuggestions.settled(message.id) || eventEditor.writable().length === 0),
   );
   /** A calendar file, or a meeting in the text: an event to add, rather than an invitation to answer. */
-  const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text' || invite?.source === 'suggested');
+  const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text' || invite?.source === 'suggested' || invite?.source === 'agreed');
   /** In a calendar (this account's, or another's with the same address):
    *  answered there.  Otherwise it goes into this account's calendar, which
    *  Gmail doesn't have yet and an account with its calendar off can't take. */
@@ -131,7 +131,7 @@
         {#if e}<span class="inv-sub">{eventTitle(e)} · {describeWhen(e)}</span>{/if}
       {:else if e && suggested}
         <strong>Meet {describeSoon(eventStart(e), clock.today)}?</strong>
-        <span class="inv-sub" class:warn={clashes.length > 0}>Suggested in this email · {conflicts}</span>
+        <span class="inv-sub" class:warn={clashes.length > 0}>{invite.source === 'agreed' ? 'Agreed to in this reply' : 'Suggested in this email'} · {conflicts}</span>
       {:else if e}
         <strong>{eventTitle(e)}</strong>
         <span class="inv-sub">

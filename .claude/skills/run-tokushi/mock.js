@@ -131,6 +131,8 @@
     }),
     // The same in an email you sent (its recipients are invited).
     msg('work', ME, 'Print proofs', 14, 'How about 1pm tomorrow?', { to_addresses: `${JUN.name} <${JUN.address}>, ${ME.name} <${ME.address}>` }),
+    // A yes to a time you suggested.
+    msg('work', JUN, 'Re: Paper samples', 13, 'That works for me!'),
     // A calendar file (.ics) attached: the bar offers Add to calendar, the file Import.
     msg('work', { name: 'Typeface Week', address: 'tickets@typeface.example' }, 'Your ticket: Type & Layout workshop', 30,
       'Thanks for booking. The event is attached, add it to your calendar.', { has_attachments: true }),
@@ -232,10 +234,10 @@
         end: iso(new Date(start.getTime() + 3600_000)), body_html: `<div>${m.preview}</div>`,
       });
     }
-    if (['Roadmap for January', 'Print proofs'].includes(m?.subject)) {
+    if (['Roadmap for January', 'Print proofs', 'Re: Paper samples'].includes(m?.subject)) {
       const d = new Date(Date.now());
       const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 13);
-      return eventInput({ title: m.subject, start: iso(start), end: iso(new Date(start.getTime() + 1800_000)), body_html: m.html ?? `<div>${m.preview}</div>` });
+      return eventInput({ title: m.subject.replace('Re: ', ''), start: iso(start), end: iso(new Date(start.getTime() + 1800_000)), body_html: m.html ?? `<div>${m.preview}</div>` });
     }
     return m?.subject.startsWith('Your ticket') ? workshop() : null;
   };
@@ -508,7 +510,7 @@
       if (toAdd) {
         const added = events.find(e => e.title === toAdd.title && Date.parse(e.start) === Date.parse(toAdd.start));
         const event = added ?? { ...ev('', toAdd.title, toAdd.start, toAdd.end), id: 0, online_url: toAdd.location || null };
-        return { kind: 'request', event, series: false, in_calendar: !!added, source: { 'Zoom link': 'text', 'Roadmap for January': 'suggested', 'Print proofs': 'suggested' }[m.subject] ?? 'file',
+        return { kind: 'request', event, series: false, in_calendar: !!added, source: { 'Zoom link': 'text', 'Roadmap for January': 'suggested', 'Print proofs': 'suggested', 'Re: Paper samples': 'agreed' }[m.subject] ?? 'file',
           service: m.subject === 'Zoom link' ? 'Zoom' : null };
       }
       if (!m?.subject.startsWith('Invitation:')) return null;

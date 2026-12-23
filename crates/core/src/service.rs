@@ -965,7 +965,7 @@ impl MailService {
     async fn text_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
         let Some(body) = self.store.cached_body(msg.summary.id).await? else { return Ok(None) };
         let account = self.account(&msg.summary.account_id).await?;
-        let found = TextEvent::read(&meeting_text::body_text(&body), msg, &account.email);
+        let found = self.text_event(&meeting_text::body_text(&body), msg, &account.email).await;
         let Some((start, end)) = found.time else { return Ok(None) };
         // Suggestions are for a time that's still ahead, from a person (you included).
         if found.suggested && (start <= chrono::Utc::now() || is_automatic(&msg.summary.from_address)) {
@@ -1004,9 +1004,78 @@ impl MailService {
             event: Some(event),
             series: false,
             in_calendar,
-            source: if found.suggested { InviteSource::Suggested } else { InviteSource::Text },
+            source: match (found.suggested, found.agreed) {
+                (_, true) => InviteSource::Agreed,
+                (true, _) => InviteSource::Suggested,
+                _ => InviteSource::Text,
+            },
             service: found.service.map(str::to_string),
         }))
+    }
+
+    /// The event an email's text makes; a reply is read with the email it
+    /// answers ("Works for me", "How about 4pm instead?").
+    async fn text_event(&self, text: &str, msg: &CachedMessage, me: &str) -> TextEvent {
+        let mut found = TextEvent::read(text, msg, me);
+        if (found.time.is_some() && !found.suggested) || !meeting_text::leans_on_previous(text) {
+            return found;
+        }
+        // The email it answers, and further back while those need one too:
+        // "Sure" to "How about 4pm instead?" is about the day first proposed.
+        let mut chain: Vec<Answered> = Vec::new();
+        let mut next = self.answered(text, sent_at(msg), Some(msg)).await;
+        while let Some(a) = next.take() {
+            if chain.len() < 4 && meeting_text::leans_on_previous(&a.text) {
+                next = self.answered(&a.text, a.sent, a.msg.as_ref()).await;
+            }
+            chain.push(a);
+        }
+        // A yes counts only for the email it answers.
+        let proposed = chain.iter().rev().fold(None, |proposed: Option<meeting_text::Suggestion>, a| {
+            match proposed.and_then(|p| meeting_text::suggest_in_reply(&a.text, a.sent, &p)) {
+                Some((own, false)) => Some(own),
+                _ => meeting_text::suggest(&a.text, a.sent),
+            }
+        });
+        if let Some((s, agreed)) = proposed.and_then(|p| meeting_text::suggest_in_reply(text, sent_at(msg), &p)) {
+            found.suggest(s, msg, me);
+            found.agreed = agreed;
+        }
+        found
+    }
+
+    /// The email a reply answers: the newest one in the conversation that
+    /// it quotes, else what it quotes, else the newest from someone else.
+    /// `msg`: the reply, when it's a cached one.
+    async fn answered(&self, text: &str, sent: chrono::DateTime<chrono::Utc>, msg: Option<&CachedMessage>) -> Option<Answered> {
+        let quoted = || meeting_text::quoted(text, sent).map(|(text, sent)| Answered { text, sent, msg: None });
+        let Some(msg) = msg else { return quoted() };
+        let m = &msg.summary;
+        let conversation = match m.conversation_id.as_deref() {
+            Some(id) => self.store.conversation(&m.account_id, id).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let earlier: Vec<CachedMessage> = conversation
+            .into_iter()
+            // Not itself, or its copy in another folder.
+            .filter(|c| c.id != m.id && (c.internet_message_id.is_none() || c.internet_message_id != m.internet_message_id))
+            .map(|summary| CachedMessage { summary, remote_id: String::new() })
+            .filter(|c| sent_at(c) < sent)
+            .collect();
+        let answered = match earlier.iter().find(|c| meeting_text::quotes(text, &c.summary.preview)) {
+            Some(c) => c,
+            None => match quoted() {
+                Some(quoted) => return Some(quoted),
+                None => earlier.iter().find(|c| !c.summary.from_address.trim().eq_ignore_ascii_case(m.from_address.trim()))?,
+            },
+        };
+        match self.message_body(answered.summary.id).await {
+            Ok(body) => Some(Answered { text: meeting_text::body_text(&body), sent: sent_at(answered), msg: Some(answered.clone()) }),
+            Err(e) => {
+                tracing::debug!(error = %e.message, "couldn't read the email a reply answers");
+                quoted()
+            }
+        }
     }
 
     /// An event in your calendars like `e`: the same start, and its title or
@@ -1038,7 +1107,7 @@ impl MailService {
             }
         }
         let text = meeting_text::body_text(&self.message_body(message_id).await?);
-        let found = TextEvent::read(&text, &msg, &account.email);
+        let found = self.text_event(&text, &msg, &account.email).await;
         let mut input = EventInput {
             calendar_id:      String::new(),
             title:            found.title,
@@ -2515,6 +2584,14 @@ fn sent_at(msg: &CachedMessage) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(&msg.summary.date).map_or_else(|_| chrono::Utc::now(), |t| t.to_utc())
 }
 
+/// An email that a reply answers.
+struct Answered {
+    text: String,
+    sent: chrono::DateTime<chrono::Utc>,
+    /// `None`: only known from the reply's quote.
+    msg:  Option<CachedMessage>,
+}
+
 /// The event an email's text makes.
 struct TextEvent {
     title:     String,
@@ -2525,6 +2602,8 @@ struct TextEvent {
     time_zone: Option<String>,
     /// The time is one someone suggests, not a meeting's details.
     suggested: bool,
+    /// Suggested in the email this one answers, and agreed to here.
+    agreed:    bool,
 }
 
 impl TextEvent {
@@ -2534,26 +2613,32 @@ impl TextEvent {
         let sent = sent_at(msg);
         let details = meeting_text::find(text, sent);
         let service = details.as_ref().map(|m| m.service);
-        let (topic, join_url, mut time, mut time_zone) = match details {
+        let (topic, join_url, time, time_zone) = match details {
             Some(m) => (m.title, Some(m.join_url), m.start.zip(m.end), m.time_zone),
             None => (None, None, None, None),
         };
         let suggestion = if time.is_none() { meeting_text::suggest(text, sent) } else { None };
-        let suggested = suggestion.is_some();
+        let title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
+        let mut event = Self { title, join_url, service, time, time_zone, suggested: false, agreed: false };
         if let Some(s) = suggestion {
-            time = Some((s.start, s.end));
-            time_zone = s.time_zone;
+            event.suggest(s, msg, me);
         }
-        let mut title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
-        if title.is_empty() && suggested {
+        event
+    }
+
+    /// Take a suggested time.
+    fn suggest(&mut self, s: meeting_text::Suggestion, msg: &CachedMessage, me: &str) {
+        self.time = Some((s.start, s.end));
+        self.time_zone = s.time_zone;
+        self.suggested = true;
+        if self.title.is_empty() {
             let from = &msg.summary;
-            title = if from.from_address.trim().eq_ignore_ascii_case(me) {
+            self.title = if from.from_address.trim().eq_ignore_ascii_case(me) {
                 "Meeting".to_string()
             } else {
                 format!("Meeting with {}", if from.from_name.trim().is_empty() { &from.from_address } else { &from.from_name })
             };
         }
-        Self { title, join_url, service, time, time_zone, suggested }
     }
 }
 
