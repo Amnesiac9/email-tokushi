@@ -1,9 +1,21 @@
-// Reminders that came due: shown in the corner until snoozed or dismissed.
+// Reminders that came due: shown until they expire, are snoozed or dismissed.
 
 import { api, errorMessage, type ReminderNotice } from '$lib/api';
+import { eventEnd } from '$lib/calendar/dates';
+
+type ActiveReminder = ReminderNotice & { expiresAt: number };
+
+/** Keep timed meetings joinable through their end, without pinning all-day events. */
+function expiresAt(r: ReminderNotice, now: number): number {
+  const end = eventEnd(r).getTime();
+  const timeout = now + 5 * 60_000;
+  if (!Number.isFinite(end)) return timeout;
+  return r.all_day ? Math.min(end, timeout) : end;
+}
 
 class ReminderStore {
-  active = $state<ReminderNotice[]>([]);
+  active = $state<ActiveReminder[]>([]);
+  now = $state(Date.now());
   error = $state<string | null>(null);
   private started = false;
 
@@ -13,9 +25,23 @@ class ReminderStore {
     this.started = true;
     await api.onEvent(event => {
       if (event.type !== 'reminders') return;
-      const fresh = event.reminders.filter(r => !this.active.some(a => a.event_id === r.event_id));
-      this.active = [...this.active, ...fresh];
+      this.now = Date.now();
+      const active = new Map(this.active.map(r => [r.event_id, r]));
+      for (const r of event.reminders) {
+        const previous = active.get(r.event_id);
+        if (previous && previous.start === r.start && previous.end === r.end) continue;
+        active.set(r.event_id, { ...r, expiresAt: expiresAt(r, this.now) });
+      }
+      this.active = [...active.values()].filter(r => r.expiresAt > this.now);
     });
+  }
+
+  /** Expiration only hides the card. The backend already marked it shown. */
+  refresh() {
+    this.now = Date.now();
+    if (this.active.some(r => r.expiresAt <= this.now)) {
+      this.active = this.active.filter(r => r.expiresAt > this.now);
+    }
   }
 
   private drop(eventId: number) {

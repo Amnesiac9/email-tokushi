@@ -2,28 +2,25 @@
   // Due reminders in the corner (Mail and Calendar): join, open, snooze, dismiss.
   import Icon from '../ui/Icon.svelte';
   import { reminderStore } from '$lib/stores/reminders.svelte';
+  import { eventStart } from '$lib/calendar/dates';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { openEmailLink } from '$lib/links';
   import type { ReminderNotice } from '$lib/api';
 
-  let now = $state(Date.now());
+  // Update relative times every 30 seconds, or sooner when a card expires.
   $effect(() => {
-    const timer = setInterval(() => (now = Date.now()), 30_000);
-    return () => clearInterval(timer);
+    if (!reminderStore.active.length) return;
+    const next = Math.min(reminderStore.now + 30_000, ...reminderStore.active.map(r => r.expiresAt));
+    const timer = setTimeout(() => reminderStore.refresh(), Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
   });
 
   const SNOOZE = [5, 10, 15, 30, 60];
 
-  function startOf(r: ReminderNotice): Date {
-    if (!r.all_day) return new Date(r.start);
-    const [y, m, d] = r.start.slice(0, 10).split('-').map(Number);
-    return new Date(y, m - 1, d);
-  }
-
   function when(r: ReminderNotice): string {
     if (r.all_day) return 'All day';
-    const minutes = Math.round((startOf(r).getTime() - now) / 60_000);
+    const minutes = Math.round((eventStart(r).getTime() - reminderStore.now) / 60_000);
     if (minutes > 0) return minutes < 60 ? `In ${minutes} min` : `In ${Math.round(minutes / 60)} h`;
     if (minutes === 0) return 'Now';
     return -minutes < 60 ? `Started ${-minutes} min ago` : `Started ${Math.round(-minutes / 60)} h ago`;
@@ -32,9 +29,12 @@
   function open(r: ReminderNotice) {
     uiStore.setMode('calendar');
     calendarStore.opened();
-    calendarStore.goTo(startOf(r));
+    calendarStore.goTo(eventStart(r));
   }
 </script>
+
+<svelte:window onfocus={() => reminderStore.refresh()} />
+<svelte:document onvisibilitychange={() => reminderStore.refresh()} />
 
 {#if reminderStore.active.length || reminderStore.error}
   <div class="reminders" role="region" aria-label="Reminders">
