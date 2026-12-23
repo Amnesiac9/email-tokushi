@@ -93,6 +93,14 @@ export interface Answer {
   error:   string | null;
 }
 
+/** A meeting dragged to another time: shown there, and saved once you agree to tell the attendees. */
+export interface Move {
+  /** As it was. */
+  event: CalendarEvent;
+  moved: CalendarEvent;
+  input: EventInput;
+}
+
 export const DEFAULT_REMINDER = 15;
 /** How long a new event is. */
 export const DEFAULT_MINUTES = 30;
@@ -492,13 +500,17 @@ class EventEditorStore {
     const form = this.form;
     if (!form || form.invited) return { invited: [], removed: [] };
     const { attendees, accountId } = form.draft;
-    const key = (a: { address: string }) => a.address.trim().toLowerCase();
-    const me = accountStore.accounts.find(a => a.id === accountId)?.email.toLowerCase();
-    const kept = new Set(attendees.map(key));
+    const kept = new Set(attendees.map(a => a.address.trim().toLowerCase()));
     return {
-      invited: attendees.filter(a => key(a) !== me),
-      removed: (form.event?.attendees ?? []).filter(a => key(a) !== me && !kept.has(key(a))),
+      invited: this.others(attendees, accountId),
+      removed: this.others(form.event?.attendees ?? [], accountId).filter(a => !kept.has(a.address.trim().toLowerCase())),
     };
+  }
+
+  /** The people in `list` who aren't you. */
+  others(list: Invitee[], accountId: string): Invitee[] {
+    const me = accountStore.accounts.find(a => a.id === accountId)?.email.toLowerCase();
+    return list.filter(a => a.address.trim().toLowerCase() !== me);
   }
 
   /** Whether saving the form emails anyone (its button says Send). */
@@ -551,19 +563,45 @@ class EventEditorStore {
     this.moveEvent(e, addDays(eventStart(e), days), addDays(eventEnd(e), days));
   }
 
-  /** A dragged event: new times, shown at once, then saved (that occurrence only). */
+  /** Asking before a dragged meeting's new time goes to its attendees. */
+  moving = $state<Move | null>(null);
+
+  /** A dragged event: new times, shown at once, then saved (that occurrence
+   *  only).  A meeting with other people asks first. */
   async moveEvent(e: CalendarEvent, start: Date, end: Date) {
     const input = inputFromEvent(e, null);
     if (e.all_day) {
       // Floating dates: the local days the event now covers.
       input.start = dayKey(start);
       input.end = dayKey(end);
-      calendarStore.patchEvent(e.id, { start: `${input.start}T00:00:00Z`, end: `${input.end}T00:00:00Z` });
     } else {
       input.start = start.toISOString();
       input.end = end.toISOString();
-      calendarStore.patchEvent(e.id, { start: input.start, end: input.end });
     }
+    const times = e.all_day ? { start: `${input.start}T00:00:00Z`, end: `${input.end}T00:00:00Z` } : { start: input.start, end: input.end };
+    calendarStore.patchEvent(e.id, times);
+    if (this.others(e.attendees, e.account_id).length > 0) this.moving = { event: e, moved: { ...e, ...times }, input };
+    else await this.saveMove(e, input);
+  }
+
+  /** Send the dragged meeting's new time. */
+  async confirmMove() {
+    const move = this.moving;
+    if (!move) return;
+    this.moving = null;
+    // A sync may have put the old time back while you were asked.
+    calendarStore.patchEvent(move.event.id, { start: move.moved.start, end: move.moved.end });
+    await this.saveMove(move.event, move.input);
+  }
+
+  /** Put the dragged meeting back where it was. */
+  cancelMove() {
+    const move = this.moving;
+    this.moving = null;
+    if (move) calendarStore.patchEvent(move.event.id, { start: move.event.start, end: move.event.end });
+  }
+
+  private async saveMove(e: CalendarEvent, input: EventInput) {
     try {
       await api.updateEvent(e.id, input, 'occurrence');
     } catch (err) {

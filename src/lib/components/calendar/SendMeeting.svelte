@@ -1,18 +1,23 @@
 <script lang="ts">
-  // Before saving a meeting emails its attendees: who gets what, and when it
-  // is.  Send isn't focused, so Enter straight after opening does nothing.
+  // Before saving a meeting (the form's, or one dragged to another time)
+  // emails its attendees: who gets what, and when it is.  Send isn't focused, so Enter straight after opening does nothing.
   import Modal from '../ui/Modal.svelte';
-  import { draftRange, eventEditor } from '$lib/stores/eventEditor.svelte';
-  import { addDays, formatTime, sameDay } from '$lib/calendar/dates';
+  import { draftRange, eventEditor, type EventDraft } from '$lib/stores/eventEditor.svelte';
+  import { addDays, describeWhen, formatTime, sameDay } from '$lib/calendar/dates';
   import type { Invitee } from '$lib/api';
 
-  const form = $derived(eventEditor.form!);
-  const draft = $derived(form.draft);
-  const people = $derived(eventEditor.recipients);
+  const move = $derived(eventEditor.moving);
+  const form = $derived(eventEditor.form);
+  const people = $derived(
+    move ? { invited: eventEditor.others(move.event.attendees, move.event.account_id), removed: [] } : eventEditor.recipients,
+  );
+  const changes = $derived(!!move || !!form?.event);
+  const name = $derived((move ? move.event.title : form?.draft.title ?? '').trim() || '(No title)');
+  const when = $derived(move ? describeWhen(move.moved) : form ? draftWhen(form.draft) : '');
 
-  const title = $derived(!form.event ? 'Send the invitation?' : people.invited.length ? 'Send the changes?' : 'Send the cancellation?');
+  const title = $derived(!changes ? 'Send the invitation?' : people.invited.length ? 'Send the changes?' : 'Send the cancellation?');
 
-  const when = $derived.by(() => {
+  function draftWhen(draft: EventDraft): string {
     const { start, end } = draftRange(draft);
     const day = (d: Date) => d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     if (draft.allDay) {
@@ -22,7 +27,7 @@
     return sameDay(start, end)
       ? `${day(start)} · ${formatTime(start)} – ${formatTime(end)}`
       : `${day(start)} ${formatTime(start)} – ${day(end)} ${formatTime(end)}`;
-  });
+  }
 
   const SHOWN = 5;
   function names(list: Invitee[]): string {
@@ -30,22 +35,34 @@
     return shown.join(', ') + (list.length > SHOWN ? ` and ${list.length - SHOWN} more` : '');
   }
 
-  const cancel = () => (eventEditor.confirming = false);
+  function cancel() {
+    if (move) eventEditor.cancelMove();
+    else eventEditor.confirming = false;
+  }
+
+  function send() {
+    if (move) {
+      eventEditor.confirmMove();
+    } else {
+      eventEditor.confirming = false;
+      eventEditor.save('form');
+    }
+  }
 </script>
 
 <Modal open {title} onclose={cancel}>
   {#snippet body()}
-    <p class="sm-text"><strong>{draft.title.trim() || '(No title)'}</strong><br /><span class="sm-when">{when}</span></p>
+    <p class="sm-text"><strong>{name}</strong><br />{#if move}<span class="sm-when sm-was">{describeWhen(move.event)}</span><br />{/if}<span class="sm-when">{when}</span></p>
     {#if people.invited.length}
-      <p class="sm-text">{form.event ? 'Changes go to' : 'Invitation goes to'} {names(people.invited)}.</p>
+      <p class="sm-text">{changes ? 'Changes go to' : 'Invitation goes to'} {names(people.invited)}.</p>
     {/if}
     {#if people.removed.length}
       <p class="sm-text">Cancellation goes to {names(people.removed)}.</p>
     {/if}
   {/snippet}
   {#snippet footer()}
-    <button class="sm-btn" onclick={cancel}>Keep editing</button>
-    <button class="sm-btn primary" onclick={() => { cancel(); eventEditor.save('form'); }}>Send</button>
+    <button class="sm-btn" onclick={cancel}>{move ? 'Put it back' : 'Keep editing'}</button>
+    <button class="sm-btn primary" onclick={send}>Send</button>
   {/snippet}
 </Modal>
 
@@ -60,6 +77,10 @@
 
   .sm-when {
     color: var(--text-secondary);
+  }
+
+  .sm-was {
+    text-decoration: line-through;
   }
 
   .sm-btn {

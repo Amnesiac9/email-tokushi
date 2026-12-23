@@ -21,7 +21,7 @@
   const VIEW_KEYS: CalendarView[] = ['day', 'workweek', 'week', 'month'];
 
   function onKeydown(e: KeyboardEvent) {
-    if (uiStore.settingsOpen || eventEditor.ask || eventEditor.answer || eventEditor.confirming) return;
+    if (uiStore.settingsOpen || eventEditor.ask || eventEditor.answer || eventEditor.confirming || eventEditor.moving) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
@@ -106,7 +106,7 @@
   <AskScope />
 {/if}
 
-{#if eventEditor.confirming && eventEditor.form}
+{#if eventEditor.moving || (eventEditor.confirming && eventEditor.form)}
   <SendMeeting />
 {/if}
 
