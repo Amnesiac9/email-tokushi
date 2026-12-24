@@ -376,6 +376,8 @@ pub enum InviteSource {
     Text,
     /// A time suggested in the email's text ("How about 1pm today?").
     Suggested,
+    /// A time suggested in the email this one answers.
+    Answered,
 }
 
 /// What a meeting email (an invitation, a cancellation) is about.

@@ -25,14 +25,42 @@ pub struct Suggestion {
 /// `sent`.  Days ("tomorrow", "Friday") count from when it was sent, in the
 /// zone written with the time, else this computer's.
 pub fn suggest(text: &str, sent: DateTime<Utc>) -> Option<Suggestion> {
-    suggest_in(text, sent, &ZoneHit::Local)
+    suggest_in(text, sent, &ZoneHit::Local, None)
 }
 
-fn suggest_in(text: &str, sent: DateTime<Utc>, here: &ZoneHit) -> Option<Suggestion> {
+/// The time a reply is about, given the one proposed in the email it
+/// answers: one the reply names itself (on the day already proposed, when it
+/// names none; `false`), else the one proposed (`true`), unless the reply
+/// turns it down.
+pub fn suggest_in_reply(text: &str, sent: DateTime<Utc>, proposed: &Suggestion) -> Option<(Suggestion, bool)> {
+    reply_in(text, sent, proposed, &ZoneHit::Local)
+}
+
+fn reply_in(text: &str, sent: DateTime<Utc>, proposed: &Suggestion, here: &ZoneHit) -> Option<(Suggestion, bool)> {
+    // A reply speaks in the zone the time was proposed in.
+    let zone = proposed.time_zone.as_deref().and_then(|n| n.parse().ok()).map_or(here.clone(), ZoneHit::Named);
+    if let Some(own) = suggest_in(text, sent, &zone, Some(proposed)) {
+        return Some((own, false));
+    }
+    (!turned_down(text, sent, proposed, &zone)).then(|| (proposed.clone(), true))
+}
+
+/// Whether an email's own text names a time (its day may be in the email it answers).
+pub fn names_a_time(text: &str) -> bool {
+    let text = own_text(text);
+    sentences(text, &tokens(text)).iter().any(|s| !times(s).is_empty())
+}
+
+/// What the email itself says, without what it quotes.
+fn own_text(text: &str) -> &str {
     let text = &text[..floor_char(text, MAX_TEXT)];
+    &text[..quote_start(&text.to_ascii_lowercase())]
+}
+
+/// `about`: the time proposed in the email this one answers.
+fn suggest_in(text: &str, sent: DateTime<Utc>, here: &ZoneHit, about: Option<&Suggestion>) -> Option<Suggestion> {
+    let text = own_text(text);
     let lower = text.to_ascii_lowercase();
-    let own = quote_start(&lower);
-    let (text, lower) = (&text[..own], &lower[..own]);
     // Newsletters and offers name times too.
     if ["unsubscribe", "view in browser", "view this email in", "view it in your browser"].iter().any(|w| lower.contains(w)) {
         return None;
@@ -41,7 +69,7 @@ fn suggest_in(text: &str, sent: DateTime<Utc>, here: &ZoneHit) -> Option<Suggest
     let all = sentences(text, &toks);
     all.iter().enumerate().find_map(|(k, s)| {
         let before = k.checked_sub(1).map(|b| all[b].as_slice());
-        times(s).iter().find_map(|t| proposal(text, s, before, t, sent, here))
+        times(s).iter().find_map(|t| proposal(text, s, before, t, sent, here, about))
     })
 }
 
@@ -365,26 +393,34 @@ fn length_in(s: &[Token]) -> Option<Duration> {
 // ── Suggestions ──────────────────────────────────────────────────────────────
 
 fn proposal(
-    text: &str, s: &[Token], before: Option<&[Token]>, t: &TimeRef, sent: DateTime<Utc>, here: &ZoneHit,
+    text: &str, s: &[Token], before: Option<&[Token]>, t: &TimeRef, sent: DateTime<Utc>, here: &ZoneHit, about: Option<&Suggestion>,
 ) -> Option<Suggestion> {
     let near = days(s);
     let gap = |d: &DayRef| if d.from >= t.to { d.from - t.to } else { t.from.saturating_sub(d.to) };
     let day = near.iter().min_by_key(|d| gap(d));
     if !arranges(s, t, day.is_some()) {
         // "Are you free tomorrow? 1pm?"
-        let follows = s.len() <= t.to - t.from + 3 && before.is_some_and(|b| proposes(&words(b)));
-        if !follows {
+        let short = s.len() <= t.to - t.from + 3;
+        let follows = short && before.is_some_and(|b| proposes(&words(b)));
+        if !follows && !(about.is_some() && (short || counters(s, t))) {
             return None;
         }
     }
-    if refused(s, t) {
+    // "I have a 2pm": another meeting.
+    let lead = words(&s[..t.from]);
+    if refused(s, t) || [" i have a ", " i have my ", " i ve got a ", " my "].iter().any(|w| lead.ends_with(w)) {
         return None;
     }
-    // Without a day: the one named just before ("Are you free Friday? How about 1pm?"), else today.
+    // Without a day: the one named just before ("Are you free Friday? How
+    // about 1pm?"), else the one proposed (if it's still to come), else today.
     let named = day.copied().or_else(|| days(before?).last().copied());
     let zone = written_zone(text, s, t, day).unwrap_or_default();
     let guess = zone.resolve(sent.naive_utc()).unwrap_or(here.clone());
-    let date = named.map_or(Day::After(0), |d| d.day).date(guess.to_local(sent).date())?;
+    let today = guess.to_local(sent).date();
+    let date = match named {
+        Some(d) => d.day.date(today)?,
+        None => about.map(|a| guess.to_local(a.start).date()).filter(|d| *d > today).unwrap_or(today),
+    };
 
     let all = words(s);
     let part = if has(&all, &["morning"]) {
@@ -478,6 +514,59 @@ fn refused(s: &[Token], t: &TimeRef) -> bool {
         ])
 }
 
+// ── Replies ──────────────────────────────────────────────────────────────────
+
+/// Whether a sentence in a reply names `t` as the time to meet, where on its
+/// own it wouldn't be clear ("Could we do 4pm?", "Sure, 3pm is good").
+fn counters(s: &[Token], t: &TimeRef) -> bool {
+    let all = words(s);
+    if has(&all, &["i have", "i ve got", "i ve", "my"]) {
+        return false;
+    }
+    asks_for(&all) || has(&words(&s[t.to..]), &["good", "great", "fine", "perfect", "ok", "okay", "best", "ideal"])
+}
+
+/// Words a reply asks for another time with.
+fn asks_for(words: &str) -> bool {
+    has(words, &[
+        "can we do", "could we do", "can you do", "could you do", "can do", "could do", "make it", "move it", "push it", "instead", "rather",
+        "prefer", "better",
+    ])
+}
+
+/// Whether a reply says no to the time proposed, or asks for another day
+/// without a time.
+fn turned_down(text: &str, sent: DateTime<Utc>, proposed: &Suggestion, zone: &ZoneHit) -> bool {
+    let text = own_text(text);
+    let (today, date) = (zone.to_local(sent).date(), zone.to_local(proposed.start).date());
+    let other_day = |d: &DayRef| match d.day {
+        Day::Weekday { day, next: false } => day != date.weekday().num_days_from_monday(),
+        day => day.date(today).is_some_and(|d| d != date),
+    };
+    sentences(text, &tokens(text)).iter().any(|s| {
+        let all = words(s);
+        // "Can we do Friday?", "Sure, Friday"; not "I'll send the deck on Friday".
+        let moves = (s.len() <= 4 || proposes(&all) || asks_for(&all)) && days(s).iter().any(other_day);
+        moves || says_no(s)
+    })
+}
+
+fn says_no(s: &[Token]) -> bool {
+    let all = words(s);
+    // "No", "No, sorry"; not "No problem".
+    let no = word_at(s, 0) == "no" && word_at(s, 1).is_empty();
+    // "Any time after 4".
+    let after = (1..s.len()).any(|i| word_at(s, i - 1) == "after" && time_at(s, i).is_some());
+    no || after
+        || ["n t work", "n t make", "can t do ", "n t free", "n t available", "n t be able"].iter().any(|w| all.contains(w))
+        || has(&all, &[
+            "not work", "not free", "not available", "not able", "cannot make", "cannot do", "cant make", "cant do", "unavailable", "i m busy",
+            "i am busy", "unfortunately", "instead", "reschedule", "postpone", "cancel", "rain check", "another time", "another day",
+            "different time", "different day", "do it later", "do it earlier", "bit later", "bit earlier", "little later", "little earlier",
+            "too early", "too late", "out of office", "out of the office",
+        ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,7 +581,7 @@ mod tests {
 
     /// "12-23 13:00-13:30", in Los Angeles.
     fn when(text: &str) -> Option<String> {
-        let s = suggest_in(text, at(SENT), &HERE)?;
+        let s = suggest_in(text, at(SENT), &HERE, None)?;
         let (start, end) = (HERE.to_local(s.start), HERE.to_local(s.end));
         Some(format!("{}-{}", start.format("%m-%d %H:%M"), end.format("%H:%M")))
     }
@@ -565,10 +654,10 @@ mod tests {
     fn zones() {
         is("How about 1pm ET today?", "12-23 10:00-10:30");
         is("How about 1pm today ET?", "12-23 10:00-10:30");
-        let s = suggest_in("How about 1pm (EST) tomorrow?", at(SENT), &HERE).unwrap();
+        let s = suggest_in("How about 1pm (EST) tomorrow?", at(SENT), &HERE, None).unwrap();
         assert_eq!((s.start, s.time_zone.as_deref()), (at("2026-12-24T18:00:00Z"), Some("America/New_York")));
         // Already tomorrow there.
-        let s = suggest_in("How about 10am JST tomorrow?", at(SENT), &HERE).unwrap();
+        let s = suggest_in("How about 10am JST tomorrow?", at(SENT), &HERE, None).unwrap();
         assert_eq!(s.start, at("2026-12-25T01:00:00Z"));
     }
 
@@ -600,5 +689,59 @@ mod tests {
         is("Thanks for sending the drafts over so quickly. I read them, how\nabout 1pm tomorrow?", "12-24 13:00-13:30");
         // No panics on other scripts.
         none("明日の午後1時はどうですか？ é…’");
+    }
+
+    /// A reply sent an hour after "How about 3pm tomorrow?" (or `previous`).
+    fn reply_to(previous: &str, text: &str) -> Option<(String, bool)> {
+        let (s, answered) = reply_in(text, at("2026-12-23T18:00:00Z"), &suggest_in(previous, at(SENT), &HERE, None)?, &HERE)?;
+        Some((HERE.to_local(s.start).format("%m-%d %H:%M").to_string(), answered))
+    }
+
+    #[test]
+    fn a_reply_keeps_the_time_proposed() {
+        for text in [
+            "That works for me", "Sure", "Hi Kim,\n\nSounds good!\n\nSam", "See you tomorrow!", "Yes, Thursday is good", "No problem", "👍", "",
+            "Thanks, let me check and get back to you", "Who else is coming?", "Can't wait!", "I'll send the deck over on Friday.",
+            "That works for me. I can't open the attachment though.",
+            "Sounds good!\n\nOn Wed, Dec 23, 2026 at 9:00 AM Kim <kim@x.example> wrote:\n> How about 3pm tomorrow?",
+        ] {
+            assert_eq!(reply_to("How about 3pm tomorrow?", text), Some(("12-24 15:00".into(), true)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_says_no() {
+        for text in [
+            "No", "No, sorry", "That doesn't work for me", "I can't make it, sorry", "Sorry, I'm busy", "Sure, but could we do it later?",
+            "Sure, any time after 4pm", "Sure, Friday", "Can we do Friday?", "Does Friday work?", "Yes, but another day please", "Unfortunately not.",
+        ] {
+            assert_eq!(reply_to("How about 3pm tomorrow?", text), None, "{text}");
+        }
+        assert_eq!(reply_to("Could you send me the deck?", "Sure"), None);
+    }
+
+    #[test]
+    fn a_replys_own_time_comes_first() {
+        for (text, expected) in [
+            ("How about 4pm instead?", "12-24 16:00"),
+            ("Could we do 4pm?", "12-24 16:00"),
+            ("4pm?", "12-24 16:00"),
+            ("Sure, 4pm is better", "12-24 16:00"),
+            ("I can't do 3pm, how about 4:30?", "12-24 16:30"),
+            ("That doesn't work for me. Can we do Friday at 2?", "12-25 14:00"),
+            ("That works, or how about 10am on Monday?", "12-28 10:00"),
+            ("Yes, 3pm is good", "12-24 15:00"),
+            ("How about 2pm today?", "12-23 14:00"),
+        ] {
+            assert_eq!(reply_to("How about 3pm tomorrow?", text), Some((expected.into(), false)), "{text}");
+        }
+        // A meeting they have is no proposal.
+        assert_eq!(reply_to("How about 3pm tomorrow?", "Works for me, I have a 2pm so I may be late"), Some(("12-24 15:00".into(), true)));
+        // In the zone of the time proposed.
+        assert_eq!(reply_to("How about 3pm ET tomorrow?", "4pm instead?"), Some(("12-24 13:00".into(), false)));
+        // The day proposed has gone by: today.
+        let proposed = suggest_in("How about 3pm tomorrow?", at(SENT), &HERE, None).unwrap();
+        let late = reply_in("How about 4pm instead?", at("2026-12-28T18:00:00Z"), &proposed, &HERE).unwrap();
+        assert_eq!(late.0.start, at("2026-12-29T00:00:00Z"));
     }
 }

@@ -6,7 +6,7 @@
 
 mod suggest;
 
-pub use suggest::{suggest, Suggestion};
+pub use suggest::{names_a_time, suggest, suggest_in_reply, Suggestion};
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -142,6 +142,44 @@ fn quote_start(lower: &str) -> usize {
         }
     }
     at
+}
+
+/// Whether an email forwards another (marked so in its text), rather than answering it.
+pub fn forwards(text: &str) -> bool {
+    let lower = text[..floor_char(text, MAX_TEXT)].to_ascii_lowercase();
+    let rest = &lower[quote_start(&lower)..];
+    rest.starts_with("---------- forwarded message") || rest.starts_with("begin forwarded message")
+}
+
+/// The email a reply quotes, without its header, and when it was sent (from
+/// the header, in this computer's zone).  `None` when the header gives no date.
+pub fn quoted(text: &str, sent: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    let text = &text[..floor_char(text, MAX_TEXT)];
+    let lower = text.to_ascii_lowercase();
+    let at = quote_start(&lower);
+    let (text, lower) = (&text[at..], &lower[at..]);
+    let near = &lower[..floor_char(lower, 1_000)];
+    let wrote = near.find("wrote:").map(|i| i + "wrote:".len());
+    let subject = near.find("subject:").map(|i| near[i..].find('\n').map_or(near.len(), |n| i + n));
+    let end = wrote.into_iter().chain(subject).min()?;
+    let toks = tokens(&text[..end]);
+    let (found, _) = (0..toks.len()).find_map(|i| when_at(&toks, i, sent))?;
+    let written = ZoneHit::Local.to_utc(found.date.and_time(found.start));
+    // One level of ">" goes; what's still quoted then is an older email.
+    let body: Vec<&str> = text[end..]
+        .lines()
+        .map(|l| l.strip_prefix('>').map_or(l, |l| l.strip_prefix(' ').unwrap_or(l)))
+        .collect();
+    Some((body.join("\n").trim().to_string(), written.min(sent)))
+}
+
+/// Whether a reply's quoted part has the email that starts like this (its preview).
+pub fn quotes(text: &str, preview: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let own = &preview[..quote_start(&preview.to_ascii_lowercase())];
+    let start: String = plain(own).chars().take(40).collect();
+    let text = &text[..floor_char(text, MAX_TEXT)];
+    start.chars().count() >= 6 && plain(&text[quote_start(&text.to_ascii_lowercase())..]).contains(&start)
 }
 
 /// An email's text, as meetings are looked for in it: the HTML as text,
