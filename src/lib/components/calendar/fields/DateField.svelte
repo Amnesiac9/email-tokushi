@@ -1,7 +1,8 @@
 <script lang="ts">
-  // A date as a button that opens a month to pick from.
+  // A date as a button that opens a month to pick from.  Today says so.
   import MiniMonth from '../MiniMonth.svelte';
-  import { dayKey } from '$lib/calendar/dates';
+  import { dayKey, sameDay } from '$lib/calendar/dates';
+  import { clock } from '$lib/stores/clock.svelte';
 
   let { value, onchange, label, disabled = false }: {
     /** `YYYY-MM-DD` */
@@ -19,6 +20,11 @@
     return new Date(y, m - 1, d);
   });
 
+  const full = $derived(date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }));
+  const shown = $derived(
+    sameDay(date, clock.today) ? `Today, ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}` : full,
+  );
+
   function onWindowPointerDown(e: PointerEvent) {
     if (open && root && !root.contains(e.target as Node)) open = false;
   }
@@ -30,13 +36,14 @@
   <button
     type="button"
     class="field-btn"
-    aria-label={label}
+    aria-label="{label}: {full}"
+    title={full}
     aria-expanded={open}
     {disabled}
     onclick={() => (open = !open)}
     onkeydown={(e) => e.key === 'Escape' && open && (e.stopPropagation(), (open = false))}
   >
-    {date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+    {shown}
   </button>
   {#if open}
     <div class="date-pop">

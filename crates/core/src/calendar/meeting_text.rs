@@ -2,6 +2,11 @@
 //! into a message, Webex's or GoTo's invitation text, Google Calendar's
 //! "copy meeting details".  Found by the join link; the time, its zone and
 //! the topic are read from the text around it, for "Add to calendar".
+//! A time someone only suggests ("How about 1pm today?") is `suggest`'s.
+
+mod suggest;
+
+pub use suggest::{names_a_time, suggest, suggest_in_reply, Suggestion};
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -137,6 +142,44 @@ fn quote_start(lower: &str) -> usize {
         }
     }
     at
+}
+
+/// Whether an email forwards another (marked so in its text), rather than answering it.
+pub fn forwards(text: &str) -> bool {
+    let lower = text[..floor_char(text, MAX_TEXT)].to_ascii_lowercase();
+    let rest = &lower[quote_start(&lower)..];
+    rest.starts_with("---------- forwarded message") || rest.starts_with("begin forwarded message")
+}
+
+/// The email a reply quotes, without its header, and when it was sent (from
+/// the header, in this computer's zone).  `None` when the header gives no date.
+pub fn quoted(text: &str, sent: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    let text = &text[..floor_char(text, MAX_TEXT)];
+    let lower = text.to_ascii_lowercase();
+    let at = quote_start(&lower);
+    let (text, lower) = (&text[at..], &lower[at..]);
+    let near = &lower[..floor_char(lower, 1_000)];
+    let wrote = near.find("wrote:").map(|i| i + "wrote:".len());
+    let subject = near.find("subject:").map(|i| near[i..].find('\n').map_or(near.len(), |n| i + n));
+    let end = wrote.into_iter().chain(subject).min()?;
+    let toks = tokens(&text[..end]);
+    let (found, _) = (0..toks.len()).find_map(|i| when_at(&toks, i, sent))?;
+    let written = ZoneHit::Local.to_utc(found.date.and_time(found.start));
+    // One level of ">" goes; what's still quoted then is an older email.
+    let body: Vec<&str> = text[end..]
+        .lines()
+        .map(|l| l.strip_prefix('>').map_or(l, |l| l.strip_prefix(' ').unwrap_or(l)))
+        .collect();
+    Some((body.join("\n").trim().to_string(), written.min(sent)))
+}
+
+/// Whether a reply's quoted part has the email that starts like this (its preview).
+pub fn quotes(text: &str, preview: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let own = &preview[..quote_start(&preview.to_ascii_lowercase())];
+    let start: String = plain(own).chars().take(40).collect();
+    let text = &text[..floor_char(text, MAX_TEXT)];
+    start.chars().count() >= 6 && plain(&text[quote_start(&text.to_ascii_lowercase())..]).contains(&start)
 }
 
 /// An email's text, as meetings are looked for in it: the HTML as text,
@@ -349,10 +392,19 @@ fn month(w: &str) -> Option<u32> {
         .map(|i| i as u32 + 1)
 }
 
-fn is_weekday(w: &str) -> bool {
+/// Days from Monday (0) to Sunday (6).
+fn weekday(w: &str) -> Option<u32> {
     const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-    DAYS.iter().any(|d| *d == w || (w.len() == 3 && d.starts_with(w)))
-        || matches!(w, "tues" | "weds" | "thur" | "thurs")
+    match w {
+        "tues" => Some(1),
+        "weds" => Some(2),
+        "thur" | "thurs" => Some(3),
+        _ => DAYS.iter().position(|d| *d == w || (w.len() == 3 && d.starts_with(w))).map(|i| i as u32),
+    }
+}
+
+fn is_weekday(w: &str) -> bool {
+    weekday(w).is_some()
 }
 
 const ORDINALS: &[&str] = &["st", "nd", "rd", "th"];
@@ -363,6 +415,19 @@ struct DateParts {
     year:  Option<i32>,
     month: u32,
     day:   u32,
+}
+
+impl DateParts {
+    /// Without a year: the first such date from a month before `sent`.
+    fn on_or_near(self, sent: NaiveDate) -> Option<NaiveDate> {
+        match self.year {
+            Some(year) => NaiveDate::from_ymd_opt(year, self.month, self.day),
+            None => [sent.year() - 1, sent.year(), sent.year() + 1]
+                .into_iter()
+                .filter_map(|y| NaiveDate::from_ymd_opt(y, self.month, self.day))
+                .find(|date| *date >= sent - Duration::days(30)),
+        }
+    }
 }
 
 fn year(p: &mut Parser) -> Option<i32> {
@@ -556,18 +621,7 @@ fn when_at(toks: &[Token], i: usize, sent: DateTime<Utc>) -> Option<(Found, usiz
     let (start, end) = clock(start, end)?;
     let length = length(&mut p);
     while p.eat_sym(&['|', ',']) {}
-    let date = match d.year {
-        Some(year) => NaiveDate::from_ymd_opt(year, d.month, d.day)?,
-        // Without a year: the first such date from a month before the email was sent.
-        None => {
-            let sent_day = sent.date_naive();
-            let year = sent_day.year();
-            [year - 1, year, year + 1]
-                .into_iter()
-                .filter_map(|y| NaiveDate::from_ymd_opt(y, d.month, d.day))
-                .find(|date| *date >= sent_day - Duration::days(30))?
-        }
-    };
+    let date = d.on_or_near(sent.date_naive())?;
     let zone_at = toks.get(p.i).filter(|t| t.tok != Tok::Break).map(|t| t.start);
     Some((Found { date, start, end, length, zone_at }, p.i))
 }
@@ -666,6 +720,14 @@ impl ZoneHit {
             Self::Named(tz) => Zone::Iana(*tz).to_utc(local),
             Self::Offset(secs) => local.and_utc() - Duration::seconds(*secs as i64),
             Self::Local => Zone::Local.to_utc(local),
+        }
+    }
+
+    fn to_local(&self, t: DateTime<Utc>) -> NaiveDateTime {
+        match self {
+            Self::Named(tz) => Zone::Iana(*tz).to_local(t),
+            Self::Offset(secs) => t.naive_utc() + Duration::seconds(*secs as i64),
+            Self::Local => Zone::Local.to_local(t),
         }
     }
 }

@@ -2,17 +2,21 @@
   // On a meeting email: what it's about, your answer (Accept / Tentative /
   // Decline), clashes with your calendar, and a way to see it there.  A
   // calendar file or meeting details in the text (a pasted Zoom invitation)
-  // offer Add to calendar instead.
+  // offer Add to calendar instead, and a time the text suggests ("How about
+  // 1pm today?") a way to schedule it.
   import Icon from '../ui/Icon.svelte';
   import { api, type CalendarEvent, type MeetingInvite, type MessageSummary } from '$lib/api';
   import { accountStore } from '$lib/stores/accounts.svelte';
   import { calendarStore } from '$lib/stores/calendar.svelte';
   import { eventEditor } from '$lib/stores/eventEditor.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { describeWhen, eventEnd, eventStart } from '$lib/calendar/dates';
+  import { describeSoon, describeWhen, eventEnd, eventStart } from '$lib/calendar/dates';
   import { eventTitle } from '$lib/calendar/eventStyle';
   import { contextMenu } from '$lib/stores/contextMenu.svelte';
+  import { clock } from '$lib/stores/clock.svelte';
+  import { meetingSuggestions } from '$lib/stores/meetingSuggestions.svelte';
   import { messageStore } from '$lib/stores/messages.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
 
   let { message }: { message: MessageSummary } = $props();
 
@@ -27,8 +31,13 @@
   const ready = $derived(
     messageStore.selectedId === message.id && !messageStore.bodyLoading && messageStore.selectedBody !== null,
   );
-  /** A calendar file or meeting details in the text: an event to add (nobody is told). */
-  const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text');
+  /** A time suggested in the text, or in the email it answers; not scheduled yet. */
+  const suggested = $derived((invite?.source === 'suggested' || invite?.source === 'answered') && !invite.in_calendar);
+  const hidden = $derived(
+    suggested && (!settingsStore.general.suggestMeetings || meetingSuggestions.settled(message.id) || eventEditor.writable().length === 0),
+  );
+  /** A calendar file, or a meeting in the text: an event to add, rather than an invitation to answer. */
+  const toAdd = $derived(invite?.source === 'file' || invite?.source === 'text' || invite?.source === 'suggested' || invite?.source === 'answered');
   /** In a calendar (this account's, or another's with the same address):
    *  answered there.  Otherwise it goes into this account's calendar, which
    *  Gmail doesn't have yet and an account with its calendar off can't take. */
@@ -78,6 +87,17 @@
     return () => { off.then(unlisten => unlisten()); };
   });
 
+  // A suggested time that goes by while the email is open: the bar goes too.
+  $effect(() => {
+    if (!suggested || !invite?.event) return;
+    const left = eventStart(invite.event).getTime() - Date.now();
+    // Timers don't run longer than about 24 days.
+    if (left > 2 ** 31 - 2000) return;
+    const id = message.id;
+    const timer = setTimeout(() => load(id), Math.max(0, left) + 1000);
+    return () => clearTimeout(timer);
+  });
+
   function show(e: CalendarEvent) {
     uiStore.setMode('calendar');
     calendarStore.opened();
@@ -92,11 +112,16 @@
 
   const LABELS = { accepted: 'You accepted', tentative: 'You said tentative', declined: 'You declined', not_responded: '', none: '', organizer: '' } as const;
   const ANSWERED = { accept: 'accepted', tentative: 'tentative', decline: 'declined' } as const;
+  const conflicts = $derived(
+    clashes.length === 0
+      ? 'No conflicts in your calendar'
+      : `Conflicts with ${clashes.slice(0, 2).map(c => eventTitle(c)).join(', ')}${clashes.length > 2 ? ` and ${clashes.length - 2} more` : ''}`,
+  );
   /** Your answer: from the calendar, or given here to an emailed invitation. */
   const mine = $derived(invite?.event ? (invite.in_calendar || !answeredHere ? invite.event.my_response : ANSWERED[answeredHere]) : 'none');
 </script>
 
-{#if invite}
+{#if invite && !hidden}
   {@const e = invite.event}
   <div class="invite" class:cancelled={invite.kind === 'cancelled'}>
     <Icon name="calendar" size={15} />
@@ -104,6 +129,9 @@
       {#if invite.kind === 'cancelled'}
         <strong>This meeting was cancelled.</strong>
         {#if e}<span class="inv-sub">{eventTitle(e)} · {describeWhen(e)}</span>{/if}
+      {:else if e && suggested}
+        <strong>Meet {describeSoon(eventStart(e), clock.today)}?</strong>
+        <span class="inv-sub" class:warn={clashes.length > 0}>{invite.source === 'answered' ? 'Suggested in the email this answers' : 'Suggested in this email'} · {conflicts}</span>
       {:else if e}
         <strong>{eventTitle(e)}</strong>
         <span class="inv-sub">
@@ -119,9 +147,7 @@
         {/if}
         {#if invite.kind === 'request'}
           <span class="inv-sub" class:warn={clashes.length > 0}>
-            {#if clashes.length === 0}No conflicts in your calendar
-            {:else}Conflicts with {clashes.slice(0, 2).map(c => eventTitle(c)).join(', ')}{clashes.length > 2 ? ` and ${clashes.length - 2} more` : ''}
-            {/if}
+            {conflicts}
           </span>
         {/if}
       {:else}
@@ -131,9 +157,14 @@
     </div>
     <div class="inv-actions">
       {#if toAdd && e && !invite.in_calendar}
-        <button class="inv-btn primary" onclick={() => eventEditor.addFromMessage(message)}>
-          <Icon name="calendar" size={12} /> Add to calendar
+        <button class="inv-btn primary" onclick={() => eventEditor.addFromMessage(message, suggested)}>
+          <Icon name="calendar" size={12} /> {suggested ? 'Schedule…' : 'Add to calendar'}
         </button>
+        {#if suggested}
+          <button class="inv-btn icon" aria-label="Dismiss" title="Dismiss" onclick={() => meetingSuggestions.settle(message.id)}>
+            <Icon name="close" size={12} />
+          </button>
+        {/if}
       {:else if invite.kind === 'request' && e && !e.is_organizer && canAnswer && !toAdd}
         {#if LABELS[mine]}<span class="inv-state">{LABELS[mine]}</span>{/if}
         <button class="inv-btn" class:on={mine === 'accepted'} onclick={() => answer('accept')}>Accept</button>

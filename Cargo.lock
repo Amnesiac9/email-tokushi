@@ -5796,11 +5796,12 @@ dependencies = [
 
 [[package]]
 name = "tokushi"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
  "dbus",
+ "libloading",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5828,12 +5829,15 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "webkit2gtk",
+ "windows 0.62.2",
  "windows-registry 0.5.3",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "tokushi-auth"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5853,7 +5857,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-caldav"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5874,7 +5878,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-core"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5893,7 +5897,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-demo"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5906,7 +5910,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-graph"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5925,7 +5929,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-imap"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-imap",
@@ -5947,7 +5951,7 @@ dependencies = [
 
 [[package]]
 name = "tokushi-translate"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "reqwest 0.12.28",
  "ruzstd",

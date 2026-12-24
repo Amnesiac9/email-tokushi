@@ -222,6 +222,13 @@ export const commands = {
 	/**  Delete a language's models, or (no language) everything downloaded for translation. */
 	deleteTranslationLanguage: (language: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_translation_language", { language }, options),
 	/**
+	 *  Corrections for a misspelled word, best first (it may have none).
+	 *  `None`: it's spelled right, or there's no dictionary to tell.
+	 */
+	checkSpelling: (word: string, options?: InvokeOptions) => __TAURI_INVOKE<string[] | null>("check_spelling", { word }, options),
+	/**  Add a word to your own dictionary, shared with other apps. */
+	addToDictionary: (word: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_to_dictionary", { word }, options),
+	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
 	 */
@@ -637,7 +644,11 @@ export type InviteSource =
 /**  A calendar file (`.ics`) to add to your calendar; nobody is told. */
 "file" | 
 /**  Meeting details in the email's text (a pasted Zoom invitation). */
-"text";
+"text" | 
+/**  A time suggested in the email's text ("How about 1pm today?"). */
+"suggested" | 
+/**  A time suggested in the email this one answers. */
+"answered";
 
 /**  Someone to invite. */
 export type Invitee = {
@@ -1115,4 +1126,6 @@ export type WindowSupport = {
 	 *  is, so minimizing to the tray can't work there.
 	 */
 	minimize_detected: boolean,
+	/**  The desktop reports when the user is away. */
+	away_detection: boolean,
 };

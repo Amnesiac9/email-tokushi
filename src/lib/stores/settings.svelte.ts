@@ -35,11 +35,13 @@ export interface GeneralSettings {
   replyFormat:           'same' | 'html';
   /**
    * Desktop notifications for new Inbox mail (accounts can opt out).  The
-   * backend reads this and the next key from the saved `settings` pref
+   * backend reads these keys from the saved `settings` pref
    * (`MailService::new_mail_notice`).
    */
   notifyNewMail:         boolean;
   notificationPreview:   'full' | 'subject' | 'count';
+  /** New mail while Windows is locked or idle. */
+  awayNotifications:     'summary' | 'skip' | 'usual';
   /**
    * Desktop notifications for event reminders.  The backend reads it from
    * the saved `settings` pref (`calendar::reminders`).
@@ -103,6 +105,8 @@ export interface GeneralSettings {
   autoUpdate:            boolean;
   /** Typing an emoticon such as :) in the editor puts in its emoji (🙂). */
   autoEmoji:             boolean;
+  /** An email that suggests a time ("How about 1pm today?") gets a bar to schedule it. */
+  suggestMeetings:       boolean;
   /**
    * A message in another language: offer to translate it (a bar above it),
    * translate it as it opens, or do nothing.  Translation runs on this
@@ -151,6 +155,7 @@ const DEFAULTS: StorageShape = {
     replyFormat:          'same',
     notifyNewMail:        true,
     notificationPreview:  'full',
+    awayNotifications:    'summary',
     eventReminders:       true,
     trayUnread:           true,
     trayDot:              'new',
@@ -177,6 +182,7 @@ const DEFAULTS: StorageShape = {
     minimizeToTray:       false,
     autoUpdate:           true,
     autoEmoji:            true,
+    suggestMeetings:      true,
     translateMode:        'ask',
     translateTo:          '',
     neverTranslate:       [],

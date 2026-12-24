@@ -815,8 +815,9 @@ impl MailService {
 
     /// What a meeting email is about, with the meeting in your calendar:
     /// Outlook's meeting emails, invitations and calendar files in an email,
-    /// else meeting details in its text (a pasted Zoom invitation).  Text is
-    /// read from the cached body, so ask once the body has loaded.
+    /// else meeting details in its text (a pasted Zoom invitation), or a time
+    /// it suggests ("How about 1pm today?").  Text is read from the cached
+    /// body, so ask once the body has loaded.
     pub async fn meeting_invite(&self, message_id: i64) -> ApiResult<Option<MeetingInvite>> {
         let msg = self.cached(message_id).await?;
         let account_id = msg.summary.account_id.clone();
@@ -959,13 +960,18 @@ impl MailService {
         }))
     }
 
-    /// The meeting an email's text describes (a pasted Zoom invitation), when
-    /// it gives a time.  Read from the cached body.
+    /// The meeting an email's text describes (a pasted Zoom invitation) or
+    /// suggests, when it gives a time.  Read from the cached body.
     async fn text_invite(&self, msg: &CachedMessage) -> ApiResult<Option<MeetingInvite>> {
         let Some(body) = self.store.cached_body(msg.summary.id).await? else { return Ok(None) };
-        let Some(found) = meeting_text::find(&meeting_text::body_text(&body), sent_at(msg)) else { return Ok(None) };
-        let (Some(start), Some(end)) = (found.start, found.end) else { return Ok(None) };
-        let title = found.title.clone().unwrap_or_else(|| meeting_title(&msg.summary.subject, found.service));
+        let account = self.account(&msg.summary.account_id).await?;
+        let found = self.text_event(&meeting_text::body_text(&body), msg, &account.email).await;
+        let Some((start, end)) = found.time else { return Ok(None) };
+        // Suggestions are for a time that's still ahead, from a person (you included).
+        if found.suggested && (start <= chrono::Utc::now() || is_automatic(&msg.summary.from_address)) {
+            return Ok(None);
+        }
+        let title = found.title;
         let event = crate::calendar::RemoteEvent {
             remote_id: String::new(),
             change_key: None,
@@ -976,7 +982,7 @@ impl MailService {
             start,
             end,
             all_day: false,
-            time_zone: found.time_zone.clone(),
+            time_zone: found.time_zone,
             show_as: ShowAs::Busy,
             sensitivity: crate::calendar::Sensitivity::Normal,
             categories: Vec::new(),
@@ -985,7 +991,7 @@ impl MailService {
             attendees: Vec::new(),
             my_response: ResponseStatus::None,
             reminder_minutes: None,
-            online_url: Some(found.join_url.clone()),
+            online_url: found.join_url,
             is_cancelled: false,
             preview: String::new(),
             has_attachments: false,
@@ -998,9 +1004,90 @@ impl MailService {
             event: Some(event),
             series: false,
             in_calendar,
-            source: InviteSource::Text,
-            service: Some(found.service.to_string()),
+            source: match (found.suggested, found.answered) {
+                (_, true) => InviteSource::Answered,
+                (true, _) => InviteSource::Suggested,
+                _ => InviteSource::Text,
+            },
+            service: found.service.map(str::to_string),
         }))
+    }
+
+    /// The event an email's text makes; a reply is read with the email it
+    /// answers ("Sounds good", "How about 4pm instead?").
+    async fn text_event(&self, text: &str, msg: &CachedMessage, me: &str) -> TextEvent {
+        let mut found = TextEvent::read(text, msg, me);
+        let subject = msg.summary.subject.trim().to_ascii_lowercase();
+        let forwarded = subject.starts_with("fw:") || subject.starts_with("fwd:") || meeting_text::forwards(text);
+        // Suggestions are at most a year ahead: none is left in older mail.
+        let old = sent_at(msg) < chrono::Utc::now() - chrono::Duration::days(366);
+        if (found.time.is_some() && !found.suggested) || forwarded || old || is_automatic(&msg.summary.from_address) {
+            return found;
+        }
+        // The email it answers, and further back while those name a time:
+        // "Sure" to "How about 4pm instead?" is about the day first proposed.
+        let mut chain: Vec<Answered> = Vec::new();
+        let mut next = self.answered(text, sent_at(msg), Some(msg)).await;
+        while let Some(a) = next.take() {
+            if chain.len() < 4 && meeting_text::names_a_time(&a.text) {
+                next = self.answered(&a.text, a.sent, a.msg.as_ref()).await;
+            }
+            chain.push(a);
+        }
+        // Only the email answered counts, not a time from further back.
+        let proposed = chain.iter().rev().fold(None, |proposed: Option<meeting_text::Suggestion>, a| {
+            match proposed.and_then(|p| meeting_text::suggest_in_reply(&a.text, a.sent, &p)) {
+                Some((own, false)) => Some(own),
+                _ => meeting_text::suggest(&a.text, a.sent),
+            }
+        });
+        if let Some((s, answered)) = proposed.and_then(|p| meeting_text::suggest_in_reply(text, sent_at(msg), &p)) {
+            if !answered || s.start > chrono::Utc::now() {
+                found.suggest(s, msg, me);
+                found.answered = answered;
+            }
+        }
+        found
+    }
+
+    /// The email a reply answers: the newest one in the conversation that
+    /// it quotes, else what it quotes, else the newest from someone else.
+    /// `msg`: the reply, when it's a cached one.
+    async fn answered(&self, text: &str, sent: chrono::DateTime<chrono::Utc>, msg: Option<&CachedMessage>) -> Option<Answered> {
+        let quoted = || meeting_text::quoted(text, sent).map(|(text, sent)| Answered { text, sent, msg: None });
+        let Some(msg) = msg else { return quoted() };
+        let m = &msg.summary;
+        let conversation = match m.conversation_id.as_deref() {
+            Some(id) => self.store.conversation(&m.account_id, id).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let earlier: Vec<CachedMessage> = conversation
+            .into_iter()
+            // Not itself, or its copy in another folder.
+            .filter(|c| c.id != m.id && (c.internet_message_id.is_none() || c.internet_message_id != m.internet_message_id))
+            .map(|summary| CachedMessage { summary, remote_id: String::new() })
+            .filter(|c| sent_at(c) < sent)
+            .collect();
+        let answered = match earlier.iter().find(|c| meeting_text::quotes(text, &c.summary.preview)) {
+            Some(c) => c,
+            None => match quoted() {
+                Some(quoted) => return Some(quoted),
+                None => earlier.iter().find(|c| !c.summary.from_address.trim().eq_ignore_ascii_case(m.from_address.trim()))?,
+            },
+        };
+        // Its text is in the quote: no need to download it.
+        if self.store.cached_body(answered.summary.id).await.ok().flatten().is_none() {
+            if let Some(quoted) = quoted() {
+                return Some(Answered { sent: sent_at(answered), ..quoted });
+            }
+        }
+        match self.message_body(answered.summary.id).await {
+            Ok(body) => Some(Answered { text: meeting_text::body_text(&body), sent: sent_at(answered), msg: Some(answered.clone()) }),
+            Err(e) => {
+                tracing::debug!(error = %e.message, "couldn't read the email a reply answers");
+                quoted()
+            }
+        }
     }
 
     /// An event in your calendars like `e`: the same start, and its title or
@@ -1019,8 +1106,8 @@ impl MailService {
     }
 
     /// A new event made from an email (Add to calendar): the event in its
-    /// calendar file, else the meeting its text describes, else its subject
-    /// and text.  `calendar_id` is empty, and `start` / `end` too when the
+    /// calendar file, else the meeting its text describes or suggests, else its
+    /// subject and text.  `calendar_id` is empty, and `start` / `end` too when the
     /// email gives no time.  Nobody is invited.
     pub async fn event_from_message(&self, message_id: i64) -> ApiResult<EventInput> {
         let msg = self.cached(message_id).await?;
@@ -1032,11 +1119,11 @@ impl MailService {
             }
         }
         let text = meeting_text::body_text(&self.message_body(message_id).await?);
-        let found = meeting_text::find(&text, sent_at(&msg));
+        let found = self.text_event(&text, &msg, &account.email).await;
         let mut input = EventInput {
             calendar_id:      String::new(),
-            title:            meeting_title(&msg.summary.subject, found.as_ref().map_or("", |m| m.service)),
-            location:         String::new(),
+            title:            found.title,
+            location:         found.join_url.unwrap_or_default(),
             start:            String::new(),
             end:              String::new(),
             all_day:          false,
@@ -1050,16 +1137,10 @@ impl MailService {
             attendees:        None,
             online_meeting:   None,
         };
-        if let Some(m) = found {
-            if let Some(title) = m.title {
-                input.title = title;
-            }
-            input.location = m.join_url;
-            if let (Some(start), Some(end)) = (m.start, m.end) {
-                input.start = crate::store::utc_text(start);
-                input.end = crate::store::utc_text(end);
-                input.time_zone = m.time_zone;
-            }
+        if let Some((start, end)) = found.time {
+            input.start = crate::store::utc_text(start);
+            input.end = crate::store::utc_text(end);
+            input.time_zone = found.time_zone;
         }
         Ok(input)
     }
@@ -1731,13 +1812,11 @@ impl MailService {
         }))
     }
 
-    /// Settings → account → Phishing reports: the address (or addresses)
-    /// phishing reports are also forwarded to.
     /// How new mail in `account_id` is announced (Settings → Notifications),
     /// or `None` when it isn't: turned off everywhere or for this account.
-    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<NoticeContent>> {
+    pub async fn new_mail_notice(&self, account_id: &str) -> ApiResult<Option<MailNotice>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
-        Ok(notice_content(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
+        Ok(mail_notice(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
     }
 
     /// Whether new mail in `account_id` counts toward the tray icon's dot
@@ -1748,6 +1827,8 @@ impl MailService {
         Ok(account_notifies(settings.as_ref().unwrap_or(&serde_json::Value::Null), account_id))
     }
 
+    /// Settings → account → Phishing reports: the address (or addresses)
+    /// phishing reports are also forwarded to.
     async fn phishing_report_address(&self, account_id: &str) -> ApiResult<Option<String>> {
         let settings = self.store.pref(PREF_SETTINGS).await?;
         let Some(to) = settings.as_ref().and_then(|s| report_address(s, account_id)) else { return Ok(None) };
@@ -2404,18 +2485,37 @@ pub enum NoticeContent {
     Count,
 }
 
-/// `general.notifyNewMail`, `general.notificationPreview` and
-/// `accounts.<id>.notify` in the settings blob (on unless turned off).
-fn notice_content(settings: &serde_json::Value, account_id: &str) -> Option<NoticeContent> {
+/// How to handle arrivals on desktops that can detect an absent user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayNotifications {
+    Summary,
+    Skip,
+    Usual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailNotice {
+    pub content: NoticeContent,
+    pub away:    AwayNotifications,
+}
+
+/// Global new-mail settings and the account's opt-out.
+fn mail_notice(settings: &serde_json::Value, account_id: &str) -> Option<MailNotice> {
     let on = settings.pointer("/general/notifyNewMail").and_then(serde_json::Value::as_bool).unwrap_or(true);
     if !on || !account_notifies(settings, account_id) {
         return None;
     }
-    Some(match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
+    let content = match settings.pointer("/general/notificationPreview").and_then(serde_json::Value::as_str) {
         Some("subject") => NoticeContent::Subject,
         Some("count") => NoticeContent::Count,
         _ => NoticeContent::Full,
-    })
+    };
+    let away = match settings.pointer("/general/awayNotifications").and_then(serde_json::Value::as_str) {
+        Some("skip") => AwayNotifications::Skip,
+        Some("usual") => AwayNotifications::Usual,
+        _ => AwayNotifications::Summary,
+    };
+    Some(MailNotice { content, away })
 }
 
 /// `accounts.<id>.notify` in the settings blob (on unless turned off).
@@ -2426,20 +2526,24 @@ fn account_notifies(settings: &serde_json::Value, account_id: &str) -> bool {
 
 #[cfg(test)]
 mod notice_tests {
-    use super::{account_notifies, notice_content, NoticeContent};
+    use super::{account_notifies, mail_notice, AwayNotifications, MailNotice, NoticeContent};
     use serde_json::json;
 
     #[test]
     fn reads_the_settings_blob() {
-        assert_eq!(notice_content(&json!({}), "a"), Some(NoticeContent::Full), "on by default");
-        assert_eq!(notice_content(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
+        let default = MailNotice { content: NoticeContent::Full, away: AwayNotifications::Summary };
+        assert_eq!(mail_notice(&json!({}), "a"), Some(default), "on by default");
+        assert_eq!(mail_notice(&json!({ "general": { "notifyNewMail": false } }), "a"), None);
         let blob = json!({
-            "general": { "notificationPreview": "count" },
+            "general": { "notificationPreview": "count", "awayNotifications": "skip" },
             "accounts": { "a": { "notify": false }, "b": { "signature": "" } },
         });
-        assert_eq!(notice_content(&blob, "a"), None, "turned off for this account");
-        assert_eq!(notice_content(&blob, "b"), Some(NoticeContent::Count));
-        assert_eq!(notice_content(&blob, "c"), Some(NoticeContent::Count), "accounts without settings");
+        let skip = MailNotice { content: NoticeContent::Count, away: AwayNotifications::Skip };
+        assert_eq!(mail_notice(&blob, "a"), None, "turned off for this account");
+        assert_eq!(mail_notice(&blob, "b"), Some(skip));
+        assert_eq!(mail_notice(&blob, "c"), Some(skip), "accounts without settings");
+        let usual = json!({ "general": { "awayNotifications": "usual" } });
+        assert_eq!(mail_notice(&usual, "b"), Some(MailNotice { away: AwayNotifications::Usual, ..default }));
 
         // The tray dot follows the account's switch, not the notifications'.
         let off = json!({ "general": { "notifyNewMail": false }, "accounts": { "a": { "notify": false } } });
@@ -2490,6 +2594,71 @@ fn already_added(email: &str, provider: crate::account::ProviderKind) -> ApiErro
 /// When an email was sent (now when its date can't be read).
 fn sent_at(msg: &CachedMessage) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(&msg.summary.date).map_or_else(|_| chrono::Utc::now(), |t| t.to_utc())
+}
+
+/// An email that a reply answers.
+struct Answered {
+    text: String,
+    sent: chrono::DateTime<chrono::Utc>,
+    /// `None`: only known from the reply's quote.
+    msg:  Option<CachedMessage>,
+}
+
+/// The event an email's text makes.
+struct TextEvent {
+    title:     String,
+    /// A join link in the text, and the service it's for.
+    join_url:  Option<String>,
+    service:   Option<&'static str>,
+    time:      Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    time_zone: Option<String>,
+    /// The time is one someone suggests, not a meeting's details.
+    suggested: bool,
+    /// Suggested in the email this one answers.
+    answered:  bool,
+}
+
+impl TextEvent {
+    /// Meeting details with a join link; without a time there, one the text suggests.
+    /// `me`: the account's address.
+    fn read(text: &str, msg: &CachedMessage, me: &str) -> Self {
+        let sent = sent_at(msg);
+        let details = meeting_text::find(text, sent);
+        let service = details.as_ref().map(|m| m.service);
+        let (topic, join_url, time, time_zone) = match details {
+            Some(m) => (m.title, Some(m.join_url), m.start.zip(m.end), m.time_zone),
+            None => (None, None, None, None),
+        };
+        let suggestion = if time.is_none() { meeting_text::suggest(text, sent) } else { None };
+        let title = topic.unwrap_or_else(|| meeting_title(&msg.summary.subject, service.unwrap_or_default()));
+        let mut event = Self { title, join_url, service, time, time_zone, suggested: false, answered: false };
+        if let Some(s) = suggestion {
+            event.suggest(s, msg, me);
+        }
+        event
+    }
+
+    /// Take a suggested time.
+    fn suggest(&mut self, s: meeting_text::Suggestion, msg: &CachedMessage, me: &str) {
+        self.time = Some((s.start, s.end));
+        self.time_zone = s.time_zone;
+        self.suggested = true;
+        if self.title.is_empty() {
+            let from = &msg.summary;
+            self.title = if from.from_address.trim().eq_ignore_ascii_case(me) {
+                "Meeting".to_string()
+            } else {
+                format!("Meeting with {}", if from.from_name.trim().is_empty() { &from.from_address } else { &from.from_name })
+            };
+        }
+    }
+}
+
+/// An address nobody writes from ("no-reply@…").
+fn is_automatic(address: &str) -> bool {
+    let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    let name = name.to_ascii_lowercase();
+    ["noreply", "donotreply", "mailerdaemon"].iter().any(|n| name.contains(n))
 }
 
 /// An event's title from an email's subject, without its reply and forward

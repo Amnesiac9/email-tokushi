@@ -113,12 +113,12 @@ export function stepAnchor(view: CalendarView, anchor: Date, by: 1 | -1): Date {
 }
 
 /** Start of an event in local time (all-day: midnight of its date). */
-export function eventStart(e: CalendarEvent): Date {
+export function eventStart(e: Pick<CalendarEvent, 'start' | 'all_day'>): Date {
   return e.all_day ? floatingDate(e.start) : new Date(e.start);
 }
 
 /** End (exclusive) of an event in local time. */
-export function eventEnd(e: CalendarEvent): Date {
+export function eventEnd(e: Pick<CalendarEvent, 'end' | 'all_day'>): Date {
   return e.all_day ? floatingDate(e.end) : new Date(e.end);
 }
 
@@ -161,6 +161,13 @@ export function viewTitle(view: CalendarView, days: Date[], anchor: Date): strin
     return `${first.toLocaleDateString([], f)} – ${last.toLocaleDateString([], f)}, ${last.getFullYear()}`;
   }
   return `${first.toLocaleDateString([], { month: 'long', day: 'numeric' })} – ${last.getDate()}, ${last.getFullYear()}`;
+}
+
+/** "today at 1:00 PM", "tomorrow at …", "Thu, Dec 31 at …": when a suggested meeting would be. */
+export function describeSoon(start: Date, today: Date): string {
+  const days = daysBetween(today, start);
+  const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : start.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  return `${day} at ${formatTime(start)}`;
 }
 
 /** "Tuesday, December 1" and the time range, for the event peek. */

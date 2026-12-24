@@ -374,6 +374,10 @@ pub enum InviteSource {
     File,
     /// Meeting details in the email's text (a pasted Zoom invitation).
     Text,
+    /// A time suggested in the email's text ("How about 1pm today?").
+    Suggested,
+    /// A time suggested in the email this one answers.
+    Answered,
 }
 
 /// What a meeting email (an invitation, a cancellation) is about.

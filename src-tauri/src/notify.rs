@@ -11,6 +11,9 @@ use tokushi_core::service::NoticeContent;
 
 use crate::{tray, AppState};
 
+#[cfg(any(windows, test))]
+pub(crate) mod away;
+
 /// Event asking the frontend to show a message (a notification was clicked).
 pub const OPEN_EVENT: &str = "app://open";
 
@@ -111,19 +114,23 @@ pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages
             Ok(false) => {}
             Err(e) => tracing::warn!(error = %e.message, "couldn't read the notification settings"),
         }
-        let content = match service.new_mail_notice(&account_id).await {
-            Ok(Some(content)) => content,
+        let settings = match service.new_mail_notice(&account_id).await {
+            Ok(Some(settings)) => settings,
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(error = %e.message, "couldn't read the notification settings");
                 return;
             }
         };
+        #[cfg(windows)]
+        if away::defer(settings.away, &account_id, &folder_id, &messages) {
+            return;
+        }
         let account = match service.accounts().await {
             Ok(accounts) => accounts.into_iter().find(|a| a.id == account_id).map(|a| a.email).unwrap_or_default(),
             Err(_) => String::new(),
         };
-        let notice = Notice::new(content, &account, &messages);
+        let notice = Notice::new(settings.content, &account, &messages);
         // Several at once: clicking opens the newest.
         let message_id = newest(&messages).map(|m| m.id);
         show(&app, notice, OpenRequest { account_id, folder_id, message_id, event_start: None });
@@ -133,8 +140,11 @@ pub fn new_mail(app: &AppHandle, account_id: String, folder_id: String, messages
 /// The most recently received message (by date; the later id on a tie or
 /// an unreadable date).
 fn newest(messages: &[NewMessage]) -> Option<&NewMessage> {
-    let received = |m: &NewMessage| chrono::DateTime::parse_from_rfc3339(&m.date).ok().map(|d| d.to_utc());
-    messages.iter().max_by(|a, b| received(a).cmp(&received(b)).then(a.id.cmp(&b.id)))
+    messages.iter().max_by_key(|m| received(m))
+}
+
+fn received(m: &NewMessage) -> (Option<chrono::DateTime<chrono::Utc>>, i64) {
+    (chrono::DateTime::parse_from_rfc3339(&m.date).ok().map(|d| d.to_utc()), m.id)
 }
 
 fn focused(app: &AppHandle) -> bool {

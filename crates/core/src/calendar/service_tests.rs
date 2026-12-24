@@ -690,6 +690,130 @@ async fn meetings_in_an_emails_text() {
     assert_eq!(input.body_html.as_deref(), Some("<div>See you there</div>"));
 }
 
+/// An email with this text, sent at `date`.
+async fn text_email(store: &Store, remote_id: &str, from: &str, date: chrono::DateTime<chrono::Utc>, text: &str) -> i64 {
+    let id = meeting_email(store, remote_id, "").await;
+    let msg = RemoteMessage {
+        remote_id: remote_id.into(),
+        subject: "Re: Roadmap".into(),
+        from_name: "Kim".into(),
+        from_address: from.into(),
+        date: date.to_rfc3339(),
+        flags: crate::types::Flags::default(),
+        has_attachments: false,
+        preview: String::new(),
+        internet_message_id: None,
+        categories: None,
+        conversation_id: None,
+        to: None,
+        cc: None,
+    };
+    store.upsert_remote("a", "inbox", &[msg]).await.unwrap();
+    let body = crate::types::MessageBody { html: None, text: Some(text.into()) };
+    store.cache_body(id, &body, &Default::default()).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn times_suggested_in_an_emails_text() {
+    let (service, _fake, store) = setup_with_store().await;
+    let now = chrono::Utc::now();
+    let text = "How about 1pm UTC tomorrow?";
+    let start = format!("{}T13:00:00Z", (now + chrono::Duration::days(1)).format("%Y-%m-%d"));
+    let id = text_email(&store, "1", "kim@other.example", now, text).await;
+
+    let invite = service.meeting_invite(id).await.unwrap().expect("a suggestion");
+    assert_eq!((invite.source, invite.service, invite.in_calendar), (InviteSource::Suggested, None, false));
+    let event = invite.event.unwrap();
+    assert_eq!((event.title.as_str(), event.start.as_str(), event.online_url), ("Roadmap", start.as_str(), None));
+
+    let input = service.event_from_message(id).await.unwrap();
+    assert_eq!((input.title.as_str(), input.start.as_str(), input.location.as_str()), ("Roadmap", start.as_str(), ""));
+    assert!(input.attendees.is_none(), "nobody is invited");
+    service.create_event("a", EventInput { calendar_id: "main".into(), ..input }).await.unwrap();
+    assert!(service.meeting_invite(id).await.unwrap().unwrap().in_calendar);
+
+    // One you sent too.
+    let id = text_email(&store, "2", "A@x.example", now, "How about 3pm UTC tomorrow?").await;
+    assert_eq!(service.meeting_invite(id).await.unwrap().unwrap().source, InviteSource::Suggested);
+    // An automatic one, and times gone by (whoever sent it): not suggested.
+    let old = now - chrono::Duration::days(7);
+    for (n, from, sent) in [("3", "no-reply@shop.example", now), ("4", "kim@other.example", old), ("6", "a@x.example", old)] {
+        let id = text_email(&store, n, from, sent, text).await;
+        assert!(service.meeting_invite(id).await.unwrap().is_none(), "{from}");
+    }
+    // With a join link too.
+    let id = text_email(&store, "5", "kim@other.example", now, "How about 2pm UTC tomorrow? https://zoom.us/j/5").await;
+    let invite = service.meeting_invite(id).await.unwrap().unwrap();
+    assert_eq!((invite.source, invite.service.as_deref()), (InviteSource::Suggested, Some("Zoom")));
+}
+
+#[tokio::test]
+async fn a_reply_is_read_with_the_email_it_answers() {
+    let (service, _fake, store) = setup_with_store().await;
+    let now = chrono::Utc::now();
+    let ago = |hours: i64| now - chrono::Duration::hours(hours);
+    // In the conversation "c", with its preview.
+    let email = async |n: &str, from: &str, sent: chrono::DateTime<chrono::Utc>, text: &str| {
+        let id = text_email(&store, n, from, sent, text).await;
+        let msg = RemoteMessage {
+            remote_id: n.into(),
+            subject: "Re: Roadmap".into(),
+            from_name: String::new(),
+            from_address: from.into(),
+            date: sent.to_rfc3339(),
+            flags: crate::types::Flags::default(),
+            has_attachments: false,
+            preview: text.replace('\n', " "),
+            internet_message_id: None,
+            categories: None,
+            conversation_id: Some("c".into()),
+            to: None,
+            cc: None,
+        };
+        store.upsert_remote("a", "inbox", &[msg]).await.unwrap();
+        id
+    };
+    let time = async |id: i64| {
+        let invite = service.meeting_invite(id).await.unwrap()?;
+        Some((invite.source, invite.event.unwrap().start))
+    };
+    // Days count from when the time was proposed, not from the reply.
+    let day = (ago(30) + chrono::Duration::days(3)).format("%Y-%m-%d");
+    let proposal = "How about 1pm UTC on ".to_string() + &(ago(30) + chrono::Duration::days(3)).format("%B %-d").to_string() + "?";
+    email("1", "a@x.example", ago(30), &proposal).await;
+    let yes = email("2", "kim@other.example", ago(5), "That works for me").await;
+    assert_eq!(time(yes).await, Some((InviteSource::Answered, format!("{day}T13:00:00Z"))));
+    assert_eq!(service.event_from_message(yes).await.unwrap().start, format!("{day}T13:00:00Z"));
+    let other = email("3", "kim@other.example", ago(4), "Sorry, could we do 4pm UTC?").await;
+    assert_eq!(time(other).await, Some((InviteSource::Suggested, format!("{day}T16:00:00Z"))));
+    // The latest one is what's answered, unless an older one is quoted.
+    let latest = email("4", "a@x.example", ago(3), "Sure").await;
+    assert_eq!(time(latest).await, Some((InviteSource::Answered, format!("{day}T16:00:00Z"))));
+    let quoting = format!("Fine by me\n\nOn Mon, someone wrote:\n> {proposal}");
+    let quoting = email("5", "lee@other.example", ago(2), &quoting).await;
+    assert_eq!(time(quoting).await, Some((InviteSource::Answered, format!("{day}T13:00:00Z"))));
+    // The email just before has no time.
+    let nothing = email("6", "kim@other.example", ago(1), "Great").await;
+    assert_eq!(time(nothing).await, None);
+
+    // Forwarded, not answered.
+    let forward = email("9", "kim@other.example", ago(1), &format!("FYI\n\n---------- Forwarded message ---------\nFrom: Alex <a@x.example>\nDate: Mon, Dec 21, 2026 at 9:00 AM\nSubject: Roadmap\n\n{proposal}")).await;
+    assert_eq!(time(forward).await, None);
+
+    // Not in the cache: from what it quotes.
+    let header = now.with_timezone(&chrono::Local).format("%a, %b %-d, %Y at %-I:%M %p");
+    let text = format!("Works for me!\n\nOn {header} Alex <a@x.example> wrote:\n\n> How about 1pm UTC on {}?\n", (now + chrono::Duration::days(2)).format("%B %-d"));
+    let id = text_email(&store, "7", "kim@other.example", now, &text).await;
+    let start = format!("{}T13:00:00Z", (now + chrono::Duration::days(2)).format("%Y-%m-%d"));
+    assert_eq!(time(id).await, Some((InviteSource::Answered, start)));
+
+    // A time gone by.
+    let text = "Sounds good\n\nFrom: Alex <a@x.example>\nSent: Tuesday, January 6, 2026 9:00 AM\nTo: Kim\nSubject: Roadmap\n\nHow about 1pm today?";
+    let id = text_email(&store, "8", "kim@other.example", now, text).await;
+    assert_eq!(time(id).await, None);
+}
+
 #[tokio::test]
 async fn calendar_files_are_imported_once() {
     let (service, fake) = setup().await;

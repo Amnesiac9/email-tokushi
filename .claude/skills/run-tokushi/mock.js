@@ -125,6 +125,14 @@
         <a href="https://us05web.zoom.us/j/81009647265?pwd=x">https://us05web.zoom.us/j/81009647265?pwd=x</a>
         Meeting ID: 810 0964 7265 Passcode: EP2z6Z</p><p>Best,<br>Alex</p></div>`,
     }),
+    // A time suggested in the text: the bar offers to schedule it.
+    msg('work', PRIYA, 'Roadmap for January', 12, 'Can we go over the roadmap before the break? How about 1pm tomorrow?', {
+      html: '<p>Hi Alex,</p><p>Can we go over the roadmap before the break? How about 1pm tomorrow?</p><p>Priya</p>',
+    }),
+    // The same in an email you sent (its recipients are invited).
+    msg('work', ME, 'Print proofs', 14, 'How about 1pm tomorrow?', { to_addresses: `${JUN.name} <${JUN.address}>, ${ME.name} <${ME.address}>` }),
+    // A reply to a time you suggested.
+    msg('work', JUN, 'Re: Paper samples', 13, 'That works for me!'),
     // A calendar file (.ics) attached: the bar offers Add to calendar, the file Import.
     msg('work', { name: 'Typeface Week', address: 'tickets@typeface.example' }, 'Your ticket: Type & Layout workshop', 30,
       'Thanks for booking. The event is attached, add it to your calendar.', { has_attachments: true }),
@@ -225,6 +233,11 @@
         title: 'Harbor & Pine kickoff', location: 'https://us05web.zoom.us/j/81009647265?pwd=x', start: iso(start),
         end: iso(new Date(start.getTime() + 3600_000)), body_html: `<div>${m.preview}</div>`,
       });
+    }
+    if (['Roadmap for January', 'Print proofs', 'Re: Paper samples'].includes(m?.subject)) {
+      const d = new Date(Date.now());
+      const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 13);
+      return eventInput({ title: m.subject.replace('Re: ', ''), start: iso(start), end: iso(new Date(start.getTime() + 1800_000)), body_html: m.html ?? `<div>${m.preview}</div>` });
     }
     return m?.subject.startsWith('Your ticket') ? workshop() : null;
   };
@@ -497,7 +510,7 @@
       if (toAdd) {
         const added = events.find(e => e.title === toAdd.title && Date.parse(e.start) === Date.parse(toAdd.start));
         const event = added ?? { ...ev('', toAdd.title, toAdd.start, toAdd.end), id: 0, online_url: toAdd.location || null };
-        return { kind: 'request', event, series: false, in_calendar: !!added, source: m.subject === 'Zoom link' ? 'text' : 'file',
+        return { kind: 'request', event, series: false, in_calendar: !!added, source: { 'Zoom link': 'text', 'Roadmap for January': 'suggested', 'Print proofs': 'suggested', 'Re: Paper samples': 'answered' }[m.subject] ?? 'file',
           service: m.subject === 'Zoom link' ? 'Zoom' : null };
       }
       if (!m?.subject.startsWith('Invitation:')) return null;
@@ -609,6 +622,8 @@
       }
       return [...langs].map(([language, bytes]) => ({ language, bytes }));
     },
+    // A few misspellings, for the editor's right-click menu.
+    check_spelling: ({ word }) => ({ teh: ['the', 'tea', 'ten'], recieve: ['receive', 'relieve'], tomorow: ['tomorrow'], zxqv: [] })[word.toLowerCase()] ?? null,
     delete_translation_language: ({ language }) => {
       for (const pair of [...downloadedPairs]) if (!language || pair.split('-').includes(language)) downloadedPairs.delete(pair);
       return null;

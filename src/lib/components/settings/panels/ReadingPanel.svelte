@@ -225,6 +225,26 @@
   </section>
 
   <section class="setting-group">
+    <h3 class="group-title">Meetings</h3>
+    <div class="setting-row">
+      <div class="setting-info">
+        <span class="setting-label">Suggest meetings</span>
+        <span class="setting-desc">When an email suggests a time, such as “How about 1pm today?”, a bar above it offers to schedule it. For emails in English, read on this computer.</span>
+      </div>
+      <div class="setting-control">
+        <label class="settings-toggle">
+          <input
+            type="checkbox"
+            checked={settingsStore.general.suggestMeetings}
+            onchange={(e) => settingsStore.setGeneral({ suggestMeetings: (e.target as HTMLInputElement).checked })}
+          />
+          <span class="settings-toggle-track"></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <section class="setting-group">
     <h3 class="group-title">Translation</h3>
     <p class="group-desc">Messages are translated on this computer with Firefox's translation models, so their text never leaves it. Each language's model (about 20–50 MB) is downloaded from Mozilla the first time it's needed.</p>
     <div class="setting-row">

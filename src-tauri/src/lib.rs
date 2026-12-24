@@ -12,6 +12,7 @@ mod notify;
 mod oauth;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod providers;
+mod spelling;
 mod tray;
 mod window_state;
 
@@ -130,6 +131,8 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             prepare_translation,
             list_translation_languages,
             delete_translation_language,
+            check_spelling,
+            add_to_dictionary,
             set_window_behavior,
             window_support,
             set_window_theme,
@@ -221,11 +224,14 @@ pub fn run() {
             let waiting = tauri::async_runtime::block_on(service.recover_outbox());
             let translations = tokushi_translate::Translations::new(app.path().app_data_dir()?.join("translations"));
             app.manage(AppState { service: service.clone(), flows: Default::default(), translations });
+            #[cfg(windows)]
+            notify::away::start(app.handle());
             tauri::async_runtime::spawn(async move {
                 service.start().await;
                 service.resume_outbox(waiting);
             });
             tray::setup(app);
+            spelling::setup(app);
 
             // Dev builds register the URL scheme at runtime; installers do it at install time.
             #[cfg(debug_assertions)]

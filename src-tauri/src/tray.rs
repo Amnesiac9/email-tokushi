@@ -55,11 +55,13 @@ pub struct WindowSupport {
     /// The app is told when its window is minimized.  GTK on Wayland never
     /// is, so minimizing to the tray can't work there.
     pub minimize_detected: bool,
+    /// The desktop reports when the user is away.
+    pub away_detection:    bool,
 }
 
 pub fn support(app: &AppHandle) -> WindowSupport {
     let tray = app.try_state::<WindowBehavior>().is_some_and(|b| b.tray.load(Ordering::Relaxed));
-    WindowSupport { tray, minimize_detected: minimize_detected() }
+    WindowSupport { tray, minimize_detected: minimize_detected(), away_detection: cfg!(windows) }
 }
 
 fn minimize_detected() -> bool {
@@ -228,6 +230,8 @@ pub fn mail_arrived(app: &AppHandle) {
 
 /// The window came to the front.
 fn seen(app: &AppHandle) {
+    #[cfg(windows)]
+    crate::notify::away::seen();
     update(app, |badge| badge.arrived = false);
 }
 
