@@ -229,6 +229,11 @@ export const commands = {
 	/**  Add a word to your own dictionary, shared with other apps. */
 	addToDictionary: (word: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("add_to_dictionary", { word }, options),
 	/**
+	 *  Show the print dialog for an email's print document.  False: the page
+	 *  prints it itself, from a frame (see `print.rs`).
+	 */
+	printDocument: (html: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("print_document", { html }, options),
+	/**
 	 *  Whether closing / minimizing the window hides it in the tray (Tokushi
 	 *  keeps running and syncing) instead of quitting / minimizing.
 	 */

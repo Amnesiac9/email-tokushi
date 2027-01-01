@@ -4,11 +4,11 @@
   import { searchStore } from '$lib/stores/search.svelte';
   import { draftStore } from '$lib/stores/draft.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { formatFullDate, senderName } from '$lib/messageHeader';
 
   let { message }: { message: MessageSummary } = $props();
 
-  const senderLabel = $derived(message.from_name && message.from_name.toLowerCase() !== message.from_address.toLowerCase()
-    ? message.from_name : message.from_address);
+  const senderLabel = $derived(senderName(message) ?? message.from_address);
 
   /** Clicking the sender: their mail (search), write to them, copy the address. */
   function senderMenu(e: MouseEvent) {
@@ -35,13 +35,6 @@
     if (uiStore.listCollapsed) uiStore.listCollapsed = false;
     searchStore.searchFor(text);
   }
-
-  function formatFullDate(iso: string): string {
-    return new Date(iso).toLocaleString([], {
-      weekday: 'short', month: 'short', day: 'numeric',
-      year: 'numeric', hour: '2-digit', minute: '2-digit',
-    });
-  }
 </script>
 
 <div class="message-header">
@@ -56,7 +49,7 @@
         onclick={senderMenu}
         oncontextmenu={senderMenu}
       >
-        {#if message.from_name && message.from_name.toLowerCase() !== message.from_address.toLowerCase()}
+        {#if senderName(message)}
           <strong style="font-weight:var(--weight-medium)">{message.from_name}</strong>
           <span style="color:var(--text-tertiary)"> &lt;{message.from_address}&gt;</span>
         {:else}

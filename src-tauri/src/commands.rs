@@ -19,7 +19,7 @@ use tokushi_core::events::{CoreEvent, EventSink};
 use tokushi_core::ApiError;
 use tokushi_translate::{DownloadedLanguage, TranslationFiles};
 
-use crate::{dropped, events, files, oauth, spelling, tray, AppState};
+use crate::{dropped, events, files, oauth, print, spelling, tray, AppState};
 
 type Res<T> = Result<T, ApiError>;
 
@@ -825,6 +825,14 @@ pub fn set_ui_scale(app: AppHandle, scale: f64) {
             tracing::warn!(error = %e, "couldn't set the interface size");
         }
     }
+}
+
+/// Show the print dialog for an email's print document.  False: the page
+/// prints it itself, from a frame (see `print.rs`).
+#[tauri::command]
+#[specta::specta]
+pub fn print_document(window: tauri::WebviewWindow, html: String) -> Result<bool, ApiError> {
+    print::print(&window, html).map_err(|e| ApiError::invalid(e.to_string()))
 }
 
 /// Unread Inbox mail in the accounts that notify, and when the tray icon
