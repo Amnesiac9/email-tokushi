@@ -4,7 +4,7 @@
 import type { IconName } from '$lib/components/ui/icons';
 
 export type ViewerActionId =
-  | 'reply' | 'replyAll' | 'forward' | 'markUnread' | 'flag' | 'pin' | 'tag' | 'addToCalendar' | 'report' | 'delete';
+  | 'reply' | 'replyAll' | 'forward' | 'markUnread' | 'flag' | 'pin' | 'tag' | 'addToCalendar' | 'print' | 'report' | 'delete';
 
 export interface ViewerAction {
   id:    ViewerActionId;
@@ -26,6 +26,7 @@ export const VIEWER_ACTIONS: ViewerAction[] = [
   { id: 'pin',        label: 'Pin',         icon: 'pin' },
   { id: 'tag',        label: 'Tag',         icon: 'tag' },
   { id: 'addToCalendar', label: 'Add to calendar', icon: 'calendar', more: true },
+  { id: 'print',      label: 'Print',       icon: 'printer', more: true },
   { id: 'report',     label: 'Report',      icon: 'shield' },
   { id: 'delete',     label: 'Delete',      icon: 'trash' },
 ];

@@ -3,6 +3,7 @@
   import { settingsStore, UI_SCALES } from '$lib/stores/settings.svelte';
   import { folderStore } from '$lib/stores/folders.svelte';
   import { api } from '$lib/api';
+  import { printOpenMessage } from '$lib/print';
   import { DEFAULT_THEME } from '$lib/themes';
 
   // What closing / minimizing the window does (the backend handles the window).
@@ -39,7 +40,8 @@
 
   /**
    * Ctrl+Q quits, even when closing the window only hides it in the tray.
-   * Ctrl+= / Ctrl+- / Ctrl+0 change the interface size.
+   * Ctrl+= / Ctrl+- / Ctrl+0 change the interface size.  Ctrl+P prints the
+   * open email, and never the window, which the webview would (WebView2).
    */
   function onKeydown(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -47,6 +49,9 @@
     if (!e.shiftKey && key === 'q') {
       e.preventDefault();
       api.quitApp().catch(err => console.error('Failed to quit:', err));
+    } else if (key === 'p') {
+      e.preventDefault();
+      if (!e.repeat) printOpenMessage();
     } else if (key === '=' || key === '+') {
       e.preventDefault();
       stepScale(1);
