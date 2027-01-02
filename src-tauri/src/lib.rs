@@ -2,6 +2,7 @@
 //! `crates/core` (see docs/PLAN.md); this crate only adapts it.
 
 mod commands;
+mod context_menu;
 #[cfg(feature = "demo")]
 mod demo;
 mod dropped;
@@ -10,6 +11,7 @@ mod loopback;
 mod events;
 mod notify;
 mod oauth;
+mod print;
 #[cfg_attr(feature = "demo", allow(dead_code))]
 mod providers;
 mod spelling;
@@ -133,6 +135,7 @@ fn specta() -> tauri_specta::Builder<tauri::Wry> {
             delete_translation_language,
             check_spelling,
             add_to_dictionary,
+            print_document,
             set_window_behavior,
             window_support,
             set_window_theme,
@@ -232,6 +235,7 @@ pub fn run() {
             });
             tray::setup(app);
             spelling::setup(app);
+            context_menu::setup(app);
 
             // Dev builds register the URL scheme at runtime; installers do it at install time.
             #[cfg(debug_assertions)]

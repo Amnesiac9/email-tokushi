@@ -1,5 +1,5 @@
 // Preparing email HTML for display in a sandboxed frame (message viewer,
-// quoted original under a reply).
+// quoted original under a reply, printing).
 //
 // Email is untrusted.  Three layers keep it inert:
 //  1. `cleanEmail` parses it (DOMParser runs nothing) and removes scripts,
@@ -131,6 +131,36 @@ function remoteContent(doc: Document): { any: boolean; images: boolean } {
   return { any, images };
 }
 
+// ── Light or dark ────────────────────────────────────────────────────────────
+
+const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*(?::\s*([a-z-]+)\s*)?\)/gi;
+
+/**
+ * Settle the email's own light / dark styles (`prefers-color-scheme`, and
+ * pictures that come in both) on how it's shown here.  The webview would
+ * answer with the system's theme, which the reading pane needn't follow.
+ * Returns whether the email's styles have a dark version.
+ */
+function settleColorScheme(doc: Document, dark: boolean): boolean {
+  let ownDark = false;
+  const settle = (query: string) => query.replace(SCHEME_QUERY, (_match, scheme?: string) => {
+    const wanted = scheme?.toLowerCase();
+    // Always true, or never.
+    return !wanted || wanted === (dark ? 'dark' : 'light') ? '(min-width: 0px)' : '(min-width: 999999px)';
+  });
+  for (const style of doc.querySelectorAll('style')) {
+    const css = style.textContent ?? '';
+    const settled = settle(css);
+    if (settled === css) continue;
+    if (/prefers-color-scheme\s*:\s*dark/i.test(css)) ownDark = true;
+    style.textContent = settled;
+  }
+  for (const el of doc.querySelectorAll('[media]')) {
+    el.setAttribute('media', settle(el.getAttribute('media') ?? ''));
+  }
+  return ownDark;
+}
+
 // ── What runs inside the frame (Tokushi's own scripts only) ─────────────────
 
 // Runs inside every email (see EmailWebView):
@@ -139,7 +169,7 @@ function remoteContent(doc: Document): { any: boolean; images: boolean } {
 //  - "hover" on pointer movement or wheel, so the app can give the frame
 //    keyboard focus (WebKitGTK only scrolls a focused frame), even when the
 //    frame appeared under a pointer that never "entered" it;
-//  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F) pressed while it has focus;
+//  - app shortcuts (Delete, Esc, Ctrl+Z, Ctrl+F, Ctrl+P) pressed while it has focus;
 //  - link clicks (the sandboxed frame can't navigate; the app opens them),
 //    and the link under the pointer, so its real address can be shown;
 //  - whether the email is wider than the frame.  It's shrunk to fit unless
@@ -165,6 +195,7 @@ const FRAME_BRIDGE = `(function () {
     if (!e.isTrusted) return;
     var k = (e.key || '').toLowerCase(), mod = e.ctrlKey || e.metaKey;
     var app = e.key === 'Delete' || e.key === 'Escape'
+      || (mod && !e.altKey && k === 'p')
       || (mod && !e.shiftKey && !e.altKey && (k === 'z' || k === 'f' || k === ',' || k === '.'));
     if (!app) return;
     e.preventDefault();
@@ -364,9 +395,16 @@ export interface EmailFrameOptions {
   palette?:       EmailDarkPalette;
 }
 
+/** The document as HTML, keeping standards / quirks mode as the email had it. */
+function serialize(doc: Document): string {
+  const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '';
+  return doctype + doc.documentElement.outerHTML;
+}
+
 /** A frame document: cleaned email, policy, theme, and Tokushi's scripts. */
 function frameDocument(doc: Document, opts: EmailFrameOptions): string {
   const n = nonce();
+  const ownDark = settleColorScheme(doc, opts.dark);
   const head = doc.head;
   const add = (html: string) => head.insertAdjacentHTML('beforeend', html);
   const first = doc.createElement('meta');
@@ -385,7 +423,7 @@ function frameDocument(doc: Document, opts: EmailFrameOptions): string {
     add('<meta name="color-scheme" content="dark">');
     add(`<style id="__tokushi_reset">${LAYOUT_RESET}</style>`);
     add(`<style id="__tokushi_dark_base">html, body { background: ${p.bg} !important; color: ${p.fg} !important; }</style>`);
-    script('__tokushi_theme', `window.__tokushiTheme = ${JSON.stringify(p)};`);
+    script('__tokushi_theme', `window.__tokushiTheme = ${JSON.stringify(p)}; window.__tokushiOwnDark = ${ownDark};`);
     script('__tokushi_dark_reader', darkReaderScript);
   } else {
     add('<meta name="color-scheme" content="light only">');
@@ -393,9 +431,7 @@ function frameDocument(doc: Document, opts: EmailFrameOptions): string {
   }
   script('__tokushi_bridge', FRAME_BRIDGE);
   if (opts.extraScript) script('__tokushi_extra', opts.extraScript);
-  // Keep standards / quirks mode as the email had it.
-  const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '';
-  return doctype + doc.documentElement.outerHTML;
+  return serialize(doc);
 }
 
 export function applyCidMap(html: string, images: Record<string, string>): string {
@@ -422,17 +458,115 @@ function textDocument(text: string): string {
   return '<html><body style="font-family:system-ui;line-height:1.6;color:#1a1a1a">' + escaped + '</body></html>';
 }
 
+type Body = { html?: string | null; text?: string | null };
+
+/** The body's HTML with its inline images, or its plain text as HTML. */
+function bodyHtml(body: Body, images: Record<string, string>): string | null {
+  if (body.html != null && body.html.length > 0) return applyCidMap(body.html, images);
+  return body.text != null ? textDocument(body.text) : null;
+}
+
 /** An email body (HTML, or plain text) as a full, safe document for a frame. */
-export function emailDocument(
-  body: { html?: string | null; text?: string | null },
-  images: Record<string, string>,
-  opts: EmailFrameOptions,
-): EmailFrame | null {
-  let raw: string;
-  if (body.html != null && body.html.length > 0) raw = applyCidMap(body.html, images);
-  else if (body.text != null) raw = textDocument(body.text);
-  else return null;
+export function emailDocument(body: Body, images: Record<string, string>, opts: EmailFrameOptions): EmailFrame | null {
+  const raw = bodyHtml(body, images);
+  if (raw === null) return null;
   const doc = cleanEmail(raw);
   const remote = remoteContent(doc);
   return { hasRemote: remote.any, remoteImages: remote.images, html: frameDocument(doc, opts) };
+}
+
+// ── Printing ─────────────────────────────────────────────────────────────────
+
+// Nothing may be cut off at the frame's or the first page's edge: an email
+// wider than the paper is scaled down by the print engine.
+const PRINT_RESET = [
+  ':root { color-scheme: light !important; }',
+  'html { padding: 0 !important; }',
+  'html, body { min-height: 0 !important; max-height: none !important; overflow: visible !important; }',
+  // White, or the body's background would fill the whole sheet.
+  'html { height: auto !important; background: #fff !important; }',
+  // Not `auto`: in quirks mode that makes the body a page tall, which
+  // pushes it to a page after the header (a flex body adds a blank one).
+  'body { display: block !important; height: fit-content !important; }',
+  'img { max-width: 100%; break-inside: avoid; }',
+  'a { overflow-wrap: break-word; }',
+  'pre, code { white-space: pre-wrap; word-break: break-word; }',
+  'table { max-width: 100%; }',
+].join('\n');
+
+const PRINT_HEADER_CSS = `
+  header { margin: 0 8px 8px; padding-bottom: 10px; border-bottom: 1px solid #999;
+    font: 10pt/1.45 system-ui, sans-serif; color: #000; }
+  h1 { margin: 0 0 8px; font-size: 15pt; line-height: 1.25; }
+  div { display: flex; }
+  b { flex: 0 0 90px; font-weight: 600; }
+  span, h1 { min-width: 0; overflow-wrap: anywhere; }
+`;
+
+// Puts the header out of reach of the email's styles (a shadow root, above
+// the body), then prints once images and styles are in.  Ones that take too
+// long are left out.
+const PRINT_SCRIPT = `(function () {
+  var done = false;
+  function print() {
+    if (done) return;
+    done = true;
+    window.print();
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    var host = document.body.firstElementChild;
+    var root = host.attachShadow({ mode: 'open' });
+    while (host.firstChild) root.appendChild(host.firstChild);
+    document.documentElement.insertBefore(host, document.body);
+  });
+  window.addEventListener('load', function () { setTimeout(print, 0); });
+  setTimeout(function () {
+    if (done) return;
+    window.stop();
+    print();
+  }, 10000);
+})();`;
+
+export interface PrintHeader {
+  subject: string;
+  /** Label and value; rows without a value are left out. */
+  rows:    [label: string, value: string][];
+}
+
+/** An email to print: its header, then its content in its light colours.  The document prints itself. */
+export function printDocument(body: Body, images: Record<string, string>, header: PrintHeader, remote: boolean): string {
+  const doc = cleanEmail(bodyHtml(body, images) ?? textDocument(''));
+  settleColorScheme(doc, false);
+  // Images below the frame's edge would otherwise never load.
+  doc.querySelectorAll('[loading]').forEach(el => el.removeAttribute('loading'));
+  const make = (tag: string, text = '') => {
+    const el = doc.createElement(tag);
+    el.textContent = text;
+    return el;
+  };
+
+  const host = make('div');
+  host.setAttribute('style', 'all: initial !important; display: block !important; background: #fff !important');
+  const top = make('header');
+  top.append(make('h1', header.subject));
+  for (const [label, value] of header.rows) {
+    if (!value) continue;
+    const row = make('div');
+    row.append(make('b', label), make('span', value));
+    top.append(row);
+  }
+  host.append(make('style', PRINT_HEADER_CSS), top);
+  doc.body.prepend(host);
+
+  // The print job's name, and the suggested name when saving as PDF.
+  doc.title = header.subject;
+  const n = nonce();
+  const policy = make('meta');
+  policy.setAttribute('http-equiv', 'Content-Security-Policy');
+  policy.setAttribute('content', contentPolicy(n, remote));
+  doc.head.prepend(policy);
+  const script = make('script', PRINT_SCRIPT);
+  script.setAttribute('nonce', n);
+  doc.head.append(make('style', PRINT_RESET), script);
+  return serialize(doc);
 }

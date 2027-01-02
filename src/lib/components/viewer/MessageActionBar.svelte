@@ -76,6 +76,7 @@
           label: actionLabel(a.id, message),
           icon: a.icon,
           danger: a.id === 'delete',
+          hint: a.id === 'print' ? 'Ctrl+P' : undefined,
           action: () => run(a.id, moreBtn),
         }]);
     items.push(
@@ -111,7 +112,7 @@
       class:on={isOn(action.id)}
       class:danger={action.id === 'delete'}
       class:draft={action.id === 'reply' && !!replyDraft}
-      title={action.id === 'delete' ? 'Delete (Del)' : label}
+      title={action.id === 'delete' ? 'Delete (Del)' : action.id === 'print' ? 'Print (Ctrl+P)' : label}
       aria-label={label}
       onclick={(e) => run(action.id, e.currentTarget)}
     >

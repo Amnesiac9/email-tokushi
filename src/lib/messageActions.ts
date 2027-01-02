@@ -9,6 +9,7 @@ import { draftStore } from '$lib/stores/draft.svelte';
 import { folderStore } from '$lib/stores/folders.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { eventEditor } from '$lib/stores/eventEditor.svelte';
+import { printMessage } from '$lib/print';
 import type { MenuItem } from '$lib/stores/contextMenu.svelte';
 
 export type RespondMode = 'reply' | 'replyAll' | 'forward';
@@ -73,6 +74,7 @@ export function runAction(id: Exclude<ViewerActionId, 'tag' | 'report'>, m: Mess
     case 'flag':       return toggleFlag(m);
     case 'pin':        return messageFlagsStore.togglePin(m.id);
     case 'addToCalendar': return eventEditor.addFromMessage(m);
+    case 'print':      return printMessage(m);
     case 'delete':     return messageStore.remove(m.id);
   }
 }
