@@ -1,10 +1,27 @@
+// Shows an email on the app's dark background, the way Outlook on the web
+// does: a colour is changed only when it wouldn't be readable there, and then
+// only its lightness, in CIELAB, so a blue stays as blue as it was.
+//
+//  - Text is compared with the dark background, and moves to the light side
+//    when its contrast is under 4.5.
+//  - A background is compared with the text on it, and moves to the dark side
+//    when that would be hard to read (white becomes the app's background).
+//  - Everything that already works on dark is left alone: an email's own
+//    dark styles (emailHtml.ts turns them on), buttons, coloured bars.
+//
+// The colours compared are the ones in effect (computed), never the `style`
+// attribute's: an email's dark styles override that one.
 (function () {
   'use strict';
 
-  // Colours of the app's colour theme (set by emailHtml.ts before this runs).
+  // Colours of the app's colour theme (set by emailHtml.ts before this runs),
+  // and whether the email has dark styles of its own.
   const theme = window.__tokushiTheme || { bg: '#1a1c1e', fg: '#e8e3dc', link: '#c8a882', visited: '#b89468' };
+  const ownDarkStyles = window.__tokushiOwnDark === true;
 
-  // Inject a baseline dark style immediately — prevents any flash
+  // Inject a baseline dark style immediately: prevents any flash.  Links get
+  // the theme's colour unless the email says otherwise (`:where` loses to
+  // any rule of its own).
   const baseStyle = document.createElement('style');
   baseStyle.id = '__tokushi_dark';
   baseStyle.textContent = `
@@ -13,181 +30,177 @@
       background: ${theme.bg} !important;
       color: ${theme.fg} !important;
     }
-    * { border-color: rgba(255,255,255,0.08) !important; }
-    a { color: ${theme.link} !important; }
-    a:visited { color: ${theme.visited} !important; }
+    :where(a[href]) { color: ${theme.link}; }
+    :where(a[href]:visited) { color: ${theme.visited}; }
   `;
   (document.head || document.documentElement).prepend(baseStyle);
 
-  // ── Color helpers ──────────────────────────────────────────────────
+  // ── Colours ────────────────────────────────────────────────────────
+  // `rgb` is [r, g, b], 0 to 255; `lab` is [L, a, b] (D65), L 0 to 100.
 
-  function parseRgb(color) {
-    const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  /** A computed colour as { rgb, alpha }, or null (none, or a format not handled). */
+  function parse(color) {
+    let m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/.exec(color);
+    let scale = 1;
+    if (!m) {
+      m = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/.exec(color);
+      scale = 255;
+    }
     if (!m) return null;
-    return [parseInt(m[1]), parseInt(m[2]), parseInt(m[3])];
+    const alpha = m[4] === undefined ? 1 : Number(m[4]);
+    return alpha > 0 ? { rgb: [m[1], m[2], m[3]].map(v => Number(v) * scale), alpha } : null;
   }
 
-  function rgbToHsl(r, g, b) {
-    r /= 255; g /= 255; b /= 255;
-    const max = Math.max(r, g, b), min = Math.min(r, g, b);
-    let h = 0, s = 0;
-    const l = (max + min) / 2;
-    if (max !== min) {
-      const d = max - min;
-      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-      switch (max) {
-        case r: h = ((g - b) / d + (g < b ? 6 : 0)) / 6; break;
-        case g: h = ((b - r) / d + 2) / 6; break;
-        case b: h = ((r - g) / d + 4) / 6; break;
-      }
-    }
-    return [h * 360, s * 100, l * 100];
+  const parseHex = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+
+  const toLinear = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  const fromLinear = v => 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+
+  function toLab(rgb) {
+    const [r, g, b] = rgb.map(toLinear);
+    const f = t => t > 216 / 24389 ? Math.cbrt(t) : (t * 24389 / 27 + 16) / 116;
+    const x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+    const y = f(0.2126729 * r + 0.7151522 * g + 0.0721750 * b);
+    const z = f((0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
   }
 
-  function hslToRgb(h, s, l) {
-    h /= 360; s /= 100; l /= 100;
-    let r, g, b;
-    if (s === 0) {
-      r = g = b = l;
-    } else {
-      const hue2rgb = (p, q, t) => {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1/6) return p + (q - p) * 6 * t;
-        if (t < 1/2) return q;
-        if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-        return p;
-      };
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = hue2rgb(p, q, h + 1/3);
-      g = hue2rgb(p, q, h);
-      b = hue2rgb(p, q, h - 1/3);
-    }
-    return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+  function fromLab([l, a, b]) {
+    const f = t => t > 6 / 29 ? t ** 3 : (116 * t - 16) * 27 / 24389;
+    const fy = (l + 16) / 116;
+    const x = 0.95047 * f(fy + a / 500), y = f(fy), z = 1.08883 * f(fy - b / 200);
+    return [
+      3.2404542 * x - 1.5371385 * y - 0.4985314 * z,
+      -0.9692660 * x + 1.8760108 * y + 0.0415560 * z,
+      0.0556434 * x - 0.2040259 * y + 1.0572252 * z,
+    ].map(v => Math.round(Math.min(255, Math.max(0, fromLinear(Math.max(0, v))))));
   }
 
-  // ── Core color rewriter ────────────────────────────────────────────
-
-  function rewriteColor(colorStr, isBackground) {
-    if (!colorStr || colorStr === 'transparent' || colorStr === 'rgba(0, 0, 0, 0)') return null;
-    const rgb = parseRgb(colorStr);
-    if (!rgb) return null;
-
-    let [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-
-    if (isBackground) {
-      if (l > 45) {
-        // Light background → map into dark range [10–22], preserve hue for brand colors
-        const darkL = 10 + (100 - l) * 0.12;
-        // Desaturate slightly to avoid garish brand colors on dark bg
-        s = Math.min(s, 60);
-        const [r, g, b] = hslToRgb(h, s, darkL);
-        return `rgb(${r},${g},${b})`;
-      }
-    } else {
-      if (l < 55) {
-        // Dark text → map into readable light range [82–94]
-        const lightL = 82 + (55 - l) * 0.22;
-        s = Math.min(s, 65);
-        const [r, g, b] = hslToRgb(h, s, lightL);
-        return `rgb(${r},${g},${b})`;
-      }
-    }
-    return null;
+  /** WCAG contrast ratio. */
+  function contrast(a, b) {
+    const [x, y] = [a, b].map(rgb => {
+      const [r, g, bl] = rgb.map(toLinear);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * bl + 0.05;
+    });
+    return Math.max(x, y) / Math.min(x, y);
   }
 
-  // ── Element processor ──────────────────────────────────────────────
+  const css = (rgb, alpha) => alpha < 1 ? `rgba(${rgb.join(', ')}, ${alpha})` : `rgb(${rgb.join(', ')})`;
 
+  // ── Light to dark ──────────────────────────────────────────────────
+
+  const READABLE = 4.5;
+  const WHITE = [255, 255, 255];
+  const bg = parseHex(theme.bg);
+  const fg = parseHex(theme.fg);
+  const bgLab = toLab(bg);
+  const fgLab = toLab(fg);
+  /** Halfway between the background and white: what parts "light" from "dark". */
+  const middle = (bgLab[0] + 100) / 2;
+  /** Where backgrounds end and text starts. */
+  const darkEnd = 50;
+  const lightStart = 50 + bgLab[0];
+
+  // A lightness squeezed above the background's, as far from the middle as it was.
+  const squeeze = l => bgLab[0] + l * (100 - bgLab[0]) / 100;
+  const fromMiddle = l => Math.abs(squeeze(l) - middle) / (100 - middle);
+
+  /** As light as needed for text: black becomes the theme's text colour, the lightest it gets. */
+  function lighten(rgb) {
+    const [l, a, b] = toLab(rgb);
+    const t = fromMiddle(l);
+    return fromLab([Math.min(fgLab[0], lightStart + t * (100 - lightStart)), a + t * fgLab[1], b + t * fgLab[2]]);
+  }
+
+  /** As dark as needed behind text: white becomes the theme's background. */
+  function darken(rgb) {
+    const [l, a, b] = toLab(rgb);
+    const t = fromMiddle(l);
+    return fromLab([darkEnd - t * (darkEnd - bgLab[0]), a + t * bgLab[1], b + t * bgLab[2]]);
+  }
+
+  /** The colour seen when it's (partly) see-through, over the background. */
+  const over = ({ rgb, alpha }) => rgb.map((v, i) => v * alpha + bg[i] * (1 - alpha));
+
+  /** A light grey or faint tint, as the lines between rows and cards are. */
+  function isPale(rgb) {
+    const [l, a, b] = toLab(rgb);
+    return l > 75 && Math.hypot(a, b) < 25;
+  }
+
+  // ── Elements ───────────────────────────────────────────────────────
+
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD', 'TITLE']);
+  const SIDES = ['top', 'right', 'bottom', 'left'];
   const processed = new WeakSet();
 
-  function processElement(el) {
-    // Find's marks keep their own colours.
-    if (processed.has(el) || el.id === '__tokushi_dark' || el.classList.contains('__tokushi_find')) return;
-    processed.add(el);
-
-    // Skip script/style/meta nodes
-    const tag = el.tagName;
-    if (!tag || ['SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD'].includes(tag)) return;
-
+  /** What to change on an element: [property, value] pairs. */
+  function changes(el) {
     const cs = window.getComputedStyle(el);
+    const out = [];
 
-    const bg = cs.backgroundColor;
-    const darkBg = rewriteColor(bg, true);
-    if (darkBg) el.style.setProperty('background-color', darkBg, 'important');
+    let text = parse(cs.color);
+    if (text && contrast(text.rgb, bg) < READABLE) {
+      text = { rgb: lighten(text.rgb), alpha: text.alpha };
+      out.push(['color', css(text.rgb, text.alpha)]);
+    }
 
-    const fg = cs.color;
-    const lightFg = rewriteColor(fg, false);
-    if (lightFg) el.style.setProperty('color', lightFg, 'important');
+    const back = parse(cs.backgroundColor);
+    if (back) {
+      // The theme's own text colour is a softened white: a button that
+      // works with white text keeps its colour.
+      const on = !text || text.rgb.every((v, i) => v === fg[i]) ? WHITE : text.rgb;
+      if (contrast(over(back), on) < READABLE) out.push(['background-color', css(darken(back.rgb), back.alpha)]);
+    }
 
-    // Table cells and divs with explicit white/near-white backgrounds
-    if (tag === 'TD' || tag === 'TH' || tag === 'TABLE') {
-      const bgAttr = el.getAttribute('bgcolor');
-      if (bgAttr) {
-        el.style.setProperty('background-color', '#1e2022', 'important');
+    // Lines between rows stay as quiet as they were on white.  Coloured ones
+    // keep their colour, and ones in the text's colour follow it.
+    if (!ownDarkStyles) {
+      for (const side of SIDES) {
+        const value = cs.getPropertyValue(`border-${side}-color`);
+        const line = parse(value);
+        if (!line || !parseFloat(cs.getPropertyValue(`border-${side}-width`))) continue;
+        if (value === cs.color) out.push([`border-${side}-color`, css(text.rgb, text.alpha)]);
+        else if (isPale(over(line))) out.push([`border-${side}-color`, css(darken(line.rgb), line.alpha)]);
+        else if (toLab(line.rgb)[0] < bgLab[0]) out.push([`border-${side}-color`, css(lighten(line.rgb), line.alpha)]);
       }
     }
-
-    // Force white inline style backgrounds to dark
-    if (el.style.backgroundColor) {
-      const inlineDark = rewriteColor(el.style.backgroundColor, true);
-      if (inlineDark) el.style.setProperty('background-color', inlineDark, 'important');
-    }
-    if (el.style.color) {
-      const inlineLight = rewriteColor(el.style.color, false);
-      if (inlineLight) el.style.setProperty('color', inlineLight, 'important');
-    }
+    return out;
   }
 
-  // ── DOM walker ─────────────────────────────────────────────────────
-
-  function applyDarkMode(root) {
-    // Force document-level background
-    document.documentElement.style.setProperty('background', theme.bg, 'important');
-    if (document.body) {
-      document.body.style.setProperty('background', theme.bg, 'important');
-      document.body.style.setProperty('color', theme.fg, 'important');
+  // All colours are read before any is changed: changing one changes what
+  // the elements inside it inherit.
+  function darkMode(elements) {
+    const todo = [];
+    for (const el of elements) {
+      // Find's marks keep their own colours.
+      if (processed.has(el) || SKIP.has(el.tagName) || !el.style || el.classList.contains('__tokushi_find')) continue;
+      processed.add(el);
+      const change = changes(el);
+      if (change.length) todo.push([el, change]);
     }
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    let node = walker.nextNode();
-    while (node) {
-      processElement(node);
-      node = walker.nextNode();
+    for (const [el, change] of todo) {
+      for (const [property, value] of change) el.style.setProperty(property, value, 'important');
     }
   }
 
   // ── Initialise ─────────────────────────────────────────────────────
 
   function init() {
-    applyDarkMode(document.documentElement);
+    document.documentElement.style.setProperty('background', theme.bg, 'important');
+    if (!document.body) return;
+    document.body.style.setProperty('background', theme.bg, 'important');
+    document.body.style.setProperty('color', theme.fg, 'important');
+    darkMode(document.body.querySelectorAll('*'));
 
-    // Watch for dynamic content (lazy-loaded email sections, images)
-    const observer = new MutationObserver((mutations) => {
-      for (const mut of mutations) {
-        for (const node of mut.addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            processElement(node);
-            node.querySelectorAll('*').forEach(processElement);
-          }
-        }
-        // Also catch attribute mutations that re-apply inline styles
-        if (mut.type === 'attributes' && mut.target.nodeType === Node.ELEMENT_NODE) {
-          const el = mut.target;
-          processed.delete(el); // allow re-processing
-          processElement(el);
+    // Elements added later.
+    new MutationObserver((mutations) => {
+      for (const { addedNodes } of mutations) {
+        for (const node of addedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE) darkMode([node, ...node.querySelectorAll('*')]);
         }
       }
-    });
-
-    if (document.body) {
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['style', 'bgcolor', 'color'],
-      });
-    }
+    }).observe(document.body, { childList: true, subtree: true });
   }
 
   if (document.readyState === 'loading') {

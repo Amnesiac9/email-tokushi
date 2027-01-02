@@ -131,6 +131,36 @@ function remoteContent(doc: Document): { any: boolean; images: boolean } {
   return { any, images };
 }
 
+// ── Light or dark ────────────────────────────────────────────────────────────
+
+const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*(?::\s*([a-z-]+)\s*)?\)/gi;
+
+/**
+ * Settle the email's own light / dark styles (`prefers-color-scheme`, and
+ * pictures that come in both) on how it's shown here.  The webview would
+ * answer with the system's theme, which the reading pane needn't follow.
+ * Returns whether the email's styles have a dark version.
+ */
+function settleColorScheme(doc: Document, dark: boolean): boolean {
+  let ownDark = false;
+  const settle = (query: string) => query.replace(SCHEME_QUERY, (_match, scheme?: string) => {
+    const wanted = scheme?.toLowerCase();
+    // Always true, or never.
+    return !wanted || wanted === (dark ? 'dark' : 'light') ? '(min-width: 0px)' : '(min-width: 999999px)';
+  });
+  for (const style of doc.querySelectorAll('style')) {
+    const css = style.textContent ?? '';
+    const settled = settle(css);
+    if (settled === css) continue;
+    if (/prefers-color-scheme\s*:\s*dark/i.test(css)) ownDark = true;
+    style.textContent = settled;
+  }
+  for (const el of doc.querySelectorAll('[media]')) {
+    el.setAttribute('media', settle(el.getAttribute('media') ?? ''));
+  }
+  return ownDark;
+}
+
 // ── What runs inside the frame (Tokushi's own scripts only) ─────────────────
 
 // Runs inside every email (see EmailWebView):
@@ -374,6 +404,7 @@ function serialize(doc: Document): string {
 /** A frame document: cleaned email, policy, theme, and Tokushi's scripts. */
 function frameDocument(doc: Document, opts: EmailFrameOptions): string {
   const n = nonce();
+  const ownDark = settleColorScheme(doc, opts.dark);
   const head = doc.head;
   const add = (html: string) => head.insertAdjacentHTML('beforeend', html);
   const first = doc.createElement('meta');
@@ -392,7 +423,7 @@ function frameDocument(doc: Document, opts: EmailFrameOptions): string {
     add('<meta name="color-scheme" content="dark">');
     add(`<style id="__tokushi_reset">${LAYOUT_RESET}</style>`);
     add(`<style id="__tokushi_dark_base">html, body { background: ${p.bg} !important; color: ${p.fg} !important; }</style>`);
-    script('__tokushi_theme', `window.__tokushiTheme = ${JSON.stringify(p)};`);
+    script('__tokushi_theme', `window.__tokushiTheme = ${JSON.stringify(p)}; window.__tokushiOwnDark = ${ownDark};`);
     script('__tokushi_dark_reader', darkReaderScript);
   } else {
     add('<meta name="color-scheme" content="light only">');
@@ -505,6 +536,7 @@ export interface PrintHeader {
 /** An email to print: its header, then its content in its light colours.  The document prints itself. */
 export function printDocument(body: Body, images: Record<string, string>, header: PrintHeader, remote: boolean): string {
   const doc = cleanEmail(bodyHtml(body, images) ?? textDocument(''));
+  settleColorScheme(doc, false);
   // Images below the frame's edge would otherwise never load.
   doc.querySelectorAll('[loading]').forEach(el => el.removeAttribute('loading'));
   const make = (tag: string, text = '') => {
